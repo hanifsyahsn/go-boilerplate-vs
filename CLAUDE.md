@@ -103,13 +103,15 @@ and a running Docker engine for integration tests (testcontainers). For `make se
 
 ```sh
 make run                       # go run cmd/api/main.go
-docker compose up -d postgres  # local Postgres on DB_LOCAL_PORT
+docker compose up -d postgres  # local Postgres on DB_LOCAL_PORT (the two external networks first, see README)
 make migrate_up                # or migrate_up1 / migrate_down / migrate_down1 / migrate_dirty SEQ=<n>
 make migrate_create NAME=add_something
 make sqlc                      # regenerate every */sqlc package
 make mock SOURCE=path/file.go DESTINATION=path/mock_file.go PKG_NAME=pkg
 make ec_private && make ec_public
 ./build.sh && ./deploy.sh      # image go_boilerplate_vs_api:$(cat VERSION); deploy = graceful SIGTERM swap
+                               # (APP_VERSION = /healthz version via compose build args, VERSION = image tag;
+                               # decision 0022)
 make sec                       # gosec (medium+, no generated code), semgrep (p/golang + .semgrep/), govulncheck,
                                # gitleaks (git history); runs all four, fails at the end if any failed.
                                # Local only: `make sec SEC_PASSWORD=imsureitislocal`, typed on the command

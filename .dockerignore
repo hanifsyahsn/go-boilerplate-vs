@@ -1,17 +1,45 @@
+# Version control
 .git
 .gitignore
-.idea
-.vscode
+
+# Environment & secrets
 .env
 .env.*
 *.pem
-*.md
-*_test.go
-coverage.out
-Dockerfile*
-docker-compose*.yml
+
+# Build artifacts
+main
+*.exe
 bin/
 dist/
+
+# Docker files
+Dockerfile*
+docker-compose*.yml
+compose*.yml
+
+# Deploy scripts
 build.sh
 deploy.sh
 VERSION
+
+# IDE / editor
+.vscode
+.idea
+*.swp
+.DS_Store
+
+# Documentation
+*.md
+docs/
+
+# Test files
+*_test.go
+testdata/
+coverage.out
+
+# Logs
+*.log
+
+# Local Go module copies
+vendor/

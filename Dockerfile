@@ -6,7 +6,9 @@ WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION
+# The app version (GET /healthz) comes from docker-compose.yml's build args (APP_VERSION, exported by build.sh):
+# VERSION is in .dockerignore, so the file can't be read here. Built without build.sh → "dev".
+ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version=$VERSION" -o main ./cmd/api/main.go
 
 FROM alpine:latest

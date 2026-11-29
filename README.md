@@ -13,6 +13,7 @@ domain and an admin user directory — copy a slice to start a new one.
 ```sh
 cp .env.example .env
 make ec_private && make ec_public          # JWT signing keys (gitignored)
+docker network create go_boilerplate_vs_network && docker network create internal_network  # once per host
 docker compose up -d postgres              # Postgres on localhost:5433
 make migrate_up
 make run                                   # http://localhost:8080
@@ -43,11 +44,16 @@ make sqlc                # regenerate */sqlc after editing query/*.sql or a migr
 ## Build & deploy
 
 ```sh
+docker network create go_boilerplate_vs_network   # once per host: the service's own network
+docker network create internal_network            # once per host: shared with the reverse proxy / other services
 ./build.sh     # docker compose build → go_boilerplate_vs_api:$(cat VERSION), prunes this project's dangling images
 ./deploy.sh    # SIGTERM the running container (30s grace, then stop), then `docker compose up -d app`
 ```
 
-Bump `VERSION` before building; the version is baked in with `-ldflags -X main.Version`. Run the migrations
+Bump `VERSION` before building. Two variables: `APP_VERSION` is baked into the binary (`-ldflags -X main.Version`,
+shown by `GET /healthz`; `dev` when the image wasn't built by `build.sh`), `VERSION` is only the image tag (a dev
+server may use `latest`). On the host running the app in compose, `DB_SOURCE` / `REDIS_URL` in `.env` point at
+`postgres` / `redis` (see `.env.example`). Every container logs to `json-file`, 50 MB × 15 files. Run the migrations
 (`make migrate_up`) before deploying a release that adds one.
 
 ### Logging

@@ -1,7 +1,11 @@
 #!/bin/bash
 set -e
 
+# VERSION = the image tag to run; it must match the tag build.sh gave (exports don't carry over between scripts).
+# APP_VERSION isn't needed here: `docker compose up` only runs the built image, it doesn't build
+# (compose falls back to "dev" for the unused build arg). It's only read for the log line below.
 export VERSION=$(cat VERSION)
+APP_VERSION=$(cat VERSION)
 CONTAINER_NAME="go_boilerplate_vs_api"
 IMAGE_TAG="go_boilerplate_vs_api:${VERSION}"
 TIMEOUT=30
@@ -37,4 +41,4 @@ fi
 echo "🚀 Starting new version $VERSION..."
 docker compose up -d app
 
-echo "🎉 Deployed version $VERSION successfully!"
+echo "🎉 Deployed go_boilerplate_vs_api:${VERSION} (app version ${APP_VERSION}) successfully!"

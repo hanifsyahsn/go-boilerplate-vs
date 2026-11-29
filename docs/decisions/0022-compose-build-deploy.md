@@ -1,0 +1,36 @@
+# 0022 — Compose, build and deploy: version split, log rotation, external networks, Redis
+
+Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `deploy.sh`, `.dockerignore`
+
+## Decision
+1. **Two version variables.** `APP_VERSION` is the app version baked into the binary (`-ldflags -X main.Version`,
+   shown by `GET /healthz`); `VERSION` is only the image tag. `build.sh` exports both from the `VERSION` file and
+   runs `docker compose build app` with **no `--build-arg`**: compose passes `build.args: VERSION:
+   ${APP_VERSION:-dev}` to the Dockerfile's `ARG VERSION=dev` (a command-line `--build-arg` would override it).
+   A `/healthz` that says `dev` means the image wasn't built by `build.sh`. A dev server may tag `latest` to
+   overwrite the previous image; `build.sh` prunes this project's dangling images.
+2. **Every container logs to `json-file`, `max-size: 50m`, `max-file: 15`**, so a chatty service can't fill the
+   host's disk.
+3. **Two external networks**, created once per host (`docker network create`): `<service>_network` for the
+   service's own containers and a shared `internal_network` (the reverse proxy, other services) that only the
+   app joins. Compose doesn't override `DB_SOURCE`: on a host that runs the app in compose, `.env` points
+   `DB_SOURCE` / `REDIS_URL` at the service names (`postgres`, `redis`); `DB_SOURCE_LOCAL` stays on localhost for
+   `make migrate_*`.
+4. **A `redis:7-alpine` service** (password, AOF, healthcheck) for the rate limits (0003); the app waits for it.
+   `REDIS_URL` stays optional — a service that never runs more than one replica may drop the container.
+5. The app port is published as `${LOCAL_ADDRESS}:${ADDRESS}` (host : container), and the app has no compose
+   profile.
+6. Kept from before: the builder image pinned to the `toolchain` patch, `CGO_ENABLED=0` and `-s -w`, the
+   non-root uid 10001 (0002), the graceful SIGTERM swap in `deploy.sh` (30 s, then `docker compose stop`).
+
+## Why
+Every service deploys the same way on the same hosts; one layout means one runbook. The version split lets a dev
+server reuse one `latest` tag while `/healthz` still reports the real release, and makes a hand-built image
+visible (`dev`). Unbounded `json-file` logs have filled hosts' disks before. External networks let the reverse
+proxy reach the app by container name without publishing the database or Redis to it.
+
+## Adopting it in a derivative
+Copy the four files and `.dockerignore`, rename the containers, volumes, label and `<service>_network`; add
+`ADDRESS`, `LOCAL_ADDRESS`, `REDIS_PASSWORD`, `REDIS_PORT`, `REDIS_LOCAL_PORT` to `.env` / `.env.example`; point
+`DB_SOURCE` (and `REDIS_URL`, if set) at the compose service names on the server; create both networks on the host
+before the first deploy. Keep the repo's own extra services (e.g. a headless browser).

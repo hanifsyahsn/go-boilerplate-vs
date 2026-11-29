@@ -1,3 +1,12 @@
+# Two external networks, created once per host before the first `docker compose up`:
+#   docker network create go_boilerplate_vs_network   # this service's own containers (app, db, redis)
+#   docker network create internal_network            # shared with the reverse proxy / other services
+# Inside them the app reaches the database at postgres:${DB_PORT} and Redis at redis:${REDIS_PORT}, so on a host
+# that runs the app here, DB_SOURCE / REDIS_URL in .env use those hosts (DB_SOURCE_LOCAL stays on localhost for
+# `make migrate_*`).
+#
+# Run the migrations first (`make migrate_up`), then `./build.sh && ./deploy.sh`.
+
 services:
   postgres:
     image: postgres:17
@@ -16,25 +25,61 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "15"
+    networks:
+      - go_boilerplate_vs_network
 
-  # Run the migrations first (`make migrate_up`), then `./build.sh && ./deploy.sh`
-  # (both read the tag from VERSION).
+  # The rate limits' store (REDIS_URL, see .env.example). With REDIS_URL empty the app keeps them in memory and
+  # this container sits unused; a service that never runs more than one replica can drop it (and the
+  # depends_on entry below).
+  redis:
+    image: redis:7-alpine
+    container_name: go_boilerplate_vs_redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD} --appendonly yes
+    ports:
+      - "${REDIS_LOCAL_PORT}:${REDIS_PORT}"
+    volumes:
+      - go_boilerplate_vs_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "15"
+    networks:
+      - go_boilerplate_vs_network
+
   app:
-    profiles: ["app"]
     build:
       context: .
       dockerfile: Dockerfile
+      # Two different variables on purpose:
+      # - APP_VERSION = the app version shown by GET /healthz ("version"). build.sh exports it from the VERSION
+      #   file; VERSION is in .dockerignore, so the Dockerfile can't read the file itself and gets it as
+      #   ARG VERSION. Not exported → "dev", which tells you the image wasn't built by build.sh.
+      # - VERSION = the image TAG only: the release number, or "latest" on a dev server to overwrite the
+      #   previous image and save storage (build.sh prunes the dangling ones).
+      args:
+        VERSION: ${APP_VERSION:-dev}
       labels:
         - "project=go_boilerplate_vs_api_label"
     container_name: go_boilerplate_vs_api
     image: go_boilerplate_vs_api:${VERSION}
-    restart: "no"
+    # LOCAL_ADDRESS = the host port, ADDRESS = the port of SERVER_ADDRESS inside the container.
     ports:
-      - "8080:8080"
+      - "${LOCAL_ADDRESS}:${ADDRESS}"
+    restart: "no"
     env_file:
       - .env
-    environment:
-      DB_SOURCE: postgresql://${DB_USER}:${DB_PASSWORD}@postgres:${DB_PORT}/${DB_NAME}?sslmode=disable
     # The app runs as uid 10001 (Dockerfile USER), so the key files must be
     # readable by it on the host, e.g. `sudo chown 10001 internal/platform/config/ec-*.pem`
     # (keeps the private key 600) — otherwise startup fails with "permission denied".
@@ -44,6 +89,23 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "15"
+    networks:
+      - go_boilerplate_vs_network
+      - internal_network
+
+networks:
+  go_boilerplate_vs_network:
+    external: true
+  internal_network:
+    external: true
 
 volumes:
   go_boilerplate_vs_db_data:
+  go_boilerplate_vs_redis_data:
