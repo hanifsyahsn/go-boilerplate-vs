@@ -201,6 +201,11 @@ func main() {
 	}
 	emailer := authshared.Emailer{Mailer: mail, Go: bg.Go, AppBaseURL: conf.AppBaseURL, Alerts: alerts}
 
+	// Login OTP test accounts (decision 0023): a fixed code, no email. Every
+	// sign-in of one is logged, and alerted outside development.
+	testAccountAlerts := testAccountNotifier(conf.Environment, alerts)
+	logTestAccounts(ctx, conf.LoginOTPTestAccounts.Len())
+
 	// Queriers shared by more than one slice.
 	authSharedQuerier := authsharedsqlc.New(conn)
 	noteSharedQuerier := notesharedsqlc.New(conn)
@@ -210,10 +215,10 @@ func main() {
 	handlers := server.Handlers{
 		Register: authregistersvc.NewHandler(authregistersvc.NewService(authregistersvc.NewStore(conn), emailer)),
 		Login: authloginsvc.NewHandler(authloginsvc.NewService(authloginsqlc.New(conn), authSharedQuerier, emailer,
-			authloginsvc.Limiters{Email: limits.loginEmail, IP: limits.loginIP, Send: limits.loginCodeSend})),
+			authloginsvc.Limiters{Email: limits.loginEmail, IP: limits.loginIP, Send: limits.loginCodeSend}, conf.LoginOTPTestAccounts)),
 		LoginOTPVerification: authloginotpverificationsvc.NewHandler(
 			authloginotpverificationsvc.NewService(authloginotpverificationsvc.NewStore(conn), tokenMaker,
-				conf.AccessTokenDuration, conf.RefreshTokenDuration, conf.UntrustedSessionDuration, limits.loginCodeFailure),
+				conf.AccessTokenDuration, conf.RefreshTokenDuration, conf.UntrustedSessionDuration, limits.loginCodeFailure, conf.LoginOTPTestAccounts, testAccountAlerts),
 			cookies,
 		),
 		Refresh: authrefreshsvc.NewHandler(
@@ -276,6 +281,25 @@ func main() {
 // guarding browser origins (decision 0021): empty (config allows it in
 // development only) turns both off — a warning; none keeps both on with no
 // origin allowed — info. A list of origins logs nothing.
+// testAccountNotifier is what the login-code verification alerts a test
+// account's sign-in to: the ops alerts in every environment but development
+// (decision 0021's split — ENVIRONMENT is free text, so "production only"
+// couldn't be told apart reliably), nil (no alert) in development.
+func testAccountNotifier(environment string, alerts notifier.Notifier) notifier.Notifier {
+	if environment == server.EnvironmentDevelopment {
+		return nil
+	}
+	return alerts
+}
+
+// logTestAccounts warns at start how many login-OTP test accounts sign in with
+// a fixed code (never which ones, never the codes); none logs nothing.
+func logTestAccounts(ctx context.Context, n int) {
+	if n > 0 {
+		slog.WarnContext(ctx, "login otp: test accounts configured, they sign in with a fixed code", "count", n)
+	}
+}
+
 func logAllowedOrigins(ctx context.Context, origins []string) {
 	switch {
 	case len(origins) == 0:

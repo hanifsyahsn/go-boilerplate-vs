@@ -14,6 +14,8 @@ paths:
   - "internal/platform/jwttoken/**"
   - "internal/shared/password/**"
   - "internal/shared/onetimetoken/**"
+  - "internal/shared/testaccount/**"
+  - "cmd/testaccount/**"
   - "internal/platform/mailer/**"
   - "internal/shared/enum/**"
   - "internal/platform/db/migration/000002_*"
@@ -67,6 +69,18 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   right password (refused → 429 + `Retry-After`, error → 500, a failed insert `Return`s it). Constants in
   `authshared/otp.go`: `LoginCodeTTL` 5 min, `LoginCodeMaxAttempts` 5, `LoginCodeResendCooldown` 60 s,
   `LoginCodeMaxResends` 3. Tests: `TestService_Login_U`, `TestService_Login_SendLimit_U`, `TestService_Login_I`.
+- **Login-OTP test accounts** (decision 0023, piece 2; `internal/shared/testaccount`): `LOGIN_OTP_TEST_ACCOUNTS`
+  (`email:code,…`) lists accounts that sign in with a **fixed code and get no email** (QA, an app-store reviewer,
+  monitoring). Every email must be a plain **ASCII address under `.test`** (`testaccount.CheckEmail`, the rule is
+  in code: RFC 6761's `.test` never receives mail) — registration refuses `.test` (422 on `/data/attributes/email`,
+  `register.ReservedEmailMessage`) and the accounts are made only by `cmd/testaccount` (`make test_account`, DB
+  access), so editing the env alone can never put a real user's account on the list. Login looks the folded
+  email up (`Accounts.Code`; ASCII, so Go's and Postgres' lowercase agree), keys the challenge by the fixed code
+  and skips the email; the send is still counted and the verification is unchanged. Verify logs info `login otp:
+  fixed code used` (`target_user_id`) and raises the alert `login otp: test account signed in` when main gives it
+  the notifier (every environment but `development`). main warns the count at start. Tests: `TestParse_U`,
+  `TestCheckEmail_U`, config's cases, `TestService_Login_TestAccount_U`, `TestService_Verify_TestAccount_U`,
+  `TestService_Register_U` (`.test` case), `TestRun_I` (the CLI), `TestRouter_EndToEnd_I`.
 - **Login step 2** (slice `auth/loginotpverification`, `limited` group, `POST /api/auth/login-otp-verifications`,
   `login-otp-verifications`: `challenge_token` `max=64`, `code` `len=6,number`): in one tx `LockLoginChallenge`
   (`FOR UPDATE` by the token's hash: two codes at once are judged one after the other); unknown / ended /

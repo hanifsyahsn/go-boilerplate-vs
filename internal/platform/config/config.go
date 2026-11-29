@@ -16,6 +16,7 @@ import (
 
 	platformconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/constant"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/viper"
 )
@@ -94,6 +95,12 @@ type Config struct {
 	// MinAPIKeyLength bytes, names ≤ MaxAPIClientNameLength characters, names
 	// and keys unique. Secrets: never logged.
 	APIKeys map[string]string `mapstructure:"API_KEYS"`
+	// LoginOTPTestAccounts (LOGIN_OTP_TEST_ACCOUNTS, "email:code,…") are the
+	// accounts that sign in with a fixed login code and get no email (decision
+	// 0023): QA, an app-store reviewer, monitoring. Optional; every email must
+	// be a plain ASCII address under .test (testaccount.CheckEmail), every code
+	// 6 digits, emails unique. The codes are secrets: never logged.
+	LoginOTPTestAccounts testaccount.Accounts `mapstructure:"-"`
 }
 
 // MaxAPIClientNameLength is the longest API client name accepted, in
@@ -182,6 +189,11 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 
+	testAccounts, err := testaccount.Parse(getListEnv(v, "LOGIN_OTP_TEST_ACCOUNTS"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	// Unset is the default; an explicit 0 keeps the log forever.
 	activityLogRetention := DefaultActivityLogRetention
 	if v.GetString("ACTIVITY_LOG_RETENTION") != "" {
@@ -219,6 +231,7 @@ func LoadConfig(path string) (Config, error) {
 		TelegramChatID:           v.GetString("TELEGRAM_CHAT_ID"),
 		RedisURL:                 v.GetString("REDIS_URL"),
 		APIKeys:                  apiKeys,
+		LoginOTPTestAccounts:     testAccounts,
 	}
 
 	if err = config.Validate(); err != nil {

@@ -17,11 +17,14 @@ import (
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	internalshareddto "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/dto"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 )
 
 const feature = "Login OTP Verification service"
@@ -47,6 +50,11 @@ type S interface {
 	// code keeps its token; anything else (no code judged, or a judgement
 	// that didn't commit) gives it back. An account deactivated meanwhile is
 	// a 401 account_inactive and nothing changes.
+	//
+	// A test account's sign-in (LOGIN_OTP_TEST_ACCOUNTS: its challenge was
+	// keyed by its fixed code) is logged at info (login otp: fixed code used,
+	// target_user_id) and raised as an ops alert when alerts is set (main sets
+	// it outside development).
 	Verify(ctx context.Context, req Request, client Client) (Result, error)
 }
 
@@ -57,6 +65,8 @@ type service struct {
 	refreshTokenDuration     time.Duration
 	untrustedSessionDuration time.Duration
 	failures                 ratelimit.Limiter
+	testAccounts             testaccount.Accounts
+	alerts                   notifier.Notifier // nil = no alert
 	newFamilyID              func() uuid.UUID
 	now                      func() time.Time
 }
@@ -66,6 +76,8 @@ func NewService(
 	tokenMaker jwttoken.M,
 	accessTokenDuration, refreshTokenDuration, untrustedSessionDuration time.Duration,
 	failures ratelimit.Limiter,
+	testAccounts testaccount.Accounts,
+	alerts notifier.Notifier,
 ) S {
 	return &service{
 		store:                    store,
@@ -74,6 +86,8 @@ func NewService(
 		refreshTokenDuration:     refreshTokenDuration,
 		untrustedSessionDuration: untrustedSessionDuration,
 		failures:                 failures,
+		testAccounts:             testAccounts,
+		alerts:                   alerts,
 		newFamilyID:              uuid.New,
 		now:                      time.Now,
 	}
@@ -182,7 +196,22 @@ func (s *service) Verify(ctx context.Context, req Request, client Client) (Resul
 	if outcome != nil {
 		return Result{}, outcome
 	}
+	s.noteTestAccount(ctx, res.User)
 	return res, nil
+}
+
+// noteTestAccount logs, and alerts, a sign-in of a test account: a fixed code
+// is a bypass of the mailbox, so every use is visible. Test accounts are ASCII
+// .test addresses, so a lowercase match is the database's too.
+func (s *service) noteTestAccount(ctx context.Context, user authshared.UserResource) {
+	if _, fixed := s.testAccounts.Code(user.Email); !fixed {
+		return
+	}
+	slog.InfoContext(ctx, "login otp: fixed code used", "feature", feature, "target_user_id", user.ID)
+	if s.alerts != nil {
+		s.alerts.Notify(ctx, notifier.Alert{Level: notifier.LevelWarn, Title: "login otp: test account signed in",
+			Text: "Test account user " + user.ID + " signed in with its fixed code.", RequestID: requestid.FromContext(ctx)})
+	}
 }
 
 // startSession issues the token pair and records the session with its first

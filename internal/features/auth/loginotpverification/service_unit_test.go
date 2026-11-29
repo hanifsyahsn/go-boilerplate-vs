@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,11 +18,14 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	internalshareddto "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/dto"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/stretchr/testify/require"
 )
 
@@ -297,7 +301,7 @@ func TestService_Verify_U(t *testing.T) {
 					return tc.commitErr
 				})
 
-			svc := NewService(store, m, 15*time.Minute, 24*time.Hour, 12*time.Hour, tc.limiter)
+			svc := NewService(store, m, 15*time.Minute, 24*time.Hour, 12*time.Hour, tc.limiter, testaccount.Accounts{}, nil)
 			svc.(*service).newFamilyID = func() uuid.UUID { return familyID }
 			svc.(*service).now = func() time.Time { return now }
 
@@ -357,7 +361,7 @@ func TestService_Verify_GiveBack_U(t *testing.T) {
 			store := NewMockStoreI(ctrl)
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, fn func(Querier) error) error { return fn(q) })
-			svc := NewService(store, jwttoken.NewMockM(ctrl), time.Minute, time.Hour, time.Hour, tc.limiter)
+			svc := NewService(store, jwttoken.NewMockM(ctrl), time.Minute, time.Hour, time.Hour, tc.limiter, testaccount.Accounts{}, nil)
 
 			ctx, cancel := context.WithCancel(context.Background())
 			svc.(*service).now = func() time.Time { cancel(); return time.Now() } // the client hangs up mid-request
@@ -372,6 +376,84 @@ func TestService_Verify_GiveBack_U(t *testing.T) {
 			} else {
 				require.NotContains(t, logs.String(), "give back")
 			}
+		})
+	}
+}
+
+// alertRecorder keeps the ops alerts it is given.
+type alertRecorder struct {
+	mu  sync.Mutex
+	got []notifier.Alert
+}
+
+func (r *alertRecorder) Notify(_ context.Context, a notifier.Alert) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.got = append(r.got, a)
+}
+
+// TestService_Verify_TestAccount_U pins that every sign-in of a test account
+// (decision 0023) is visible: an info log naming the account, and an ops alert
+// when main gave the service a notifier (outside development); a normal
+// account's sign-in raises neither.
+func TestService_Verify_TestAccount_U(t *testing.T) {
+	const token, code = "tok", "482913"
+	accounts, err := testaccount.Parse([]string{"qa@app.test:482913"})
+	require.NoError(t, err)
+
+	testCases := []struct {
+		name       string
+		email      string // the signed-in account's
+		withAlerts bool
+		wantLog    bool
+		wantAlerts []notifier.Alert
+	}{
+		{name: "a test account outside development: logged and alerted (no address or code in the alert)",
+			email: "QA@app.test", withAlerts: true, wantLog: true,
+			wantAlerts: []notifier.Alert{{Level: notifier.LevelWarn, Title: "login otp: test account signed in",
+				Text: "Test account user 9 signed in with its fixed code.", RequestID: "req-9"}}},
+		{name: "a test account in development (no notifier): logged only", email: "qa@app.test", wantLog: true},
+		{name: "a normal account: neither", email: "jane@example.com", withAlerts: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			l, err := logging.New(&logs, logging.FormatJSON, "debug")
+			require.NoError(t, err)
+			prev := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prev)
+
+			ctrl := gomock.NewController(t)
+			q := NewMockQuerier(ctrl)
+			m := jwttoken.NewMockM(ctrl)
+			q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(sqlc.LockLoginChallengeRow{ID: uuid.New(), UserID: 9,
+				CodeHash: authshared.LoginCodeHash(token, code), ExpiresAt: time.Now().Add(time.Minute)}, nil)
+			q.EXPECT().GetUserForSession(gomock.Any(), int64(9)).Return(sqlc.GetUserForSessionRow{ID: 9, Email: tc.email, Role: "user", IsActive: true}, nil)
+			q.EXPECT().EndLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
+			q.EXPECT().MarkEmailVerified(gomock.Any(), int64(9)).Return(nil)
+			m.EXPECT().CreateToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(jwttoken.Pair{}, nil)
+			q.EXPECT().StartSession(gomock.Any(), gomock.Any()).Return(nil)
+			store := NewMockStoreI(ctrl)
+			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, fn func(Querier) error) error { return fn(q) })
+			rec := &alertRecorder{}
+			var alerts notifier.Notifier
+			if tc.withAlerts {
+				alerts = rec
+			}
+			svc := NewService(store, m, time.Minute, time.Hour, time.Hour, &stubLimiter{}, accounts, alerts)
+
+			_, err = svc.Verify(requestid.With(context.Background(), "req-9"), Request{ChallengeToken: token, Code: code}, Client{})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantAlerts, rec.got)
+			if tc.wantLog {
+				require.Contains(t, logs.String(), `"msg":"login otp: fixed code used"`)
+				require.Contains(t, logs.String(), `"target_user_id":"9"`)
+			} else {
+				require.NotContains(t, logs.String(), "fixed code used")
+			}
+			require.NotContains(t, logs.String(), code, "the code never reaches a log")
 		})
 	}
 }

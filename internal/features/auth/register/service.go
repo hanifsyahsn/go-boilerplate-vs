@@ -11,6 +11,7 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/lib/pq"
 )
 
@@ -25,7 +26,11 @@ type S interface {
 	// Register creates a new account with role user. A taken email → 409.
 	// In the same transaction it issues a VERIFY_EMAIL token (24 h); after
 	// the commit the verification link is emailed. Login isn't blocked for
-	// an unverified email (GET /api/me tells the client).
+	// an unverified email (GET /api/me tells the client). An email under the
+	// reserved .test domain is a 422 on /data/attributes/email, before
+	// anything else: those are the login-OTP test accounts' (decision 0023),
+	// made only by cmd/testaccount, so no public account can ever be listed in
+	// LOGIN_OTP_TEST_ACCOUNTS.
 	Register(ctx context.Context, req Request) (authshared.UserResource, error)
 }
 
@@ -40,7 +45,15 @@ func NewService(store StoreI, emailer authshared.Emailer) S {
 	return &service{store: store, emailer: emailer, hash: password.Hash, now: time.Now}
 }
 
+// ReservedEmailMessage is the 422 of a register with a .test email.
+const ReservedEmailMessage = "This email can't be used to register."
+
 func (s *service) Register(ctx context.Context, req Request) (authshared.UserResource, error) {
+	if testaccount.IsReserved(req.Email) {
+		return authshared.UserResource{}, apperror.New(apperror.CodeUnprocessableEntity, ReservedEmailMessage,
+			fmt.Errorf("(%s): a .test email can't register", feature)).WithPointer("/data/attributes/email")
+	}
+
 	hash, err := s.hash(req.Password)
 	if err != nil {
 		return authshared.UserResource{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),

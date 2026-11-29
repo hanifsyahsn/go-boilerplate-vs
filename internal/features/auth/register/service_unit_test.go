@@ -23,6 +23,7 @@ func TestService_Register_U(t *testing.T) {
 
 	testCases := []struct {
 		name      string
+		req       Request // zero = req above
 		hashErr   error
 		stub      func(q *MockQuerier)
 		want      authshared.UserResource
@@ -69,6 +70,13 @@ func TestService_Register_U(t *testing.T) {
 			wantCode: apperror.CodeInternal,
 		},
 		{
+			name:     "a .test email (the test accounts' reserved domain, any case) is a 422 on the email: nothing hashed, written or sent",
+			req:      Request{Name: "QA", Email: " qa@App.TEST ", Password: "Passw0rd!"},
+			hashErr:  errors.New("must not hash"),
+			stub:     func(*MockQuerier) {},
+			wantCode: apperror.CodeUnprocessableEntity,
+		},
+		{
 			name:     "a hash error is a 500, nothing written",
 			hashErr:  errors.New("bcrypt"),
 			stub:     func(*MockQuerier) {},
@@ -90,11 +98,19 @@ func TestService_Register_U(t *testing.T) {
 				now: func() time.Time { return now },
 				emailer: authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
 					Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}}
-			got, err := svc.Register(context.Background(), req)
+			r := req
+			if tc.req.Email != "" {
+				r = tc.req
+			}
+			got, err := svc.Register(context.Background(), r)
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)
 				require.Equal(t, tc.wantCode, appErr.Code)
+				if tc.wantCode == apperror.CodeUnprocessableEntity {
+					require.Equal(t, ReservedEmailMessage, appErr.Message)
+					require.Equal(t, "/data/attributes/email", appErr.Source.Pointer)
+				}
 				require.Empty(t, fake.Sent())
 				return
 			}

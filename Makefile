@@ -164,4 +164,10 @@ ec_private:
 ec_public:
 	openssl ec -in internal/platform/config/ec-private.pem -pubout -out internal/platform/config/ec-public.pem
 
-.PHONY: check check_short lint fmt lint_install sec sec_install test test_short test_race test_only test_package test_coverage coverage_report_view mock sqlc migrate_create migrate_up migrate_up1 migrate_down migrate_down1 migrate_dirty run ec_private ec_public
+# A login-OTP test account (decision 0023): EMAIL under .test, NAME optional; type the password on the first line
+# (or pipe it from a UTF-8 file). Prints the LOGIN_OTP_TEST_ACCOUNTS entry to add, then redeploy. Needs a checkout (Go)
+# and the deployment's .env (it loads the full config, uses only the DB settings): the image doesn't carry it.
+test_account:
+	go run ./cmd/testaccount -email "$(EMAIL)" -name "$(or $(NAME),Test account)"
+
+.PHONY: check check_short lint fmt lint_install sec sec_install test test_short test_race test_only test_package test_coverage coverage_report_view mock sqlc migrate_create migrate_up migrate_up1 migrate_down migrate_down1 migrate_dirty run ec_private ec_public test_account

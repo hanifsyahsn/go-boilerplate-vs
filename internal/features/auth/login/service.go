@@ -19,6 +19,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 )
 
 const feature = "Login service"
@@ -80,6 +81,8 @@ type service struct {
 	authSharedQuerier authsharedsqlc.Querier
 	emailer           authshared.Emailer
 	limits            Limiters
+	// testAccounts sign in with a fixed code and get no email (decision 0023).
+	testAccounts testaccount.Accounts
 	// verifyPassword is password.VerifyOrWaste; a seam for the test that pins
 	// the unknown-email path still spends the bcrypt comparisons.
 	verifyPassword func(hash, plain string) password.Match
@@ -92,12 +95,14 @@ type service struct {
 	now            func() time.Time
 }
 
-func NewService(querier sqlc.Querier, authSharedQuerier authsharedsqlc.Querier, emailer authshared.Emailer, limits Limiters) S {
+func NewService(querier sqlc.Querier, authSharedQuerier authsharedsqlc.Querier, emailer authshared.Emailer, limits Limiters,
+	testAccounts testaccount.Accounts) S {
 	return &service{
 		querier:           querier,
 		authSharedQuerier: authSharedQuerier,
 		emailer:           emailer,
 		limits:            limits,
+		testAccounts:      testAccounts,
 		verifyPassword:    password.VerifyOrWaste,
 		hashPassword:      password.Hash,
 		newChallengeID:    uuid.New,
@@ -214,13 +219,16 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (authsh
 		s.rehash(ctx, user.ID, user.PasswordHash, req.Password)
 	}
 
-	return s.startChallenge(ctx, user.ID, user.Email, req.TrustDevice)
+	return s.startChallenge(ctx, user.ID, user.Email, folded, req.TrustDevice)
 }
 
 // startChallenge counts the send, records the challenge and emails its code.
 // Only hashes are stored; the plain token goes to the client, the code to the
-// mailbox.
-func (s *service) startChallenge(ctx context.Context, userID int64, email string, trustDevice bool) (authshared.LoginChallengeResource, error) {
+// mailbox. A test account (folded = the email as Postgres folds it; test
+// accounts are ASCII, where Go's lowercase agrees) gets its fixed code and no
+// email: the challenge is otherwise the same, so the verification needs no
+// special case.
+func (s *service) startChallenge(ctx context.Context, userID int64, email, folded string, trustDevice bool) (authshared.LoginChallengeResource, error) {
 	sendKey := SendKey(userID)
 	d, err := s.limits.Send.Take(ctx, sendKey)
 	if err != nil {
@@ -234,7 +242,10 @@ func (s *service) startChallenge(ctx context.Context, userID int64, email string
 
 	id := s.newChallengeID()
 	token, tokenHash := s.newToken()
-	code := s.newCode()
+	code, fixed := s.testAccounts.Code(folded)
+	if !fixed {
+		code = s.newCode()
+	}
 	now := s.now()
 	expiresAt := now.Add(authshared.LoginCodeTTL)
 	if err = s.querier.StartLoginChallenge(ctx, sqlc.StartLoginChallengeParams{
@@ -252,7 +263,9 @@ func (s *service) startChallenge(ctx context.Context, userID int64, email string
 			fmt.Errorf("StartLoginChallenge() (%s): %w", feature, err))
 	}
 
-	s.emailer.SendAlerting(ctx, authshared.EmailLoginCode, userID, authshared.LoginCodeEmail(email, code))
+	if !fixed {
+		s.emailer.SendAlerting(ctx, authshared.EmailLoginCode, userID, authshared.LoginCodeEmail(email, code))
+	}
 	return authshared.LoginChallengeResource{
 		ID:                id.String(),
 		ChallengeToken:    token,

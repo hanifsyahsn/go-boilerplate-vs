@@ -26,6 +26,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/stretchr/testify/require"
 )
 
@@ -163,7 +164,7 @@ func TestService_Login_U(t *testing.T) {
 			tc.stub(q)
 			mail := &mailer.Fake{}
 
-			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailerOver(mail), wideLimits())
+			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailerOver(mail), wideLimits(), testaccount.Accounts{})
 			svc.(*service).newChallengeID = func() uuid.UUID { return challengeID }
 			svc.(*service).newToken = func() (string, string) { return token, tokenHash }
 			svc.(*service).newCode = func() string { return code }
@@ -224,7 +225,7 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 			mail := &mailer.Fake{}
 			limits := wideLimits()
 			limits.Send = tc.send
-			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailerOver(mail), limits)
+			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailerOver(mail), limits, testaccount.Accounts{})
 
 			_, err := svc.Login(context.Background(), Request{Email: "jane@example.com", Password: "Passw0rd!"}, testClient)
 			require.Equal(t, "Take otpsend:9", tc.send.calls[0], "the send is counted per user")
@@ -301,7 +302,7 @@ func TestService_Login_FailureLimit_U(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			q := sqlc.NewMockQuerier(ctrl)
 			sq := authsharedtest.FoldingQuerier(ctrl)
-			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 2, Per: time.Minute}), IP: wideLimits().IP})
+			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 2, Per: time.Minute}), IP: wideLimits().IP}, testaccount.Accounts{})
 
 			for i, a := range tc.attempts {
 				if a.wantCode != apperror.CodeTooManyRequests {
@@ -356,7 +357,7 @@ func TestService_Login_TimingEqualized_U(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			q := sqlc.NewMockQuerier(ctrl)
 			q.EXPECT().GetUserForLogin(gomock.Any(), gomock.Any()).Return(tc.row, tc.readErr)
-			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), testEmailer(), wideLimits())
+			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), testEmailer(), wideLimits(), testaccount.Accounts{})
 
 			var calls [][]string
 			svc.(*service).verifyPassword = func(hash, plain string) password.Match {
@@ -444,7 +445,7 @@ func TestService_Login_GiveBackOutlivesRequest_U(t *testing.T) {
 			}
 			q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			ip := &stubLimiter{}
-			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: tc.email, IP: ip})
+			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: tc.email, IP: ip}, testaccount.Accounts{})
 
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel() // the client hung up
@@ -549,7 +550,7 @@ func TestService_Login_LimiterOutcomes_U(t *testing.T) {
 			if tc.wantCode.IsZero() {
 				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
 			}
-			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: tc.email, IP: tc.ip})
+			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: tc.email, IP: tc.ip}, testaccount.Accounts{})
 
 			_, err = svc.Login(context.Background(), Request{Email: "jane@example.com", Password: tc.password}, testClient)
 			require.Equal(t, tc.wantEmail, tc.email.calls, "email limiter calls")
@@ -664,7 +665,7 @@ func TestService_Login_IPFailureLimit_U(t *testing.T) {
 			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(),
 				Email: ratelimit.NewMemory(ratelimit.Rate{Burst: tc.emailBurst, Per: time.Hour}),
 				IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}),
-			})
+			}, testaccount.Accounts{})
 
 			for i, a := range tc.attempts {
 				if a.wantCode != apperror.CodeTooManyRequests {
@@ -726,7 +727,7 @@ func TestService_Login_ParallelGuesses_U(t *testing.T) {
 			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), testEmailer(), Limiters{Send: wideSend(),
 				Email: ratelimit.NewMemory(ratelimit.Rate{Burst: tc.emailBurst, Per: time.Hour}),
 				IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: tc.ipBurst, Per: time.Hour}),
-			})
+			}, testaccount.Accounts{})
 
 			// Every comparison blocks until release: the guesses that got
 			// through are all "in bcrypt" while the others decide.
@@ -803,7 +804,7 @@ func TestService_Login_FoldEmail_U(t *testing.T) {
 				q.EXPECT().GetUserForLogin(gomock.Any(), "ꟜJane@example.com").Return(sqlc.GetUserForLoginRow{}, sql.ErrNoRows)
 			}
 			email, ip := &stubLimiter{}, &stubLimiter{refuse: tc.ipRefuses}
-			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: email, IP: ip})
+			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: email, IP: ip}, testaccount.Accounts{})
 
 			_, err := svc.Login(context.Background(), Request{Email: "  ꟜJane@example.com ", Password: "Passw0rd!"}, testClient)
 			var appErr *apperror.AppError
@@ -859,7 +860,7 @@ func TestService_Login_FailedCodeSendAlerts_U(t *testing.T) {
 			emailer := emailerOver(&mailer.Fake{Err: tc.mailErr})
 			emailer.Alerts = alerts
 
-			_, err := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailer, wideLimits()).
+			_, err := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailer, wideLimits(), testaccount.Accounts{}).
 				Login(context.Background(), Request{Email: "jane@example.com", Password: "Passw0rd!"}, testClient)
 			require.NoError(t, err)
 			var titles []string
@@ -867,6 +868,53 @@ func TestService_Login_FailedCodeSendAlerts_U(t *testing.T) {
 				titles = append(titles, a.Title)
 			}
 			require.Equal(t, tc.wantAlerts, titles)
+		})
+	}
+}
+
+// TestService_Login_TestAccount_U pins decision 0023's test accounts at login:
+// an account on LOGIN_OTP_TEST_ACCOUNTS gets the same challenge, keyed by its
+// fixed code, and no email; the send is still counted; every other account
+// still gets a random code by email.
+func TestService_Login_TestAccount_U(t *testing.T) {
+	hash, err := password.Hash("Passw0rd!")
+	require.NoError(t, err)
+	accounts, err := testaccount.Parse([]string{"qa@app.test:482913"})
+	require.NoError(t, err)
+	const token = "plain-token"
+
+	testCases := []struct {
+		name      string
+		email     string // as typed at login
+		wantCode  string // the code the challenge is keyed by
+		wantMails int
+	}{
+		{name: "a test account (typed in another case): its fixed code, no email", email: "QA@App.test", wantCode: "482913"},
+		{name: "any other account: the random code, by email", email: "jane@app.test", wantCode: "111111", wantMails: 1},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			q := sqlc.NewMockQuerier(ctrl)
+			q.EXPECT().GetUserForLogin(gomock.Any(), tc.email).Return(sqlc.GetUserForLoginRow{ID: 4, Email: tc.email, PasswordHash: hash, IsActive: true}, nil)
+			q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, arg sqlc.StartLoginChallengeParams) error {
+					require.True(t, authshared.LoginCodeMatches(arg.CodeHash, token, tc.wantCode), "keyed by the expected code")
+					return nil
+				})
+			mail := &mailer.Fake{}
+			send := &stubLimiter{}
+			limits := wideLimits()
+			limits.Send = send
+			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailerOver(mail), limits, accounts)
+			svc.(*service).newToken = func() (string, string) { return token, "hash" }
+			svc.(*service).newCode = func() string { return "111111" }
+
+			got, err := svc.Login(context.Background(), Request{Email: tc.email, Password: "Passw0rd!"}, testClient)
+			require.NoError(t, err)
+			require.Equal(t, token, got.ChallengeToken)
+			require.Len(t, mail.Sent(), tc.wantMails)
+			require.Equal(t, []string{"Take otpsend:4"}, send.calls, "the send is counted for a test account too")
 		})
 	}
 }

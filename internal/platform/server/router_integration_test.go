@@ -54,6 +54,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	middlewaresqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
 	"github.com/stretchr/testify/require"
@@ -80,6 +81,8 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 	noteSharedQuerier := notesharedsqlc.New(db)
 	mail := &mailer.Fake{}
 	activity := activitylog.NewRecorder(activitylogsqlc.New(db))
+	testAccounts, err := testaccount.Parse([]string{"qa@app.test:482913"})
+	require.NoError(t, err)
 	emailer := authshared.Emailer{Mailer: mail, AppBaseURL: "https://app.example.com",
 		Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
 
@@ -90,10 +93,10 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 				Email: ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
 				IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
 				Send:  ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
-			})),
+			}, testAccounts)),
 		LoginOTPVerification: authloginotpverification.NewHandler(
 			authloginotpverification.NewService(authloginotpverification.NewStore(db), tokenMaker, accessTTL, refreshTTL, untrustedTTL,
-				ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute})),
+				ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}), testAccounts, nil),
 			cookies,
 		),
 		Refresh: authrefresh.NewHandler(
@@ -614,6 +617,28 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 				res = verify(code)
 				require.Equal(t, http.StatusUnprocessableEntity, res.Code, "a code works once")
 				require.Equal(t, "invalid_challenge", res.Body["errors"].([]any)[0].(map[string]any)["code"])
+			},
+		},
+		{
+			name: "a test account signs in with its fixed code and gets no email; nobody can register a .test email",
+			run: func(t *testing.T, c apiClient) {
+				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "qa@app.test"}) // made by cmd/testaccount in real life
+				before := len(c.mail.Sent())
+
+				res := c.do(http.MethodPost, "/api/auth/login",
+					`{"data":{"type":"sessions","attributes":{"email":"QA@app.test","password":"`+testhelper.DefaultPassword+`"}}}`, "")
+				require.Equal(t, http.StatusAccepted, res.Code, "login: %v", res.Body)
+				require.Len(t, c.mail.Sent(), before, "no email for a test account")
+				challengeToken := dataAttr(t, res, "challenge_token").(string)
+
+				res = c.do(http.MethodPost, "/api/auth/login-otp-verifications",
+					`{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"`+challengeToken+`","code":"482913"}}}`, "")
+				require.Equal(t, http.StatusOK, res.Code, "verify: %v", res.Body)
+
+				res = c.do(http.MethodPost, "/api/auth/register",
+					`{"data":{"type":"users","attributes":{"name":"Mallory","email":"ceo@company.test","password":"`+testhelper.DefaultPassword+`"}}}`, "")
+				require.Equal(t, http.StatusUnprocessableEntity, res.Code)
+				require.Equal(t, "This email can't be used to register.", errorDetail(t, res))
 			},
 		},
 		{

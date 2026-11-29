@@ -16,6 +16,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
@@ -31,7 +32,7 @@ func integrationService(mail *mailer.Fake) S {
 		Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
 		IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
 		Send:  ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
-	})
+	}, testaccount.Accounts{})
 }
 
 func TestService_Login_I(t *testing.T) {
@@ -167,7 +168,7 @@ func TestService_Login_FoldedLikeTheLookup_I(t *testing.T) {
 				Limiters{Send: wideSend(),
 					Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: 15 * time.Minute}),
 					IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: 100, Per: time.Hour}),
-				})
+				}, testaccount.Accounts{})
 			for i := range 6 {
 				email := tc.spellings[i%len(tc.spellings)]
 				_, err := svc.Login(context.Background(), Request{Email: email, Password: "wrong-password"}, Client{IP: "203.0.113.7"})
@@ -198,7 +199,7 @@ func TestService_Login_NFC_I(t *testing.T) {
 			Limiters{Send: wideSend(),
 				Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
 				IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
-			}).Login(context.Background(), Request{Email: "jane@example.com", Password: plain}, Client{IP: "203.0.113.7"})
+			}, testaccount.Accounts{}).Login(context.Background(), Request{Email: "jane@example.com", Password: plain}, Client{IP: "203.0.113.7"})
 		return err
 	}
 	const (

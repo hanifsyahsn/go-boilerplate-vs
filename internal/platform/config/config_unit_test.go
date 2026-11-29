@@ -95,6 +95,24 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			override: map[string]string{"REDIS_URL": "redis://:pa%zzss@host"}, wantErr: "config: invalid REDIS_URL",
 			wantNot: "pa%zzss"},
 		{
+			name:     "login OTP test accounts read as email to fixed code",
+			override: map[string]string{"LOGIN_OTP_TEST_ACCOUNTS": "qa@app.test:482913, reviewer@app.test:105577"},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Equal(t, 2, c.LoginOTPTestAccounts.Len())
+				code, ok := c.LoginOTPTestAccounts.Code("QA@app.test")
+				require.True(t, ok)
+				require.Equal(t, "482913", code)
+			},
+		},
+		{name: "no login OTP test accounts by default",
+			wantCheck: func(t *testing.T, c Config) { require.Zero(t, c.LoginOTPTestAccounts.Len()) }},
+		{name: "a real user's email as a test account is refused, without echoing the code: the start fails",
+			override: map[string]string{"LOGIN_OTP_TEST_ACCOUNTS": "director@example.com:123456"},
+			wantErr:  "config: LOGIN_OTP_TEST_ACCOUNTS entry 1: the email is not under the .test domain", wantNot: "123456"},
+		{name: "a test account code that isn't 6 digits is refused without echoing it",
+			override: map[string]string{"LOGIN_OTP_TEST_ACCOUNTS": "qa@app.test:12345"},
+			wantErr:  "config: LOGIN_OTP_TEST_ACCOUNTS entry 1: the code is not 6 digits", wantNot: "12345"},
+		{
 			name:     "API keys read as name to key",
 			override: map[string]string{"API_KEYS": " billing:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb , reporting:rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"},
 			wantCheck: func(t *testing.T, c Config) {

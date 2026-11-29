@@ -40,7 +40,7 @@ Cross-topic map (touching the left → also read the right):
 - **Deleting a slice** → `slice-patterns.md`: drop only its `Used by:` entries, never a pattern.
 - **Middleware / router** (`internal/platform/middleware`, `server`) → `jsonapi.md` + `logging.md` (+ `auth.md`
   for `AccessTokenMiddleware` / `RequireRole`).
-- **Users, roles, tokens, cookies, `refresh_tokens`, `auth_sessions`, `login_otps`, `session/*`** → `auth.md` + `jsonapi.md`
+- **Users, roles, tokens, cookies, `refresh_tokens`, `auth_sessions`, `login_otps`, `session/*`, `testaccount` (login-OTP test accounts, `cmd/testaccount`)** → `auth.md` + `jsonapi.md`
   (*Request documents*).
 - **A rate limit, a public endpoint, the client IP / `TRUSTED_PROXIES`** (`internal/platform/ratelimit`,
   `middleware/rate_limit.go`, `server.Security`) → `auth.md` (*Rate limits and the client IP*) + `jsonapi.md`
@@ -109,6 +109,7 @@ make migrate_create NAME=add_something
 make sqlc                      # regenerate every */sqlc package
 make mock SOURCE=path/file.go DESTINATION=path/mock_file.go PKG_NAME=pkg
 make ec_private && make ec_public
+make test_account EMAIL=qa@app.test NAME=QA  # login-OTP test account (password on stdin) → prints its env entry
 ./build.sh && ./deploy.sh      # image go_boilerplate_vs_api:$(cat VERSION); deploy = graceful SIGTERM swap
                                # (APP_VERSION = /healthz version via compose build args, VERSION = image tag;
                                # decision 0022)
@@ -140,6 +141,8 @@ Windows".
 
 ### Package layout
 
+- `cmd/testaccount` — creates a login-OTP test account (`.test` email, decision 0023) and prints its
+  `LOGIN_OTP_TEST_ACCOUNTS` entry; `make test_account`.
 - `cmd/api` — entrypoint: config → db pool → background group (`bgCtx`, `bg`) → validators → token maker → one
   service/handler per slice → `server.Handlers` → `server.NewServer(...).Run(ctx)` (graceful shutdown on
   SIGINT/SIGTERM) → `stopBackground` (`stopBg()` → `bg.Wait()` → then the alert sender's own ctx and group, so a
@@ -158,7 +161,7 @@ Windows".
   `WriteError`), `validation` (`notblank`, `rfc3339`, `maxbytes`, `nfcmaxbytes`, `checkmaxbytes`, `assignedchars`,
   `RegisterGinValidators`), `pagination`,
   `password` (bcrypt on the NFC form, decision 0019), `enum` (`Role`: `user` / `admin`), `requestid` (`Header`, `Key`, `With` / `FromContext` / `Detach`),
-  `dto`, `constant` (context keys, cookie names), `onetimetoken` (email-link tokens: `New` → plain + SHA-256 hash),
+  `dto`, `testaccount` (the login-OTP test accounts: `.test` rule, `Parse`, `Code`), `constant` (context keys, cookie names), `onetimetoken` (email-link tokens: `New` → plain + SHA-256 hash),
   `utility` (`SafeGo` / `SafeGoContext`, `Group` + `GoFunc` for
   background work main waits for at shutdown, …), `testhelper`.
 - `internal/features/<domain>/<action>` — the vertical slices:
@@ -228,7 +231,8 @@ needs `SMTP_FROM` too), `SMTP_PORT` defaults to `587`
 `ACTIVITY_LOG_RETENTION` (optional, default `17520h` = 2 years, `0` = keep forever; the cleanup worker applies it).
 `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (optional, both or neither: ops alerts, see logging.md *Ops alerts*).
 `REDIS_URL` (optional, `redis://` / `rediss://`, checked with `redis.ParseURL` without echoing it: the rate limits
-in Redis, see *Gotchas*). `API_KEYS` (optional, `name:key,…`, keys ≥ 32 bytes, names ≤ 100 characters, names and keys unique; errors never
+in Redis, see *Gotchas*). `LOGIN_OTP_TEST_ACCOUNTS` (optional, `email:code,…`: every email an ASCII address under `.test` — `testaccount.CheckEmail`,
+hardcoded —, codes 6 digits, emails unique; errors never echo a code; decision 0023). `API_KEYS` (optional, `name:key,…`, keys ≥ 32 bytes, names ≤ 100 characters, names and keys unique; errors never
 echo a key) for `middleware.APIKey`.
 Durations are Go duration strings (`15m`).
 See `.env.example`.

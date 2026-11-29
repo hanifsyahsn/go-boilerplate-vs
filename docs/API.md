@@ -268,6 +268,7 @@ Supports `fields[users]`.
 | Status | `code` | When |
 | --- | --- | --- |
 | 409 | `conflict` | `That email is already registered.` (any case: `JANE@example.com` = `jane@example.com`) |
+| 422 | `unprocessable_entity` | `This email can't be used to register.` — `source.pointer` `/data/attributes/email`: an address under the reserved `.test` domain (kept for test accounts) |
 | 403 | `forbidden` | an attribute that isn't writable — `"role" can't be set on this endpoint.` |
 | 422 | `unprocessable_entity` | a field failed validation — one error per field (see [Validation error](#validation-error)) |
 | 429 | `too_many_requests` | the IP used up its register + login budget (see *Rate limits* above) |
@@ -325,6 +326,10 @@ email (**"Your sign-in code"**, valid **5 minutes**):
 
 A new login **ends the earlier pending ones** of the account: only the latest code works. Supports
 `fields[login-challenges]`.
+
+**Test accounts** (QA, an app-store reviewer, monitoring): an account the deployment lists in
+`LOGIN_OTP_TEST_ACCOUNTS` gets the same `202` but **no email**; its code is a fixed one the operator hands out.
+Such accounts always have an email under `.test` and can't be made through registration.
 
 **Errors**
 

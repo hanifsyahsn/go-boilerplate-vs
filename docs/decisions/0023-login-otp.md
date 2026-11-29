@@ -1,6 +1,6 @@
 # 0023 — Login OTP: a 6-digit email code after the password, always on (fixed codes for test accounts)
 
-Status: accepted (2026-11-29); piece 1 of 4 built (see *As built*), the status becomes built after piece 4.
+Status: accepted (2026-11-29); pieces 1 and 2 of 4 built (see *As built*), the status becomes built after piece 4.
 
 ## Decision
 
@@ -9,8 +9,8 @@ Status: accepted (2026-11-29); piece 1 of 4 built (see *As built*), the status b
    per-user database flag (see *Why*, item 2). The only accounts that skip the email are the test accounts below.
    A failed send of a login code raises an ops alert (an SMTP outage means nobody can sign in).
 2. Test accounts: `LOGIN_OTP_TEST_ACCOUNTS` (optional, `email:code,…`). Such an account still goes through the
-   whole challenge flow, but **no email is sent** and the accepted code is its fixed one. Checked in
-   `Config.Validate()`: valid and unique emails, a code of exactly 6 digits, no error or log ever echoes a code
+   whole challenge flow, but **no email is sent** and the accepted code is its fixed one. Checked when the config
+   loads (`config.LoadConfig` → `testaccount.Parse`): valid and unique emails, a code of exactly 6 digits, no error or log ever echoes a code
    (like `API_KEYS`). Matched on the email folded the way Postgres folds it (`FoldEmail`, as the login limiter key).
    Allowed in every environment, production included. The password, the per-user OTP failure limit and every rate
    limit still apply. At start: warn with the count of test accounts (no addresses). Each use: info
@@ -97,13 +97,31 @@ Status: accepted (2026-11-29); piece 1 of 4 built (see *As built*), the status b
 - Consequence of item 8, noted: every signed-in user's email is verified (the code proved it), so
   `POST /api/me/email-verification-requests` answers 409 to any signed-in caller; the link flow still matters
   between register and the first sign-in.
-- Test accounts (items 2 + the `.test` rule agreed 2026-11-29: an entry must end in `.test`, hardcoded; register
-  refuses `.test`; accounts made by a CLI) → piece 2. Resend → piece 3. Reset / change ending challenges,
+- Test accounts → piece 2. Resend → piece 3. Reset / change ending challenges,
   challenges **before** `users` in their transactions (verify locks the challenge, then updates `users`) →
   piece 4.
+
+## As built (piece 2, 2026-11-29: test accounts)
+- Agreed 2026-11-29 on top of item 2: a test account's email must be under the reserved `.test` domain (RFC 6761),
+  **hardcoded** (`internal/shared/testaccount`), ASCII only; registration refuses `.test` (422 on the email); the
+  accounts are made by `cmd/testaccount` (`make test_account`: email, name, password on stdin; prints the
+  `email:code` entry with a fresh random code). Putting a real user on the list now needs env access **and** DB
+  access to rename their email **and** their password — and the rename shows.
+- `LOGIN_OTP_TEST_ACCOUNTS` parsed in config (`testaccount.Parse`): an error names the entry number and the rule,
+  never the code or the email. main warns the count at start.
+- Login keys the challenge by the fixed code and sends no email (the send limit still counts); the verification
+  is unchanged and, on a test account's sign-in, logs `login otp: fixed code used` and alerts `login otp: test
+  account signed in` in every environment but `development` (decision 0021's split: `ENVIRONMENT` is free text,
+  so "production only" couldn't be detected reliably).
+- Whether a sign-in is logged as a test account's is decided at verification, from the env then: a fixed-code
+  challenge started just before a redeploy that drops the entry still verifies in its 5 minutes, unlogged (backlog).
+- `cmd/testaccount` runs from a checkout (Go and the source), with the deployment's `.env` / environment: it loads
+  the whole config like the API and uses only the database settings. The deploy image carries neither, so it is run
+  from a developer's or the server's checkout pointed at the database.
 
 ## Adopting it in a derivative
 Only a derivative with local users. Adopting it turns OTP on for every account at once, so first: a working
 SMTP in every deployed environment, the front end's code screen live (login answers 202 instead of 200), and
-`LOGIN_OTP_TEST_ACCOUNTS` set for the accounts that sign in without a mailbox (QA, reviewers, monitoring). A
+`LOGIN_OTP_TEST_ACCOUNTS` set for the accounts that sign in without a mailbox (QA, reviewers, monitoring), each made
+with the derivative's copy of `cmd/testaccount` under a `.test` email. A
 derivative that already has its own OTP flow moves to this one: drop its per-user skip column for the env list.

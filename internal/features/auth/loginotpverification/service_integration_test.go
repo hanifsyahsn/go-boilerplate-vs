@@ -16,6 +16,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/stretchr/testify/require"
 )
@@ -52,7 +53,7 @@ func TestService_Verify_I(t *testing.T) {
 	maker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "client", "issuer")
 	const untrustedTTL = 30 * time.Minute
 	newService := func(failures ratelimit.Limiter) S {
-		return NewService(NewStore(testDB), maker, time.Minute, time.Hour, untrustedTTL, failures)
+		return NewService(NewStore(testDB), maker, time.Minute, time.Hour, untrustedTTL, failures, testaccount.Accounts{}, nil)
 	}
 	roomy := func() ratelimit.Limiter { return ratelimit.NewMemory(ratelimit.Rate{Burst: 100, Per: time.Hour}) }
 	client := Client{IP: "203.0.113.7", UserAgent: "Mozilla/5.0 (test)"}

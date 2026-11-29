@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 	"github.com/stretchr/testify/require"
 )
@@ -231,6 +232,62 @@ func TestLogAllowedOrigins_U(t *testing.T) {
 			require.NoError(t, json.Unmarshal(buf.Bytes(), &rec), "exactly one JSON record: %s", buf.String())
 			require.Equal(t, tc.wantLevel, rec["level"])
 			require.Equal(t, tc.wantMsg, rec["msg"])
+		})
+	}
+}
+
+// noopAlerts is a notifier the test can compare by identity.
+type noopAlerts struct{ id int }
+
+func (noopAlerts) Notify(context.Context, notifier.Alert) {}
+
+func TestTestAccountNotifier_U(t *testing.T) {
+	alerts := &noopAlerts{id: 1}
+	testCases := []struct {
+		name        string
+		environment string
+		want        notifier.Notifier
+	}{
+		{name: "development: no alert (only the log line)", environment: "development", want: nil},
+		{name: "production: the ops alerts", environment: "production", want: alerts},
+		{name: "staging counts as outside development: the ops alerts", environment: "staging", want: alerts},
+		{name: "any spelling of production (free text) still alerts", environment: "Prod", want: alerts},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, testAccountNotifier(tc.environment, alerts))
+		})
+	}
+}
+
+func TestLogTestAccounts_U(t *testing.T) {
+	testCases := []struct {
+		name    string
+		n       int
+		wantLog bool
+	}{
+		{name: "test accounts configured: one warning with the count", n: 2, wantLog: true},
+		{name: "none: nothing logged", n: 0},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			l, err := logging.New(&buf, logging.FormatJSON, "debug")
+			require.NoError(t, err)
+			prev := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prev)
+
+			logTestAccounts(context.Background(), tc.n)
+			if !tc.wantLog {
+				require.Empty(t, buf.String())
+				return
+			}
+			var rec map[string]any
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &rec), "exactly one JSON record: %s", buf.String())
+			require.Equal(t, "WARN", rec["level"])
+			require.Equal(t, "login otp: test accounts configured, they sign in with a fixed code", rec["msg"])
+			require.InDelta(t, 2, rec["count"], 0)
 		})
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -105,7 +106,7 @@ func TestService_Login_LegacyRehash_U(t *testing.T) {
 					})
 			}
 
-			svc := NewService(q, sq, testEmailer(), wideLimits())
+			svc := NewService(q, sq, testEmailer(), wideLimits(), testaccount.Accounts{})
 			if tc.hashErr != nil {
 				svc.(*service).hashPassword = func(string) (string, error) { return "", tc.hashErr }
 			}
