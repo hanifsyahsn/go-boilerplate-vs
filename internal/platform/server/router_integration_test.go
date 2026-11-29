@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	authemailverificationrequestsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverificationrequest/sqlc"
 	authlogin "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login"
 	authloginsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
+	authloginotpverification "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpverification"
 	authlogout "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout"
 	authlogoutsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout/sqlc"
 	authpasswordchange "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordchange"
@@ -83,12 +85,15 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 
 	handlers := Handlers{
 		Register: authregister.NewHandler(authregister.NewService(authregister.NewStore(db), emailer)),
-		Login: authlogin.NewHandler(
-			authlogin.NewService(authloginsqlc.New(db), authSharedQuerier, tokenMaker, accessTTL, refreshTTL, untrustedTTL,
-				authlogin.Limiters{
-					Email: ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
-					IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
-				}),
+		Login: authlogin.NewHandler(authlogin.NewService(authloginsqlc.New(db), authSharedQuerier, emailer,
+			authlogin.Limiters{
+				Email: ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
+				IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
+				Send:  ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
+			})),
+		LoginOTPVerification: authloginotpverification.NewHandler(
+			authloginotpverification.NewService(authloginotpverification.NewStore(db), tokenMaker, accessTTL, refreshTTL, untrustedTTL,
+				ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute})),
 			cookies,
 		),
 		Refresh: authrefresh.NewHandler(
@@ -136,6 +141,8 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 type apiClient struct {
 	t      *testing.T
 	router *gin.Engine
+	// mail is the router's fake mailer: the login codes are read from it.
+	mail *mailer.Fake
 }
 
 type apiResponse struct {
@@ -175,13 +182,34 @@ func (c apiClient) login(email string) string {
 	return access
 }
 
-// loginPair signs in and returns the access and the refresh token.
+// loginPair signs in with the seeded default password and returns the access
+// and the refresh token.
 func (c apiClient) loginPair(email string) (access, refresh string) {
+	c.t.Helper()
+	return c.loginWith(email, testhelper.DefaultPassword)
+}
+
+// codeIn is the 6-digit code of a login-code email.
+var codeIn = regexp.MustCompile(`code is (\d{6})\.`)
+
+// loginWith signs in the way every client does (decision 0023): the password
+// opens a challenge (202), the code from the email closes it (200, tokens).
+func (c apiClient) loginWith(email, password string) (access, refresh string) {
 	c.t.Helper()
 
 	res := c.do(http.MethodPost, "/api/auth/login",
-		`{"data":{"type":"sessions","attributes":{"email":"`+email+`","password":"`+testhelper.DefaultPassword+`"}}}`, "")
-	require.Equal(c.t, http.StatusOK, res.Code, "login: %v", res.Body)
+		`{"data":{"type":"sessions","attributes":{"email":"`+email+`","password":"`+password+`"}}}`, "")
+	require.Equal(c.t, http.StatusAccepted, res.Code, "login: %v", res.Body)
+	challengeToken := dataAttr(c.t, res, "challenge_token").(string)
+	sent := c.mail.Sent()
+	last := sent[len(sent)-1]
+	require.Equal(c.t, "Your sign-in code", last.Subject)
+	code := codeIn.FindStringSubmatch(last.Text)
+	require.Len(c.t, code, 2, "the email carries the code")
+
+	res = c.do(http.MethodPost, "/api/auth/login-otp-verifications",
+		`{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"`+challengeToken+`","code":"`+code[1]+`"}}}`, "")
+	require.Equal(c.t, http.StatusOK, res.Code, "verify: %v", res.Body)
 	meta := res.Body["meta"].(map[string]any)
 	return meta["access_token"].(string), meta["refresh_token"].(string)
 }
@@ -426,9 +454,8 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 				res = c.do(http.MethodGet, "/api/me", "", oldAccess)
 				require.Equal(t, http.StatusUnauthorized, res.Code, "every session ended")
 				require.Equal(t, "Your session has ended. Please sign in again.", errorDetail(t, res))
-				res = c.do(http.MethodPost, "/api/auth/login",
-					`{"data":{"type":"sessions","attributes":{"email":"jane@example.com","password":"N3w-Passw0rd"}}}`, "")
-				require.Equal(t, http.StatusOK, res.Code, "the new password logs in")
+				newAccess, _ := c.loginWith("jane@example.com", "N3w-Passw0rd") // the new password logs in
+				require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/api/me", "", newAccess).Code)
 
 				res = c.do(http.MethodPost, "/api/auth/password-resets", reset, "")
 				require.Equal(t, http.StatusUnprocessableEntity, res.Code, "the link works once")
@@ -458,7 +485,7 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 			},
 		},
 		{
-			name: "email verification: register emails a link, opening it verifies the email (once); a resend after that is a 409",
+			name: "email verification: register emails a link, opening it verifies the email (once); signing in keeps it verified, and asking for another link is a 409",
 			run: func(t *testing.T, c apiClient) {
 				before := len(mail.Sent()) // the mailer is shared by every case
 				res := c.do(http.MethodPost, "/api/auth/register",
@@ -469,25 +496,15 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 				require.Equal(t, "Verify your email", sent[0].Subject)
 				_, token, _ := strings.Cut(sent[0].Text, "token=")
 
-				access := c.login("verify@example.com")
-				require.Equal(t, false, dataAttr(t, c.do(http.MethodGet, "/api/me", "", access), "email_verified"),
-					"an unverified email doesn't block login")
-
-				res = c.do(http.MethodPost, "/api/me/email-verification-requests", "", access)
-				require.Equal(t, http.StatusAccepted, res.Code, "resend: %v", res.Body)
-				require.Equal(t, "We've sent a new verification link.", res.Body["meta"].(map[string]any)["message"])
-				resent := mail.Sent()[before+1]
-				_, newToken, _ := strings.Cut(resent.Text, "token=")
-
 				verify := func(tok string) apiResponse {
 					return c.do(http.MethodPost, "/api/auth/email-verifications",
 						`{"data":{"type":"email-verifications","attributes":{"token":"`+tok+`"}}}`, "")
 				}
-				res = verify(token)
-				require.Equal(t, http.StatusUnprocessableEntity, res.Code, "a resend spends the earlier link")
-				require.Equal(t, http.StatusNoContent, verify(newToken).Code)
+				require.Equal(t, http.StatusNoContent, verify(token).Code, "the link verifies before any sign-in")
+				require.Equal(t, http.StatusUnprocessableEntity, verify(token).Code, "a link works once")
+
+				access := c.login("verify@example.com")
 				require.Equal(t, true, dataAttr(t, c.do(http.MethodGet, "/api/me", "", access), "email_verified"))
-				require.Equal(t, http.StatusUnprocessableEntity, verify(newToken).Code, "a link works once")
 
 				res = c.do(http.MethodPost, "/api/me/email-verification-requests",
 					`{"data":{"type":"email-verification-requests"}}`, access)
@@ -532,7 +549,8 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 				}
 				require.NoError(t, rows.Err())
 				require.Equal(t, []row{
-					{method: "POST", route: "/api/auth/login", path: "/api/auth/login", status: 200},
+					{method: "POST", route: "/api/auth/login", path: "/api/auth/login", status: 202},
+					{method: "POST", route: "/api/auth/login-otp-verifications", path: "/api/auth/login-otp-verifications", status: 200},
 					{method: "GET", route: "/api/me", path: "/api/me", status: 200, userID: sql.NullInt64{Int64: userID, Valid: true}, hasSession: true},
 					{method: "GET", route: "", path: "/api/nope", status: 404},
 				}, got)
@@ -553,6 +571,52 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 			},
 		},
 		{
+			name: "login is two steps over HTTP: the password answers 202 with a challenge (no cookie, no session), a wrong code is a 422 wrong_code, the right one a 200 with the session, and the unverified email is now verified",
+			run: func(t *testing.T, c apiClient) {
+				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
+
+				req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(
+					`{"data":{"type":"sessions","attributes":{"email":"jane@example.com","password":"`+testhelper.DefaultPassword+`"}}}`))
+				req.Header.Set("Content-Type", "application/vnd.api+json")
+				rec := httptest.NewRecorder()
+				c.router.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+				require.Empty(t, rec.Result().Cookies(), "no cookie before the code")
+				require.Contains(t, rec.Body.String(), `"type":"login-challenges"`)
+				require.NotContains(t, rec.Body.String(), "access_token")
+				var doc map[string]any
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
+				challengeToken := doc["data"].(map[string]any)["attributes"].(map[string]any)["challenge_token"].(string)
+				require.Equal(t, 0, testhelper.CountRows(t, testDB, "auth_sessions"))
+
+				sent := c.mail.Sent()
+				code := codeIn.FindStringSubmatch(sent[len(sent)-1].Text)[1]
+				wrongCode := "000000"
+				if code == wrongCode {
+					wrongCode = "111111"
+				}
+				verify := func(code string) apiResponse {
+					return c.do(http.MethodPost, "/api/auth/login-otp-verifications",
+						`{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"`+challengeToken+`","code":"`+code+`"}}}`, "")
+				}
+				res := verify(wrongCode)
+				require.Equal(t, http.StatusUnprocessableEntity, res.Code)
+				require.Equal(t, "wrong_code", res.Body["errors"].([]any)[0].(map[string]any)["code"])
+
+				res = verify(code)
+				require.Equal(t, http.StatusOK, res.Code, "verify: %v", res.Body)
+				access := res.Body["meta"].(map[string]any)["access_token"].(string)
+				me := c.do(http.MethodGet, "/api/me", "", access)
+				require.Equal(t, http.StatusOK, me.Code)
+				require.Equal(t, true, dataAttr(t, me, "email_verified"), "the code proved the inbox")
+				require.Equal(t, 1, testhelper.CountRows(t, testDB, "auth_sessions"))
+
+				res = verify(code)
+				require.Equal(t, http.StatusUnprocessableEntity, res.Code, "a code works once")
+				require.Equal(t, "invalid_challenge", res.Body["errors"].([]any)[0].(map[string]any)["code"])
+			},
+		},
+		{
 			name: "no token is a 401",
 			run: func(t *testing.T, c apiClient) {
 				res := c.do(http.MethodGet, "/api/notes", "", "")
@@ -565,7 +629,7 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			defer testhelper.Truncate(t, testDB)
-			tc.run(t, apiClient{t: t, router: router})
+			tc.run(t, apiClient{t: t, router: router, mail: mail})
 		})
 	}
 }

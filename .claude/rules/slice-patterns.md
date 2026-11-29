@@ -175,7 +175,9 @@ Used by: `note/update`, `note/delete`. Also (token rows, not an owned resource) 
 (lock the caller's live session, then revoke), `admin/user` (deactivate + revoke the user's sessions),
 `auth/passwordreset` (an atomic consume is the lock), `auth/passwordresetrequest` (issue a token),
 `auth/passwordchange` (new hash + revoke the other sessions), `auth/register` (insert + issue a verify token),
-`auth/emailverification`, `auth/emailverificationrequest`, `auth/logout` (lock the session, then revoke).
+`auth/emailverification`, `auth/emailverificationrequest`, `auth/logout` (lock the session, then revoke),
+`auth/loginotpverification` (lock the challenge, judge the code, commit a wrong-code count or end + start the
+session).
 
 Every update / delete / state transition of an existing row starts with the `FOR UPDATE` lock **inside** the
 tx, then writes, then (update) reads back in the same tx. **Rows of two tables that more than one path locks

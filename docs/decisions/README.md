@@ -4,7 +4,8 @@
 built and tested here first, then every derivative adopts it (or records why it doesn't apply). One file per
 decision, numbered, never renumbered; a reversed decision gets a new file that supersedes the old one.
 
-Statuses: **built** = implemented in the boilerplate · **accepted** = agreed, not built here yet.
+Statuses: **built** = implemented in the boilerplate · **accepted** = agreed, not built here yet · **proposed** = under
+discussion, open points marked in the file.
 
 | # | Decision | Status here |
 |---|---|---|
@@ -30,6 +31,7 @@ Statuses: **built** = implemented in the boilerplate · **accepted** = agreed, n
 | [0020](0020-auth-401-codes.md) | Auth 401s carry a code (`refresh_superseded`, `session_expired`, `session_ended`, `account_inactive`); the access cookie lives as long as the refresh token | built |
 | [0021](0021-allowed-origins-required.md) | `ALLOWED_ORIGINS` required outside development; `none` for a service without browser callers | built |
 | [0022](0022-compose-build-deploy.md) | Compose, build and deploy: `APP_VERSION` / `VERSION` split, json-file log rotation, external networks, Redis service | built |
+| [0023](0023-login-otp.md) | Login OTP: a 6-digit email code after every password login, no off switch; fixed codes for test accounts from env | accepted |
 
 The list of derivatives, where each decision came from and the adoption tracker are kept out of this public repo,
 in a gitignored `DERIVATIVES.local.md` next to this file on the maintainer's machine.

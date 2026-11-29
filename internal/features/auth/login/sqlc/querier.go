@@ -15,6 +15,10 @@ type Querier interface {
 	// with the NFC one, only if it is still the hash the login checked: a password
 	// changed in between is never overwritten (0 rows).
 	RehashPassword(ctx context.Context, arg RehashPasswordParams) (int64, error)
+	// Opens the second step of a login (decision 0023): ends the user's live
+	// challenges ('superseded' = authshared.ChallengeEndSuperseded: only the
+	// latest code works) and records the new one, in one statement.
+	StartLoginChallenge(ctx context.Context, arg StartLoginChallengeParams) error
 }
 
 var _ Querier = (*Queries)(nil)

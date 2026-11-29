@@ -2,61 +2,74 @@ package login
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
+	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
-	platformconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/constant"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 )
 
+// codeIn is the 6-digit code of a login-code email.
+var codeIn = regexp.MustCompile(`code is (\d{6})\.`)
+
+// integrationService is a login over the test database with roomy limits and
+// an inline fake mailer.
+func integrationService(mail *mailer.Fake) S {
+	return NewService(sqlc.New(testDB), authsharedsqlc.New(testDB), emailerOver(mail), Limiters{
+		Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
+		IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
+		Send:  ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
+	})
+}
+
 func TestService_Login_I(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	maker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "client", "issuer")
-
-	const untrustedTTL = 30 * time.Minute
-
 	testCases := []struct {
-		name     string
-		seed     testhelper.SeedUserParams
-		req      Request
-		wantCode apperror.Code
+		name        string
+		seed        testhelper.SeedUserParams
+		req         Request
+		earlierLive bool // the user already has a live challenge
+		wantCode    apperror.Code
 	}{
 		{
-			name: "matching credentials, email case ignored, untrusted device: the session capped",
+			name: "matching credentials, email case ignored: a live challenge for the user, its code emailed and matching the stored hash, no session yet",
 			seed: testhelper.SeedUserParams{Email: "jane@example.com", Role: "admin"},
 			req:  Request{Email: "JANE@example.com", Password: testhelper.DefaultPassword},
 		},
 		{
-			name: "trusted device: no cap",
-			seed: testhelper.SeedUserParams{Email: "jane@example.com", Role: "admin"},
+			name: "trusted device: the challenge keeps trust_device for the session",
+			seed: testhelper.SeedUserParams{Email: "jane@example.com"},
 			req:  Request{Email: "jane@example.com", Password: testhelper.DefaultPassword, TrustDevice: true},
 		},
 		{
-			name:     "wrong password",
+			name:        "a new login ends the user's earlier live challenge (superseded): only the latest code works",
+			seed:        testhelper.SeedUserParams{Email: "jane@example.com"},
+			req:         Request{Email: "jane@example.com", Password: testhelper.DefaultPassword},
+			earlierLive: true,
+		},
+		{
+			name:     "wrong password: no challenge, no email",
 			seed:     testhelper.SeedUserParams{Email: "jane@example.com"},
 			req:      Request{Email: "jane@example.com", Password: "wrong"},
 			wantCode: apperror.CodeUnauthorized,
 		},
 		{
-			name:     "deactivated: the right password gets account_inactive",
+			name:     "deactivated: the right password gets account_inactive, no challenge, no email",
 			seed:     testhelper.SeedUserParams{Email: "jane@example.com", IsActive: testhelper.BoolPtr(false)},
 			req:      Request{Email: "jane@example.com", Password: testhelper.DefaultPassword},
 			wantCode: middleware.CodeAccountInactive,
@@ -73,48 +86,54 @@ func TestService_Login_I(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			defer testhelper.Truncate(t, testDB)
 			userID := testhelper.SeedUser(t, testDB, tc.seed)
+			var earlier string
+			if tc.earlierLive {
+				earlier = testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{
+					UserID: userID, TokenHash: "earlier", CodeHash: "earlier"}).String()
+			}
+			mail := &mailer.Fake{}
 
-			got, err := NewService(sqlc.New(testDB), authsharedsqlc.New(testDB), maker, time.Minute, time.Hour, untrustedTTL,
-				Limiters{
-					Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
-					IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
-				}).Login(context.Background(), tc.req, Client{IP: "203.0.113.7", UserAgent: "Mozilla/5.0 (test)"})
+			got, err := integrationService(mail).Login(context.Background(), tc.req, Client{IP: "203.0.113.7"})
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)
 				require.Equal(t, tc.wantCode, appErr.Code)
+				require.Empty(t, testhelper.GetLoginChallenges(t, testDB, userID))
+				require.Empty(t, mail.Sent())
 				return
 			}
 			require.NoError(t, err)
 
-			claims, err := maker.VerifyAccessToken(got.Tokens.AccessToken)
-			require.NoError(t, err)
-			require.Equal(t, float64(userID), claims[platformconstant.SubKey])
-			require.Equal(t, "admin", claims[platformconstant.RoleKey])
+			challenges := testhelper.GetLoginChallenges(t, testDB, userID)
+			live := challenges[len(challenges)-1]
+			require.Equal(t, got.ID, live.ID.String())
+			require.Equal(t, onetimetoken.Hash(got.ChallengeToken), live.TokenHash, "only the token's hash is stored")
+			require.Equal(t, tc.req.TrustDevice, live.TrustDevice)
+			require.False(t, live.EndedAt.Valid)
+			require.Zero(t, live.Attempts)
+			require.WithinDuration(t, time.Now().Add(authshared.LoginCodeTTL), live.ExpiresAt, 5*time.Second)
+			require.WithinDuration(t, live.ExpiresAt, got.ExpiresAt, time.Second)
+			require.Equal(t, "j***@example.com", got.EmailMasked)
+			require.Equal(t, authshared.LoginCodeMaxResends, got.ResendsLeft)
 
-			_, err = maker.VerifyRefreshToken(got.Tokens.RefreshToken)
-			require.NoError(t, err)
+			sent := mail.Sent()
+			require.Len(t, sent, 1)
+			require.Equal(t, "jane@example.com", sent[0].To)
+			m := codeIn.FindStringSubmatch(sent[0].Text)
+			require.Len(t, m, 2, "the email carries the code")
+			require.True(t, authshared.LoginCodeMatches(live.CodeHash, got.ChallengeToken, m[1]), "the emailed code is the stored one")
+			require.NotContains(t, live.CodeHash, m[1], "the code isn't stored in clear")
 
-			stored := testhelper.GetRefreshToken(t, testDB, got.Tokens.RefreshTokenID)
-			require.Equal(t, userID, stored.UserID)
-			require.False(t, stored.RevokedAt.Valid)
-
-			// The login's session: the family, carried by the access token as sid.
-			require.Equal(t, stored.FamilyID.String(), claims[platformconstant.SessionIDKey])
-			session := testhelper.GetSession(t, testDB, stored.FamilyID)
-			require.Equal(t, userID, session.UserID)
-			require.Equal(t, tc.req.TrustDevice, session.Trusted)
-			require.Equal(t, "Mozilla/5.0 (test)", session.UserAgent)
-			require.Equal(t, "203.0.113.7", session.ClientIP)
-			require.False(t, session.RevokedAt.Valid)
-			if tc.req.TrustDevice {
-				require.False(t, stored.SessionExpiresAt.Valid)
-				require.WithinDuration(t, time.Now().Add(time.Hour), got.Tokens.RefreshTokenExpiresAt, 5*time.Second)
+			if tc.earlierLive {
+				require.Len(t, challenges, 2)
+				require.Equal(t, earlier, challenges[0].ID.String())
+				require.True(t, challenges[0].EndedAt.Valid)
+				require.Equal(t, authshared.ChallengeEndSuperseded, challenges[0].EndReason.String)
 			} else {
-				require.True(t, stored.SessionExpiresAt.Valid)
-				require.WithinDuration(t, time.Now().Add(untrustedTTL), stored.SessionExpiresAt.Time, 5*time.Second)
-				require.WithinDuration(t, time.Now().Add(untrustedTTL), got.Tokens.RefreshTokenExpiresAt, 5*time.Second)
+				require.Len(t, challenges, 1)
 			}
+			require.Zero(t, testhelper.CountRows(t, testDB, "auth_sessions"), "no session before the code")
+			require.Zero(t, testhelper.CountRows(t, testDB, "refresh_tokens"))
 		})
 	}
 }
@@ -127,9 +146,6 @@ func TestService_Login_FoldedLikeTheLookup_I(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	maker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "client", "issuer")
 
 	testCases := []struct {
 		name      string
@@ -147,8 +163,8 @@ func TestService_Login_FoldedLikeTheLookup_I(t *testing.T) {
 			require.NoError(t, testDB.QueryRow(`SELECT lower($1::varchar)`, "Ƛjane@example.com").Scan(&folded))
 			require.Equal(t, "ƛjane@example.com", folded, "precondition: this database folds U+A7DC to U+019B")
 
-			svc := NewService(sqlc.New(testDB), authsharedsqlc.New(testDB), maker, time.Minute, time.Hour, time.Hour,
-				Limiters{
+			svc := NewService(sqlc.New(testDB), authsharedsqlc.New(testDB), testEmailer(),
+				Limiters{Send: wideSend(),
 					Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: 15 * time.Minute}),
 					IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: 100, Per: time.Hour}),
 				})
@@ -177,12 +193,9 @@ func TestService_Login_NFC_I(t *testing.T) {
 		t.Skip("skipping integration test in short mode")
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	maker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "client", "issuer")
 	login := func(plain string) error {
-		_, err := NewService(sqlc.New(testDB), authsharedsqlc.New(testDB), maker, time.Minute, time.Hour, time.Hour,
-			Limiters{
+		_, err := NewService(sqlc.New(testDB), authsharedsqlc.New(testDB), testEmailer(),
+			Limiters{Send: wideSend(),
 				Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
 				IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
 			}).Login(context.Background(), Request{Email: "jane@example.com", Password: plain}, Client{IP: "203.0.113.7"})

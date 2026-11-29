@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,12 +14,10 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
-	internalshareddto "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/dto"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
 )
 
@@ -31,13 +30,16 @@ const invalidCredentialsMessage = "The email or password is incorrect." // #nose
 // tooManyFailuresMessage is the 429 once an email used up its failed logins.
 const tooManyFailuresMessage = "Too many wrong attempts. Please wait a few minutes and try again."
 
+// tooManyCodesMessage is the 429 once a user was sent too many login codes.
+const tooManyCodesMessage = "We've sent too many sign-in codes. Please wait a few minutes and try again."
+
 type S interface {
-	// Login checks the credentials of an active account and issues a token
-	// pair. The refresh token starts a new family in refresh_tokens (one per
-	// login, i.e. per device) together with its auth_sessions row (trusted,
-	// the client's User-Agent and IP), in one statement; the access token's
-	// sid is the family id. An untrusted device's family is capped at
-	// untrustedSessionDuration from now; a trusted one slides with no cap.
+	// Login checks the credentials of an active account and opens the second
+	// step (decision 0023): a challenge in login_otps (the user's earlier live
+	// ones end as superseded) and a 6-digit code sent to the account's email.
+	// No session and no token yet: the code verification issues them, with
+	// the trust_device chosen here. A code send is counted per user
+	// (Limiters.Send, shared with the resends): refused → 429, an error → 500.
 	//
 	// Failed logins are capped twice (token buckets, Limiters): per email,
 	// and per client IP across every email (credential stuffing tries each
@@ -52,7 +54,7 @@ type S interface {
 	// is a 429 without touching the DB — the right password included, until
 	// a token comes back. A limiter that errors or refuses the key is a
 	// 500 / 429 (fail closed); only a failed give-back is just logged.
-	Login(ctx context.Context, req Request, client Client) (Result, error)
+	Login(ctx context.Context, req Request, client Client) (authshared.LoginChallengeResource, error)
 }
 
 // Limiters are the login's failure budgets.
@@ -61,6 +63,9 @@ type Limiters struct {
 	Email ratelimit.Limiter
 	// IP counts wrong credentials per client IP, across emails (ipFailureKey).
 	IP ratelimit.Limiter
+	// Send counts login codes sent per user (SendKey), login and resend
+	// together, so a known password can't flood the owner's inbox.
+	Send ratelimit.Limiter
 }
 
 // Client is who is logging in, from the request (not the document).
@@ -68,49 +73,47 @@ type Client struct {
 	// IP is c.ClientIP() (TRUSTED_PROXIES decides whether a proxy's
 	// X-Forwarded-For counts).
 	IP string
-	// UserAgent is the request's User-Agent (kept for the session list).
-	UserAgent string
 }
 
 type service struct {
-	querier              sqlc.Querier
-	authSharedQuerier    authsharedsqlc.Querier
-	tokenMaker           jwttoken.M
-	accessTokenDuration  time.Duration
-	refreshTokenDuration time.Duration
-	// untrustedSessionDuration caps a login without trust_device.
-	untrustedSessionDuration time.Duration
-	limits                   Limiters
+	querier           sqlc.Querier
+	authSharedQuerier authsharedsqlc.Querier
+	emailer           authshared.Emailer
+	limits            Limiters
 	// verifyPassword is password.VerifyOrWaste; a seam for the test that pins
 	// the unknown-email path still spends the bcrypt comparisons.
 	verifyPassword func(hash, plain string) password.Match
 	// hashPassword is password.Hash (a seam for the failed-rehash test).
 	hashPassword func(plain string) (string, error)
-	newFamilyID  func() uuid.UUID
-	now          func() time.Time
+	// Seams for the challenge's random parts and the clock.
+	newChallengeID func() uuid.UUID
+	newToken       func() (plain, hash string)
+	newCode        func() string
+	now            func() time.Time
 }
 
-func NewService(
-	querier sqlc.Querier,
-	authSharedQuerier authsharedsqlc.Querier,
-	tokenMaker jwttoken.M,
-	accessTokenDuration, refreshTokenDuration, untrustedSessionDuration time.Duration,
-	limits Limiters,
-) S {
+func NewService(querier sqlc.Querier, authSharedQuerier authsharedsqlc.Querier, emailer authshared.Emailer, limits Limiters) S {
 	return &service{
-		querier:              querier,
-		authSharedQuerier:    authSharedQuerier,
-		tokenMaker:           tokenMaker,
-		accessTokenDuration:  accessTokenDuration,
-		refreshTokenDuration: refreshTokenDuration,
-
-		untrustedSessionDuration: untrustedSessionDuration,
-		limits:                   limits,
-		verifyPassword:           password.VerifyOrWaste,
-		hashPassword:             password.Hash,
-		newFamilyID:              uuid.New,
-		now:                      time.Now,
+		querier:           querier,
+		authSharedQuerier: authSharedQuerier,
+		emailer:           emailer,
+		limits:            limits,
+		verifyPassword:    password.VerifyOrWaste,
+		hashPassword:      password.Hash,
+		newChallengeID:    uuid.New,
+		newToken: func() (string, string) {
+			plain, hash, _ := onetimetoken.New() // never fails
+			return plain, hash
+		},
+		newCode: authshared.NewLoginCode,
+		now:     time.Now,
 	}
+}
+
+// SendKey is the per-user key of the login-code send limit (login and resend
+// share it).
+func SendKey(userID int64) string {
+	return "otpsend:" + strconv.FormatInt(userID, 10)
 }
 
 // failureKey is the failures limiter's key for an email already folded by
@@ -126,7 +129,7 @@ func ipFailureKey(ip string) string {
 	return "loginip:" + ratelimit.IPKey(ip)
 }
 
-func (s *service) Login(ctx context.Context, req Request, client Client) (Result, error) {
+func (s *service) Login(ctx context.Context, req Request, client Client) (authshared.LoginChallengeResource, error) {
 	email := strings.TrimSpace(req.Email) // the fold and the lookup get the same value
 	ipKey := ipFailureKey(client.IP)
 	// Take before anything else (not peek now, count later): the bcrypt
@@ -135,11 +138,11 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (Result
 	// token needs no email, so a login the IP cap refuses costs no DB query.
 	d, err := s.limits.IP.Take(ctx, ipKey)
 	if err != nil {
-		return Result{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 			fmt.Errorf("limits.IP.Take() (%s): %w", feature, err))
 	}
 	if !d.Allowed {
-		return Result{}, apperror.New(apperror.CodeTooManyRequests, tooManyFailuresMessage,
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeTooManyRequests, tooManyFailuresMessage,
 			fmt.Errorf("(%s): login failures exceeded for an IP", feature)).WithRetryAfter(d.RetryAfter)
 	}
 
@@ -150,7 +153,7 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (Result
 	if err != nil {
 		// No password is tried, so this attempt doesn't count against the IP.
 		s.giveBack(ctx, "ip", s.limits.IP.Return(context.WithoutCancel(ctx), ipKey))
-		return Result{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 			fmt.Errorf("FoldEmail() (%s): %w", feature, err))
 	}
 	emailKey := failureKey(folded)
@@ -161,11 +164,11 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (Result
 		s.giveBack(ctx, "ip", s.limits.IP.Return(context.WithoutCancel(ctx), ipKey))
 	}
 	if err != nil {
-		return Result{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 			fmt.Errorf("limits.Email.Take() (%s): %w", feature, err))
 	}
 	if !d.Allowed {
-		return Result{}, apperror.New(apperror.CodeTooManyRequests, tooManyFailuresMessage,
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeTooManyRequests, tooManyFailuresMessage,
 			fmt.Errorf("(%s): login failures exceeded for an email", feature)).WithRetryAfter(d.RetryAfter)
 	}
 
@@ -175,7 +178,7 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (Result
 		// about the time a wrong password does and timing doesn't reveal
 		// which emails have an account.
 		s.verifyPassword("", req.Password)
-		return Result{}, apperror.New(apperror.CodeUnauthorized, invalidCredentialsMessage,
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeUnauthorized, invalidCredentialsMessage,
 			fmt.Errorf("GetUserForLogin() (%s): unknown email: %w", feature, err))
 	}
 	if err != nil {
@@ -183,13 +186,13 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (Result
 		// Reset), so retries during a DB failure don't lock the email out.
 		s.giveBack(ctx, "email", s.limits.Email.Return(context.WithoutCancel(ctx), emailKey))
 		s.giveBack(ctx, "ip", s.limits.IP.Return(context.WithoutCancel(ctx), ipKey))
-		return Result{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 			fmt.Errorf("GetUserForLogin() (%s): %w", feature, err))
 	}
 
 	match := s.verifyPassword(user.PasswordHash, req.Password)
 	if !match.OK {
-		return Result{}, apperror.New(apperror.CodeUnauthorized, invalidCredentialsMessage,
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeUnauthorized, invalidCredentialsMessage,
 			fmt.Errorf("(%s): wrong password for user %d", feature, user.ID))
 	}
 
@@ -203,7 +206,7 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (Result
 	// Checked after the password, so only the account holder learns it's
 	// deactivated.
 	if !user.IsActive {
-		return Result{}, apperror.New(middleware.CodeAccountInactive, middleware.AccountInactiveMessage,
+		return authshared.LoginChallengeResource{}, apperror.New(middleware.CodeAccountInactive, middleware.AccountInactiveMessage,
 			fmt.Errorf("(%s): user %d is not active", feature, user.ID))
 	}
 
@@ -211,44 +214,52 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (Result
 		s.rehash(ctx, user.ID, user.PasswordHash, req.Password)
 	}
 
-	refreshTokenDuration := s.refreshTokenDuration
-	var sessionExpiresAt sql.NullTime
-	if !req.TrustDevice {
-		sessionExpiresAt = sql.NullTime{Time: s.now().Add(s.untrustedSessionDuration), Valid: true}
-		refreshTokenDuration = min(refreshTokenDuration, s.untrustedSessionDuration)
-	}
+	return s.startChallenge(ctx, user.ID, user.Email, req.TrustDevice)
+}
 
-	familyID := s.newFamilyID() // the session's id, carried by the access token as sid
-	tokens, err := s.tokenMaker.CreateToken(internalshareddto.User{
-		ID:    user.ID,
-		Name:  user.Name,
-		Email: user.Email,
-		Role:  enum.Role(user.Role),
-	}, familyID, s.accessTokenDuration, refreshTokenDuration)
+// startChallenge counts the send, records the challenge and emails its code.
+// Only hashes are stored; the plain token goes to the client, the code to the
+// mailbox.
+func (s *service) startChallenge(ctx context.Context, userID int64, email string, trustDevice bool) (authshared.LoginChallengeResource, error) {
+	sendKey := SendKey(userID)
+	d, err := s.limits.Send.Take(ctx, sendKey)
 	if err != nil {
-		return Result{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
-			fmt.Errorf("tokenMaker.CreateToken() (%s): %w", feature, err))
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
+			fmt.Errorf("limits.Send.Take() (%s): %w", feature, err))
+	}
+	if !d.Allowed {
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeTooManyRequests, tooManyCodesMessage,
+			fmt.Errorf("(%s): login codes sent exceeded for user %d", feature, userID)).WithRetryAfter(d.RetryAfter)
 	}
 
-	device := authshared.NewSessionClient(client.UserAgent, client.IP)
-	if err = s.authSharedQuerier.StartSession(ctx, authsharedsqlc.StartSessionParams{
-		Jti:       tokens.RefreshTokenID,
-		UserID:    user.ID,
-		FamilyID:  familyID,
-		ExpiresAt: tokens.RefreshTokenExpiresAt,
-
-		SessionExpiresAt: sessionExpiresAt,
-		Trusted:          req.TrustDevice,
-		UserAgent:        device.UserAgent,
-		ClientIp:         device.IP,
+	id := s.newChallengeID()
+	token, tokenHash := s.newToken()
+	code := s.newCode()
+	now := s.now()
+	expiresAt := now.Add(authshared.LoginCodeTTL)
+	if err = s.querier.StartLoginChallenge(ctx, sqlc.StartLoginChallengeParams{
+		ID:                 id,
+		UserID:             userID,
+		ChallengeTokenHash: tokenHash,
+		CodeHash:           authshared.LoginCodeHash(token, code),
+		TrustDevice:        trustDevice,
+		SentAt:             now,
+		ExpiresAt:          expiresAt,
 	}); err != nil {
-		return Result{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
-			fmt.Errorf("StartSession() (%s): %w", feature, err))
+		// Nothing was sent: the send goes back.
+		s.giveBack(ctx, "send", s.limits.Send.Return(context.WithoutCancel(ctx), sendKey))
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
+			fmt.Errorf("StartLoginChallenge() (%s): %w", feature, err))
 	}
 
-	return Result{
-		User:   authshared.NewUserResource(user.ID, user.Name, user.Email, user.Role),
-		Tokens: tokens,
+	s.emailer.SendAlerting(ctx, authshared.EmailLoginCode, userID, authshared.LoginCodeEmail(email, code))
+	return authshared.LoginChallengeResource{
+		ID:                id.String(),
+		ChallengeToken:    token,
+		EmailMasked:       authshared.MaskEmail(email),
+		ExpiresAt:         expiresAt,
+		ResendAvailableAt: now.Add(authshared.LoginCodeResendCooldown),
+		ResendsLeft:       authshared.LoginCodeMaxResends,
 	}, nil
 }
 

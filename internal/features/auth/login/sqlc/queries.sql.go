@@ -7,6 +7,9 @@ package sqlc
 
 import (
 	"context"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 const getUserForLogin = `-- name: GetUserForLogin :one
@@ -61,4 +64,44 @@ func (q *Queries) RehashPassword(ctx context.Context, arg RehashPasswordParams) 
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const startLoginChallenge = `-- name: StartLoginChallenge :exec
+WITH ended AS (
+    UPDATE login_otps
+    SET ended_at   = now(),
+        end_reason = 'superseded'
+    WHERE user_id = $2::bigint
+      AND ended_at IS NULL
+)
+INSERT INTO login_otps (id, user_id, challenge_token_hash, code_hash, trust_device, last_sent_at, expires_at)
+VALUES ($1::uuid, $2::bigint, $3::varchar,
+        $4::varchar, $5::boolean, $6::timestamptz,
+        $7::timestamptz)
+`
+
+type StartLoginChallengeParams struct {
+	ID                 uuid.UUID `json:"id"`
+	UserID             int64     `json:"user_id"`
+	ChallengeTokenHash string    `json:"challenge_token_hash"`
+	CodeHash           string    `json:"code_hash"`
+	TrustDevice        bool      `json:"trust_device"`
+	SentAt             time.Time `json:"sent_at"`
+	ExpiresAt          time.Time `json:"expires_at"`
+}
+
+// Opens the second step of a login (decision 0023): ends the user's live
+// challenges ('superseded' = authshared.ChallengeEndSuperseded: only the
+// latest code works) and records the new one, in one statement.
+func (q *Queries) StartLoginChallenge(ctx context.Context, arg StartLoginChallengeParams) error {
+	_, err := q.db.ExecContext(ctx, startLoginChallenge,
+		arg.ID,
+		arg.UserID,
+		arg.ChallengeTokenHash,
+		arg.CodeHash,
+		arg.TrustDevice,
+		arg.SentAt,
+		arg.ExpiresAt,
+	)
+	return err
 }

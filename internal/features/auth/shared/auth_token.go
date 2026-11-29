@@ -9,6 +9,7 @@ import (
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
@@ -88,6 +89,9 @@ type Emailer struct {
 	Go utility.GoFunc
 	// AppBaseURL is APP_BASE_URL, the front end the links point at.
 	AppBaseURL string
+	// Alerts takes an ops alert when an email nobody can do without fails
+	// (SendAlerting); nil alerts nothing.
+	Alerts notifier.Notifier
 }
 
 // Send sends m in the background. A failure is logged with the purpose and
@@ -97,6 +101,25 @@ func (e Emailer) Send(ctx context.Context, purpose string, userID int64, m maile
 	e.Go(requestid.Detach(ctx), func(ctx context.Context) {
 		if err := e.Mailer.Send(ctx, m); err != nil {
 			slog.ErrorContext(ctx, "send email failed", "purpose", purpose, "recipient_id", userID, "err", err)
+		}
+	})
+}
+
+// SendAlerting is Send for an email the service can't work without — a login
+// code: with SMTP down nobody signs in. A failure is logged like Send's and
+// also raised as an ops alert (title "send email failed: <purpose>") whose
+// text is fixed: an SMTP error can quote the recipient's address, and an alert
+// never carries one — the log record (same request_id) has the error.
+func (e Emailer) SendAlerting(ctx context.Context, purpose string, userID int64, m mailer.Message) {
+	e.Go(requestid.Detach(ctx), func(ctx context.Context) {
+		err := e.Mailer.Send(ctx, m)
+		if err == nil {
+			return
+		}
+		slog.ErrorContext(ctx, "send email failed", "purpose", purpose, "recipient_id", userID, "err", err)
+		if e.Alerts != nil {
+			e.Alerts.Notify(ctx, notifier.Alert{Level: notifier.LevelError, Title: "send email failed: " + purpose,
+				Text: "An email could not be sent; see the send email failed log record.", RequestID: requestid.FromContext(ctx)})
 		}
 	})
 }

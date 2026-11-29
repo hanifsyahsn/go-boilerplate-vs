@@ -9,6 +9,7 @@ import (
 	reflect "reflect"
 
 	gomock "github.com/golang/mock/gomock"
+	shared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 )
 
 // MockS is a mock of S interface.
@@ -35,10 +36,10 @@ func (m *MockS) EXPECT() *MockSMockRecorder {
 }
 
 // Login mocks base method.
-func (m *MockS) Login(ctx context.Context, req Request, client Client) (Result, error) {
+func (m *MockS) Login(ctx context.Context, req Request, client Client) (shared.LoginChallengeResource, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Login", ctx, req, client)
-	ret0, _ := ret[0].(Result)
+	ret0, _ := ret[0].(shared.LoginChallengeResource)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }

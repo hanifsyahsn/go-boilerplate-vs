@@ -14,18 +14,18 @@ type H interface {
 
 type handler struct {
 	service S
-	cookies authshared.CookieConfig
 }
 
-func NewHandler(service S, cookies authshared.CookieConfig) H {
-	return &handler{service: service, cookies: cookies}
+func NewHandler(service S) H {
+	return &handler{service: service}
 }
 
-// Login takes a "sessions" document with the credentials. It sets both tokens
-// as HttpOnly cookies (browser clients) and answers with the account as the
-// primary data and the tokens under meta (other clients).
+// Login takes a "sessions" document with the credentials and answers 202 with
+// a "login-challenges" resource (decision 0023): the code went to the
+// account's email, and POST /api/auth/login-otp-verifications turns it into a
+// session. No cookie and no token yet.
 func (h *handler) Login(c *gin.Context) {
-	q, ok := handlerutil.ParseQuery(c, authshared.UsersRT, authshared.UserQuery)
+	q, ok := handlerutil.ParseQuery(c, authshared.LoginChallengesRT, authshared.LoginChallengeQuery)
 	if !ok {
 		return
 	}
@@ -35,11 +35,10 @@ func (h *handler) Login(c *gin.Context) {
 		return
 	}
 
-	res, err := h.service.Login(c, req, Client{IP: c.ClientIP(), UserAgent: c.Request.UserAgent()})
+	challenge, err := h.service.Login(c, req, Client{IP: c.ClientIP()})
 	if handlerutil.WriteError(c, err, "Login Handler") {
 		return
 	}
 
-	authshared.SetTokenCookies(c, h.cookies, res.Tokens)
-	handlerutil.WriteData(c, http.StatusOK, authshared.UsersRT, res.User, q, authshared.NewTokenMeta(res.Tokens))
+	handlerutil.WriteData(c, http.StatusAccepted, authshared.LoginChallengesRT, challenge, q, nil)
 }

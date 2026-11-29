@@ -79,6 +79,20 @@ func TestWorker_RunOnce_I(t *testing.T) {
 				require.False(t, exists(t, q, usedOld))
 				require.True(t, exists(t, q, fresh))
 			}},
+		{name: "login challenges: expired ones deleted (ended or not), unexpired kept",
+			retention: 0, batchSize: 10_000, run: func(t *testing.T, w *Worker, userID int64) {
+				old := testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "a", CodeHash: "a", ExpiresAt: hourAgo})
+				endedOld := testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "b", CodeHash: "b",
+					ExpiresAt: hourAgo, EndReason: "verified"})
+				fresh := testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "c", CodeHash: "c", ExpiresAt: inAnHour})
+
+				res := w.RunOnce(context.Background())
+				require.Equal(t, int64(2), res.LoginOTPs)
+				const q = `SELECT 1 FROM login_otps WHERE id = $1`
+				require.False(t, exists(t, q, old))
+				require.False(t, exists(t, q, endedOld))
+				require.True(t, exists(t, q, fresh))
+			}},
 		{name: "activity rows older than the retention deleted, newer kept",
 			retention: 24 * time.Hour, batchSize: 10_000, run: func(t *testing.T, w *Worker, _ int64) {
 				seedActivity(t, time.Now().Add(-48*time.Hour), 3)

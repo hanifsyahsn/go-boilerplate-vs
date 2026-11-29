@@ -87,5 +87,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   `*url.Error` carries the URL, which carries the token).
 - What alerts: every recovered panic (`utility.SetPanicHook`, called by `SafeGoContext`'s recover and the
   router's recovery — main sets it to `Alert{error, "panic", …, request id}`), `cleanup failed: <table>`,
-  `activity log: write failed` (the worker and the recorder take it through `SetNotifier`). A `Title` is short
+  `activity log: write failed` (the worker and the recorder take it through `SetNotifier`), `send email failed:
+  LOGIN_CODE` (`authshared.Emailer.SendAlerting`, `Emailer.Alerts`: without SMTP nobody signs in; its text is
+  fixed, the error stays in the log). A `Title` is short
   and stable (it is the dedupe key); a `Text` never holds a body, token, password or email address.

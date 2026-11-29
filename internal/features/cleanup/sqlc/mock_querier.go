@@ -49,6 +49,21 @@ func (mr *MockQuerierMockRecorder) DeleteExpiredAuthTokens(ctx, batchSize interf
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteExpiredAuthTokens", reflect.TypeOf((*MockQuerier)(nil).DeleteExpiredAuthTokens), ctx, batchSize)
 }
 
+// DeleteExpiredLoginChallenges mocks base method.
+func (m *MockQuerier) DeleteExpiredLoginChallenges(ctx context.Context, batchSize int32) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteExpiredLoginChallenges", ctx, batchSize)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteExpiredLoginChallenges indicates an expected call of DeleteExpiredLoginChallenges.
+func (mr *MockQuerierMockRecorder) DeleteExpiredLoginChallenges(ctx, batchSize interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteExpiredLoginChallenges", reflect.TypeOf((*MockQuerier)(nil).DeleteExpiredLoginChallenges), ctx, batchSize)
+}
+
 // DeleteExpiredRefreshTokens mocks base method.
 func (m *MockQuerier) DeleteExpiredRefreshTokens(ctx context.Context, batchSize int32) (int64, error) {
 	m.ctrl.T.Helper()

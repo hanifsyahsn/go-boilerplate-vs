@@ -18,7 +18,8 @@ tokens), a personal **notes** CRUD, and a small admin user directory. The whole 
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | — | Liveness probe + build version |
 | `POST` | `/api/auth/register` | — | [Create an account](#post-apiauthregister) (role `user`) |
-| `POST` | `/api/auth/login` | — | [Log in](#post-apiauthlogin): sets the auth cookies, returns the tokens |
+| `POST` | `/api/auth/login` | — | [Log in, step 1](#post-apiauthlogin): the password; emails a 6-digit code |
+| `POST` | `/api/auth/login-otp-verifications` | — | [Log in, step 2](#post-apiauthlogin-otp-verifications): the code; sets the auth cookies, returns the tokens |
 | `POST` | `/api/auth/refresh` | refresh token | [Rotate the token pair](#post-apiauthrefresh) |
 | `POST` | `/api/auth/logout` | refresh token | [Log out](#post-apiauthlogout): revoke the session, clear the cookies |
 | `POST` | `/api/auth/password-reset-requests` | — | [Forgot password](#post-apiauthpassword-reset-requests): email a reset link |
@@ -46,7 +47,7 @@ Every endpoint below has a copy-pasteable `curl`. They use three shell variables
 ```bash
 export BASE="http://localhost:8080"          # or your SERVER_ADDRESS
 export CT="Content-Type: application/vnd.api+json"
-export TOKEN="<meta.access_token from POST /api/auth/login>"   # no "Bearer " prefix
+export TOKEN="<meta.access_token from POST /api/auth/login-otp-verifications>"   # no "Bearer " prefix
 ```
 
 Instead of `-H "Authorization: Bearer $TOKEN"` a browser-like client may keep the cookies:
@@ -179,7 +180,8 @@ succeed again (`session_expired`, `session_ended`, `account_inactive`) **clears 
 does too. A session revoked from **another** device can't clear this one's cookies: its next page load
 looks signed in once, the refresh fails and clears them.
 
-- **Every login starts a session** (a refresh-token *family*): one per device / browser.
+- **Every login starts a session** (a refresh-token *family*): one per device / browser — when its emailed
+  code is verified ([step 2](#post-apiauthlogin-otp-verifications)); the password alone starts nothing.
 - **Refresh rotates**: each `POST /api/auth/refresh` spends the presented refresh token and returns a
   brand-new pair. The new refresh token lives `REFRESH_TOKEN_DURATION` from *now*, so it is an
   **idle timeout** — a user who keeps coming back is never logged out (on a trusted device, below);
@@ -209,9 +211,11 @@ period; counted across every server instance when the deployment shares them thr
 | Limit | Applies to | Past it |
 | --- | --- | --- |
 | 300 requests / 1 min **per client IP** (IPv6: per /64) | every public route except refresh and logout (a flood guard; refresh and logout are never IP-limited, every open tab calls them) | `429` `too_many_requests` — `Too many attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) |
-| 300 requests / 15 min **per client IP** (IPv6: per /64) | register, login, forgot password, reset password and email verification together, on top of the one above | `429` `too_many_requests` — `Too many attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) |
+| 300 requests / 15 min **per client IP** (IPv6: per /64) | register, login (both steps), forgot password, reset password and email verification together, on top of the one above | `429` `too_many_requests` — `Too many attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) |
 | 5 **failed** logins / 15 min **per email** (then one more every 3 min) | login: an unknown email and a wrong password both count; a successful login resets it | `429` `too_many_requests` — `Too many wrong attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) — every login for that email, the right password too, until a try comes back |
 | 100 **failed** logins / 6 h **per client IP**, across every email (IPv6: per /64; then one more every 3.6 min) | login: an unknown email and a wrong password both count; a successful login doesn't count (but doesn't clear the IP's earlier failures); a login refused for its email doesn't count either | `429` `too_many_requests` — `Too many wrong attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) — every login from that IP, the right password too, until a try comes back |
+| 5 sign-in **codes sent** / 15 min **per account** (then one more every 3 min) | login (step 1) with the right password | `429` `too_many_requests` — `We've sent too many sign-in codes. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) |
+| 10 **wrong codes** / 1 h **per account**, across every login (then one more every 6 min) | login step 2: a wrong code counts; the right code resets it | `429` `too_many_requests` — `Too many wrong codes. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) — the right code too, until a try comes back |
 
 Forgot password also sends at most **3 emails / 1 h per address**; past it the answer is the same `202` and
 nothing is sent (so the endpoint can't flood an inbox).
@@ -271,19 +275,84 @@ Supports `fields[users]`.
 
 ### `POST /api/auth/login`
 
+**Every login is two steps** (decision 0023): the password here, then the 6-digit code emailed to the
+account in [step 2](#post-apiauthlogin-otp-verifications). There is no way around it — a trusted device
+asks for the code too. This step sets **no cookie** and returns **no token**.
+
 **Request document** — `type` `sessions`:
 
 | Attribute | Type | Required | Rules |
 | --- | --- | --- | --- |
 | `email` | string | yes | valid email, ≤ 255 |
 | `password` | string | yes | ≤ 72 bytes: a longer one is a 422 here, whatever made the account (decision 0018) |
-| `trust_device` | boolean | no (default `false`) | `true` ("remember this device"): the session slides with no cap; otherwise it ends `UNTRUSTED_SESSION_DURATION` after the login |
+| `trust_device` | boolean | no (default `false`) | `true` ("remember this device"): once the code is verified the session slides with no cap; otherwise it ends `UNTRUSTED_SESSION_DURATION` after sign-in. It never skips the code |
 
 ```bash
-curl -X POST "$BASE/api/auth/login" -H "$CT" -c jar.txt -d '{
+curl -X POST "$BASE/api/auth/login" -H "$CT" -d '{
   "data": {
     "type": "sessions",
     "attributes": { "email": "jane@example.com", "password": "Passw0rd!" }
+  }
+}'
+```
+
+**Response — `202 Accepted`** — a `login-challenges` resource; the code is on its way to the account's
+email (**"Your sign-in code"**, valid **5 minutes**):
+
+```json
+{
+  "jsonapi": { "version": "1.1" },
+  "data": {
+    "type": "login-challenges", "id": "0d9c6a3e-5b2f-4c1a-9e7d-3f8b2a1c4e6d",
+    "attributes": {
+      "challenge_token": "q0bX1n…43 characters",
+      "email_masked": "j***@example.com",
+      "expires_at": "2026-11-29T10:05:00Z",
+      "resend_available_at": "2026-11-29T10:01:00Z",
+      "resends_left": 3
+    }
+  },
+  "links": { "self": "/api/auth/login" }
+}
+```
+
+| Attribute | Meaning |
+| --- | --- |
+| `challenge_token` | send it back with the code in step 2; keep it in memory only (it dies with the challenge) |
+| `email_masked` | where the code went, for the code screen ("We sent a code to j***@example.com") |
+| `expires_at` | the code stops working then: back to the password step |
+| `resend_available_at` / `resends_left` | a resend of the code (coming in a later version): not before that time, at most that many |
+
+A new login **ends the earlier pending ones** of the account: only the latest code works. Supports
+`fields[login-challenges]`.
+
+**Errors**
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 401 | `unauthorized` | `The email or password is incorrect.` — the **same** message for an unknown email and a wrong password, so an account's existence never leaks |
+| 401 | `account_inactive` | `Your account is no longer active.` — only **after** the password matched |
+| 422 | `unprocessable_entity` | a field failed validation |
+| 429 | `too_many_requests` | the email or the IP used up its failed logins, the IP its register + login budget, or the account its codes sent (see *Rate limits* above) |
+| 500 | `internal_error` | DB failure |
+
+### `POST /api/auth/login-otp-verifications`
+
+Step 2 of every login: the code from the email turns the challenge into a **session**. The right code also
+marks the account's email as **verified** (it proved the inbox).
+
+**Request document** — `type` `login-otp-verifications`, no `id`:
+
+| Attribute | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `challenge_token` | string | yes | from step 1, ≤ 64 characters |
+| `code` | string | yes | exactly 6 digits (`"042917"` — a string, leading zeros count) |
+
+```bash
+curl -X POST "$BASE/api/auth/login-otp-verifications" -H "$CT" -c jar.txt -d '{
+  "data": {
+    "type": "login-otp-verifications",
+    "attributes": { "challenge_token": "q0bX1n…", "code": "042917" }
   }
 }'
 ```
@@ -309,18 +378,21 @@ Set-Cookie: app-refresh-token=eyJhbGciOi…; Path=/api/auth; Max-Age=604799; Htt
     "refresh_token": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9…",
     "refresh_token_expires_at": "2026-10-16T17:12:59.2976996+07:00"
   },
-  "links": { "self": "/api/auth/login" }
+  "links": { "self": "/api/auth/login-otp-verifications" }
 }
 ```
 
-**Errors**
+Supports `fields[users]`. A code works **once**.
 
-| Status | `code` | When |
+**Errors** — branch on `code`:
+
+| Status | `code` | When → what to do |
 | --- | --- | --- |
-| 401 | `unauthorized` | `The email or password is incorrect.` — the **same** message for an unknown email and a wrong password, so an account's existence never leaks |
-| 401 | `account_inactive` | `Your account is no longer active.` — only **after** the password matched |
-| 422 | `unprocessable_entity` | a field failed validation |
-| 429 | `too_many_requests` | the email or the IP used up its failed logins, or the IP its register + login budget (see *Rate limits* above) |
+| 422 | `wrong_code` | `That code is incorrect.` — `source.pointer` `/data/attributes/code`; the challenge is still alive → let the user type again |
+| 422 | `invalid_challenge` | `This sign-in has expired. Please sign in again.` (unknown, expired, already used, or ended by a newer login) or `Too many wrong codes. Please sign in again.` (the **5th** wrong code of this challenge) — `source.pointer` `/data/attributes/challenge_token` → back to the password step |
+| 401 | `account_inactive` | the account was deactivated meanwhile → back to the login screen |
+| 422 | `unprocessable_entity` | a field failed validation (`code` not 6 digits, a missing token) |
+| 429 | `too_many_requests` | 10 wrong codes / 1 h for the account across logins (see *Rate limits* above); with a `Retry-After` header (seconds) |
 | 500 | `internal_error` | token signing / DB failure |
 
 ### `POST /api/auth/refresh`
@@ -473,7 +545,8 @@ curl -s -X POST "$BASE/api/auth/password-changes" -H "$CT" -H "Authorization: Be
 
 Registering emails a link to `APP_BASE_URL/verify-email?token=…` (valid **24 hours**). The front end posts its
 `token` here; the account's email then counts as verified (`email_verified` in [`GET /api/me`](#get-apime)).
-An unverified email doesn't block login. The link works **once**. **`204`**, no body.
+The link works **once**. **`204`**, no body. Signing in verifies the email too (the login code proves the
+inbox), so a signed-in user's email is always verified.
 
 ```bash
 curl -s -X POST "$BASE/api/auth/email-verifications" -H "$CT" \
@@ -769,6 +842,8 @@ The links keep the request's other parameters (filters, sort, fields) — follow
 | `refresh_superseded` | 401 | Refresh: another request rotated this token a moment ago; the session is alive → retry the original call |
 | `session_ended` | 401 | The session was signed out (logout, another device, password change / reset) → log in again |
 | `account_inactive` | 401 | The account is deactivated or deleted → log in again |
+| `wrong_code` | 422 | Login step 2: a wrong code on a live challenge → type it again |
+| `invalid_challenge` | 422 | Login step 2: the challenge can't take a code any more (expired, used, ended by a newer login, 5 wrong codes) → back to the password step |
 | `forbidden` | 403 | Not an admin on `/api/admin`; a client-generated id, a relationship or a read-only attribute in the body |
 | `not_found` | 404 | Unknown route; a missing / deleted / **someone else's** note; a non-numeric path id |
 | `method_not_allowed` | 405 | e.g. `PUT /api/notes/1` (updates are `PATCH`) |
@@ -776,7 +851,7 @@ The links keep the request's other parameters (filters, sort, fields) — follow
 | `conflict` | 409 | Email already registered; wrong resource `type`; body `id` ≠ URL id; an admin deactivating themselves |
 | `unsupported_media_type` | 415 | See [Content negotiation](#content-negotiation) |
 | `unprocessable_entity` | 422 | A field failed validation / has the wrong JSON type |
-| `too_many_requests` | 429 | A rate limit (per IP, failed logins per email / per IP, wrong current passwords, verification links); always with a `Retry-After` header (seconds) |
+| `too_many_requests` | 429 | A rate limit (per IP, failed logins per email / per IP, sign-in codes sent / wrong codes per account, wrong current passwords, verification links); always with a `Retry-After` header (seconds) |
 | `internal_error` | 500 | Unexpected server error (`Something went wrong, please try again.`) — also a panic |
 
 ---

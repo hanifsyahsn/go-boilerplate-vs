@@ -11,6 +11,7 @@ import (
 	authemailverification "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverification"
 	authemailverificationrequest "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverificationrequest"
 	authlogin "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login"
+	authloginotpverification "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpverification"
 	authlogout "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout"
 	authpasswordchange "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordchange"
 	authpasswordreset "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordreset"
@@ -38,10 +39,11 @@ import (
 // Handlers is every feature slice's handler, wired in cmd/api/main.go. A new
 // slice adds its field here and one Route call in NewRouter.
 type Handlers struct {
-	Register authregister.H
-	Login    authlogin.H
-	Refresh  authrefresh.H
-	Logout   authlogout.H
+	Register             authregister.H
+	Login                authlogin.H
+	LoginOTPVerification authloginotpverification.H
+	Refresh              authrefresh.H
+	Logout               authlogout.H
 
 	PasswordResetRequest     authpasswordresetrequest.H
 	PasswordReset            authpasswordreset.H
@@ -191,6 +193,7 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 	{
 		authregister.Route(limited, h.Register)
 		authlogin.Route(limited, h.Login)
+		authloginotpverification.Route(limited, h.LoginOTPVerification)
 		authpasswordresetrequest.Route(limited, h.PasswordResetRequest)
 		authpasswordreset.Route(limited, h.PasswordReset)
 		authemailverification.Route(limited, h.EmailVerification)

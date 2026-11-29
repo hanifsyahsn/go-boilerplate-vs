@@ -11,6 +11,9 @@ import (
 type Querier interface {
 	// One-time email tokens past their expiry (used or not).
 	DeleteExpiredAuthTokens(ctx context.Context, batchSize int32) (int64, error)
+	// Login challenges past their expiry (decision 0023), ended or not: an
+	// expired one can't take a code any more.
+	DeleteExpiredLoginChallenges(ctx context.Context, batchSize int32) (int64, error)
 	// Each delete takes at most batch_size rows, so one run never holds a long
 	// lock; the worker repeats a delete until a batch comes back short.
 	// Refresh tokens past their own expiry or their session's cap. A revoked

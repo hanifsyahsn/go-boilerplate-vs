@@ -27,6 +27,24 @@ func (q *Queries) DeleteExpiredAuthTokens(ctx context.Context, batchSize int32) 
 	return result.RowsAffected()
 }
 
+const deleteExpiredLoginChallenges = `-- name: DeleteExpiredLoginChallenges :execrows
+DELETE FROM login_otps
+WHERE id IN (SELECT c.id
+             FROM login_otps c
+             WHERE c.expires_at < now()
+             LIMIT $1::int)
+`
+
+// Login challenges past their expiry (decision 0023), ended or not: an
+// expired one can't take a code any more.
+func (q *Queries) DeleteExpiredLoginChallenges(ctx context.Context, batchSize int32) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredLoginChallenges, batchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteExpiredRefreshTokens = `-- name: DeleteExpiredRefreshTokens :execrows
 
 DELETE FROM refresh_tokens

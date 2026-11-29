@@ -11,9 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
-	internalsharedconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/constant"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
 	"github.com/stretchr/testify/require"
 )
@@ -21,32 +19,32 @@ import (
 func TestHandler_Login_U(t *testing.T) {
 	require.NoError(t, validation.RegisterGinValidators())
 
-	exp := time.Now().Add(time.Hour)
-	ok := Result{
-		User:   authshared.UserResource{ID: "1", Name: "Jane", Email: "jane@example.com", Role: "user"},
-		Tokens: jwttoken.Pair{AccessToken: "acc", AccessTokenExpiresAt: exp, RefreshToken: "ref", RefreshTokenExpiresAt: exp},
-	}
+	exp := time.Now().Add(5 * time.Minute)
+	ok := authshared.LoginChallengeResource{ID: "8b0c2f4e-1111-4222-8333-944455556666", ChallengeToken: "tok",
+		EmailMasked: "j***@example.com", ExpiresAt: exp, ResendAvailableAt: exp, ResendsLeft: 3}
 
 	doc := func(attrs string) string { return `{"data":{"type":"sessions","attributes":` + attrs + `}}` }
 
 	testCases := []struct {
-		name        string
-		body        string
-		stub        func(s *MockS)
-		wantCode    int
-		wantInBody  []string
-		wantCookies bool
+		name          string
+		query         string
+		body          string
+		stub          func(s *MockS)
+		wantCode      int
+		wantInBody    []string
+		wantNotInBody []string
 	}{
 		{
-			name: "logged in: cookies set, the account as data, tokens in meta; the service gets the client's IP and user agent",
+			name: "right password: 202 with the challenge as data (token, masked email, resends left), no token in meta and no cookie; the service gets the client's IP",
 			body: doc(`{"email":"jane@example.com","password":"Passw0rd!"}`),
 			stub: func(s *MockS) {
 				s.EXPECT().Login(gomock.Any(), Request{Email: "jane@example.com", Password: "Passw0rd!"},
-					Client{IP: "192.0.2.1", UserAgent: "test-agent/1.0"}).Return(ok, nil)
+					Client{IP: "192.0.2.1"}).Return(ok, nil)
 			},
-			wantCode:    http.StatusOK,
-			wantInBody:  []string{`"data":{"type":"users","id":"1"`, `"access_token":"acc"`, `"refresh_token":"ref"`},
-			wantCookies: true,
+			wantCode: http.StatusAccepted,
+			wantInBody: []string{`"data":{"type":"login-challenges","id":"8b0c2f4e-1111-4222-8333-944455556666"`,
+				`"challenge_token":"tok"`, `"email_masked":"j***@example.com"`, `"resends_left":3`},
+			wantNotInBody: []string{"access_token", "refresh_token", `"meta"`},
 		},
 		{
 			name:       "missing password",
@@ -69,8 +67,7 @@ func TestHandler_Login_U(t *testing.T) {
 			stub: func(s *MockS) {
 				s.EXPECT().Login(gomock.Any(), Request{Email: "jane@example.com", Password: "Passw0rd\u0378"}, gomock.Any()).Return(ok, nil)
 			},
-			wantCode:    http.StatusOK,
-			wantCookies: true,
+			wantCode: http.StatusAccepted,
 		},
 		{
 			name: "a 72-byte password reaches the service",
@@ -78,8 +75,7 @@ func TestHandler_Login_U(t *testing.T) {
 			stub: func(s *MockS) {
 				s.EXPECT().Login(gomock.Any(), Request{Email: "jane@example.com", Password: strings.Repeat("é", 36)}, gomock.Any()).Return(ok, nil)
 			},
-			wantCode:    http.StatusOK,
-			wantCookies: true,
+			wantCode: http.StatusAccepted,
 		},
 		{
 			name: "36 decomposed é (108 bytes as a Mac sends them, 72 in NFC) reach the service as sent: the limit counts the NFC form",
@@ -87,8 +83,7 @@ func TestHandler_Login_U(t *testing.T) {
 			stub: func(s *MockS) {
 				s.EXPECT().Login(gomock.Any(), Request{Email: "jane@example.com", Password: strings.Repeat("e\u0301", 36)}, gomock.Any()).Return(ok, nil)
 			},
-			wantCode:    http.StatusOK,
-			wantCookies: true,
+			wantCode: http.StatusAccepted,
 		},
 		{
 			name: "20 क़ (60 bytes sent, 120 in NFC) reach the service: a hash made before NFC from them can still sign in",
@@ -96,8 +91,7 @@ func TestHandler_Login_U(t *testing.T) {
 			stub: func(s *MockS) {
 				s.EXPECT().Login(gomock.Any(), Request{Email: "jane@example.com", Password: strings.Repeat("\u0958", 20)}, gomock.Any()).Return(ok, nil)
 			},
-			wantCode:    http.StatusOK,
-			wantCookies: true,
+			wantCode: http.StatusAccepted,
 		},
 		{
 			name:     "plain JSON is not a document: 400",
@@ -116,7 +110,7 @@ func TestHandler_Login_U(t *testing.T) {
 			body: doc(`{"email":"jane@example.com","password":"wrong"}`),
 			stub: func(s *MockS) {
 				s.EXPECT().Login(gomock.Any(), gomock.Any(), gomock.Any()).
-					Return(Result{}, apperror.New(apperror.CodeUnauthorized, invalidCredentialsMessage, nil))
+					Return(authshared.LoginChallengeResource{}, apperror.New(apperror.CodeUnauthorized, invalidCredentialsMessage, nil))
 			},
 			wantCode:   http.StatusUnauthorized,
 			wantInBody: []string{invalidCredentialsMessage},
@@ -125,9 +119,17 @@ func TestHandler_Login_U(t *testing.T) {
 			name: "service generic error",
 			body: doc(`{"email":"jane@example.com","password":"x"}`),
 			stub: func(s *MockS) {
-				s.EXPECT().Login(gomock.Any(), gomock.Any(), gomock.Any()).Return(Result{}, errors.New("boom"))
+				s.EXPECT().Login(gomock.Any(), gomock.Any(), gomock.Any()).Return(authshared.LoginChallengeResource{}, errors.New("boom"))
 			},
 			wantCode: http.StatusInternalServerError,
+		},
+		{
+			name:       "an unsupported query parameter is a 400 before the body is read or the service runs",
+			query:      "?include=anything",
+			body:       `{"data":{"type":"sessions","attributes":{}}}`,
+			stub:       func(s *MockS) {},
+			wantCode:   http.StatusBadRequest,
+			wantInBody: []string{`"parameter":"include"`},
 		},
 	}
 
@@ -138,9 +140,9 @@ func TestHandler_Login_U(t *testing.T) {
 			tc.stub(svc)
 
 			r := gin.New()
-			Route(r.Group("/api"), NewHandler(svc, authshared.CookieConfig{}))
+			Route(r.Group("/api"), NewHandler(svc))
 
-			req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(tc.body)) // RemoteAddr 192.0.2.1
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/login"+tc.query, strings.NewReader(tc.body)) // RemoteAddr 192.0.2.1
 			req.Header.Set("User-Agent", "test-agent/1.0")
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
@@ -150,16 +152,10 @@ func TestHandler_Login_U(t *testing.T) {
 				require.Contains(t, w.Body.String(), s)
 			}
 
-			cookies := map[string]string{}
-			for _, ck := range w.Result().Cookies() {
-				cookies[ck.Name] = ck.Value
+			for _, s := range tc.wantNotInBody {
+				require.NotContains(t, w.Body.String(), s)
 			}
-			if tc.wantCookies {
-				require.Equal(t, "acc", cookies[internalsharedconstant.AccessTokenCookieKey])
-				require.Equal(t, "ref", cookies[internalsharedconstant.RefreshTokenCookieKey])
-			} else {
-				require.Empty(t, cookies)
-			}
+			require.Empty(t, w.Result().Cookies(), "login never sets a cookie: the session starts at the code")
 		})
 	}
 }

@@ -6,12 +6,10 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/authsharedtest"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
@@ -87,12 +85,10 @@ func TestService_Login_LegacyRehash_U(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			q := sqlc.NewMockQuerier(ctrl)
 			sq := authsharedtest.FoldingQuerier(ctrl)
-			m := jwttoken.NewMockM(ctrl)
 			q.EXPECT().GetUserForLogin(gomock.Any(), "jane@example.com").Return(sqlc.GetUserForLoginRow{
 				ID: 7, Name: "Jane", Email: "jane@example.com", PasswordHash: tc.stored, Role: "user", IsActive: !tc.inactive}, nil)
 			if tc.wantErr == (apperror.Code{}) {
-				m.EXPECT().CreateToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(jwttoken.Pair{}, nil)
-				sq.EXPECT().StartSession(gomock.Any(), gomock.Any()).Return(nil)
+				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
 			}
 			var newHash string
 			if tc.wantRehash {
@@ -109,7 +105,7 @@ func TestService_Login_LegacyRehash_U(t *testing.T) {
 					})
 			}
 
-			svc := NewService(q, sq, m, 15*time.Minute, 24*time.Hour, 12*time.Hour, wideLimits())
+			svc := NewService(q, sq, testEmailer(), wideLimits())
 			if tc.hashErr != nil {
 				svc.(*service).hashPassword = func(string) (string, error) { return "", tc.hashErr }
 			}

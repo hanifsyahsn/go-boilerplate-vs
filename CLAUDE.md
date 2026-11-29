@@ -40,7 +40,7 @@ Cross-topic map (touching the left → also read the right):
 - **Deleting a slice** → `slice-patterns.md`: drop only its `Used by:` entries, never a pattern.
 - **Middleware / router** (`internal/platform/middleware`, `server`) → `jsonapi.md` + `logging.md` (+ `auth.md`
   for `AccessTokenMiddleware` / `RequireRole`).
-- **Users, roles, tokens, cookies, `refresh_tokens`, `auth_sessions`, `session/*`** → `auth.md` + `jsonapi.md`
+- **Users, roles, tokens, cookies, `refresh_tokens`, `auth_sessions`, `login_otps`, `session/*`** → `auth.md` + `jsonapi.md`
   (*Request documents*).
 - **A rate limit, a public endpoint, the client IP / `TRUSTED_PROXIES`** (`internal/platform/ratelimit`,
   `middleware/rate_limit.go`, `server.Security`) → `auth.md` (*Rate limits and the client IP*) + `jsonapi.md`
@@ -48,7 +48,7 @@ Cross-topic map (touching the left → also read the right):
 - **An error shape / status code** → `jsonapi.md` (*Errors*, *Request flow* step 4) + `logging.md`.
 - **A goroutine / background worker, the activity log, an ops alert** → `logging.md`.
 - **A migration** → *Gotchas* here + the rule of the table's feature (`users` / `refresh_tokens` → `auth.md`)
-  + `slice-patterns.md` §1 for an owned, soft-deleted table.
+  + `slice-patterns.md` §1 for an owned, soft-deleted table. `login_otps` → `auth.md`.
 
 ## Decisions and derivatives
 
@@ -162,8 +162,8 @@ Windows".
   `utility` (`SafeGo` / `SafeGoContext`, `Group` + `GoFunc` for
   background work main waits for at shutdown, …), `testhelper`.
 - `internal/features/<domain>/<action>` — the vertical slices:
-  `auth/{register,login,refresh,logout,passwordresetrequest,passwordreset,passwordchange,emailverification,
-  emailverificationrequest}`, `me`, `activitylog` (the recorder, no endpoint), `cleanup` (the worker, no endpoint),
+  `auth/{register,login,loginotpverification,refresh,logout,passwordresetrequest,passwordreset,passwordchange,
+  emailverification,emailverificationrequest}`, `me`, `activitylog` (the recorder, no endpoint), `cleanup` (the worker, no endpoint),
   `note/{create,list,detail,update,delete}`, `session/{list,revoke}` (signed-in devices), `admin/user`. `<domain>/shared` holds what more than one slice of
   that domain needs (`note/shared`: the `NoteResource`, the include policy, the ownership helpers
   `GetOwnedNote` / `LockOwnedNote`, and the shared sqlc querier; `auth/shared`: cookies, reading the refresh
@@ -294,6 +294,7 @@ See `.env.example`.
 - **Expired rows are pruned by `cleanup.Worker`** (decision 0005, in main's background group): a minute after
   start, then every 24 h, on every replica (idempotent deletes, 10,000 rows per batch): refresh tokens past
   their expiry or session cap (a revoked but unexpired one is **kept** — reuse detection needs it), sessions
-  with no token left, expired one-time tokens, activity rows past `ACTIVITY_LOG_RETENTION`. One table's error is
+  with no token left, expired one-time tokens, expired login challenges (`login_otps`), activity rows past
+  `ACTIVITY_LOG_RETENTION`. One table's error is
   logged (`cleanup failed`, `table`) and the others still run; a run ends with `cleanup done` and the counts. A
   new table that grows → one more step there (one log field).

@@ -20,6 +20,7 @@ import (
 	authemailverificationrequestsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverificationrequest/sqlc"
 	authloginsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login"
 	authloginsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
+	authloginotpverificationsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpverification"
 	authlogoutsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout"
 	authlogoutsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout/sqlc"
 	authpasswordchangesvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordchange"
@@ -84,6 +85,12 @@ var (
 	// every 3.6 minutes. Only failures count, so a NAT full of people who
 	// type their password right never reaches it.
 	loginIPFailureRate = ratelimit.Rate{Burst: 100, Per: 6 * time.Hour}
+	// loginCodeSendRate caps login codes emailed per user, login and resend
+	// together (decision 0023).
+	loginCodeSendRate = ratelimit.Rate{Burst: 5, Per: 15 * time.Minute}
+	// loginCodeFailureRate caps wrong login codes per user across challenges
+	// (decision 0023): 10 an hour.
+	loginCodeFailureRate = ratelimit.Rate{Burst: 10, Per: time.Hour}
 	// resetRecipientRate caps forgot-password emails per address, so the
 	// endpoint can't flood an inbox through our SMTP.
 	resetRecipientRate = ratelimit.Rate{Burst: 3, Per: time.Hour}
@@ -192,7 +199,7 @@ func main() {
 	} else {
 		slog.WarnContext(ctx, "SMTP_HOST is empty: emails are logged, not sent")
 	}
-	emailer := authshared.Emailer{Mailer: mail, Go: bg.Go, AppBaseURL: conf.AppBaseURL}
+	emailer := authshared.Emailer{Mailer: mail, Go: bg.Go, AppBaseURL: conf.AppBaseURL, Alerts: alerts}
 
 	// Queriers shared by more than one slice.
 	authSharedQuerier := authsharedsqlc.New(conn)
@@ -202,10 +209,11 @@ func main() {
 	// NewService(...) → NewHandler(service).
 	handlers := server.Handlers{
 		Register: authregistersvc.NewHandler(authregistersvc.NewService(authregistersvc.NewStore(conn), emailer)),
-		Login: authloginsvc.NewHandler(
-			authloginsvc.NewService(authloginsqlc.New(conn), authSharedQuerier, tokenMaker,
-				conf.AccessTokenDuration, conf.RefreshTokenDuration, conf.UntrustedSessionDuration,
-				authloginsvc.Limiters{Email: limits.loginEmail, IP: limits.loginIP}),
+		Login: authloginsvc.NewHandler(authloginsvc.NewService(authloginsqlc.New(conn), authSharedQuerier, emailer,
+			authloginsvc.Limiters{Email: limits.loginEmail, IP: limits.loginIP, Send: limits.loginCodeSend})),
+		LoginOTPVerification: authloginotpverificationsvc.NewHandler(
+			authloginotpverificationsvc.NewService(authloginotpverificationsvc.NewStore(conn), tokenMaker,
+				conf.AccessTokenDuration, conf.RefreshTokenDuration, conf.UntrustedSessionDuration, limits.loginCodeFailure),
 			cookies,
 		),
 		Refresh: authrefreshsvc.NewHandler(
@@ -330,10 +338,11 @@ func waitFor(g *utility.Group, d time.Duration) bool {
 
 // limiters are every rate limit of the API.
 type limiters struct {
-	authIP, publicIP               ratelimit.Limiter
-	loginEmail, loginIP            ratelimit.Limiter
-	resetRecipient, passwordChange ratelimit.Limiter
-	verifyResend                   ratelimit.Limiter
+	authIP, publicIP                ratelimit.Limiter
+	loginEmail, loginIP             ratelimit.Limiter
+	resetRecipient, passwordChange  ratelimit.Limiter
+	verifyResend                    ratelimit.Limiter
+	loginCodeSend, loginCodeFailure ratelimit.Limiter
 }
 
 // newLimiters builds the limits in memory, or in Redis when redisURL is set
@@ -345,7 +354,8 @@ func newLimiters(ctx context.Context, redisURL string) (limiters, *redis.Client)
 			authIP: ratelimit.NewMemory(authIPRate), publicIP: ratelimit.NewMemory(publicIPRate),
 			loginEmail: ratelimit.NewMemory(loginFailureRate), loginIP: ratelimit.NewMemory(loginIPFailureRate),
 			resetRecipient: ratelimit.NewMemory(resetRecipientRate), passwordChange: ratelimit.NewMemory(passwordChangeRate),
-			verifyResend: ratelimit.NewMemory(verifyResendRate),
+			verifyResend:  ratelimit.NewMemory(verifyResendRate),
+			loginCodeSend: ratelimit.NewMemory(loginCodeSendRate), loginCodeFailure: ratelimit.NewMemory(loginCodeFailureRate),
 		}, nil
 	}
 
@@ -364,12 +374,14 @@ func newLimiters(ctx context.Context, redisURL string) (limiters, *redis.Client)
 		return ratelimit.WithFallback(ratelimit.NewRedis(rdb, rate, name), ratelimit.NewMemory(rate), name)
 	}
 	return limiters{
-		authIP:         auth(authIPRate, "auth"),
-		publicIP:       ratelimit.FailOpen(ratelimit.NewRedis(rdb, publicIPRate, "public"), "public"),
-		loginEmail:     auth(loginFailureRate, "login"),
-		loginIP:        auth(loginIPFailureRate, "loginip"),
-		resetRecipient: auth(resetRecipientRate, "reset"),
-		passwordChange: auth(passwordChangeRate, "pwchange"),
-		verifyResend:   auth(verifyResendRate, "verify"),
+		authIP:           auth(authIPRate, "auth"),
+		publicIP:         ratelimit.FailOpen(ratelimit.NewRedis(rdb, publicIPRate, "public"), "public"),
+		loginEmail:       auth(loginFailureRate, "login"),
+		loginIP:          auth(loginIPFailureRate, "loginip"),
+		resetRecipient:   auth(resetRecipientRate, "reset"),
+		passwordChange:   auth(passwordChangeRate, "pwchange"),
+		verifyResend:     auth(verifyResendRate, "verify"),
+		loginCodeSend:    auth(loginCodeSendRate, "otpsend"),
+		loginCodeFailure: auth(loginCodeFailureRate, "otp"),
 	}, rdb
 }

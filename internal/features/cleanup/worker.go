@@ -1,6 +1,6 @@
 // Package cleanup deletes rows of no further use (decision 0005): expired
 // refresh tokens, sessions left without tokens, expired one-time email
-// tokens and activity-log rows past their retention. No endpoint; main runs
+// tokens, expired login challenges and activity-log rows past their retention. No endpoint; main runs
 // the Worker in its background group.
 package cleanup
 
@@ -24,7 +24,7 @@ const (
 
 // Result is how many rows a run deleted, per table.
 type Result struct {
-	RefreshTokens, AuthSessions, AuthTokens, ActivityLogs int64
+	RefreshTokens, AuthSessions, AuthTokens, LoginOTPs, ActivityLogs int64
 }
 
 // Worker deletes expired rows. Every replica runs it; the deletes are
@@ -83,6 +83,7 @@ func (w *Worker) RunOnce(ctx context.Context) Result {
 	res.RefreshTokens = w.deleteAll(ctx, "refresh_tokens", w.querier.DeleteExpiredRefreshTokens)
 	res.AuthSessions = w.deleteAll(ctx, "auth_sessions", w.querier.DeleteOrphanSessions)
 	res.AuthTokens = w.deleteAll(ctx, "auth_tokens", w.querier.DeleteExpiredAuthTokens)
+	res.LoginOTPs = w.deleteAll(ctx, "login_otps", w.querier.DeleteExpiredLoginChallenges)
 	if w.activityRetention > 0 {
 		before := w.now().Add(-w.activityRetention)
 		res.ActivityLogs = w.deleteAll(ctx, "api_activity_logs", func(ctx context.Context, n int32) (int64, error) {
@@ -91,7 +92,7 @@ func (w *Worker) RunOnce(ctx context.Context) Result {
 	}
 
 	slog.InfoContext(ctx, "cleanup done", "refresh_tokens", res.RefreshTokens, "auth_sessions", res.AuthSessions,
-		"auth_tokens", res.AuthTokens, "api_activity_logs", res.ActivityLogs, "duration_ms", w.now().Sub(start).Milliseconds())
+		"auth_tokens", res.AuthTokens, "login_otps", res.LoginOTPs, "api_activity_logs", res.ActivityLogs, "duration_ms", w.now().Sub(start).Milliseconds())
 	return res
 }
 

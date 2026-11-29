@@ -37,3 +37,12 @@ WHERE id IN (SELECT a.id
              FROM api_activity_logs a
              WHERE a.occurred_at < sqlc.arg(before)::timestamptz
              LIMIT sqlc.arg(batch_size)::int);
+
+-- name: DeleteExpiredLoginChallenges :execrows
+-- Login challenges past their expiry (decision 0023), ended or not: an
+-- expired one can't take a code any more.
+DELETE FROM login_otps
+WHERE id IN (SELECT c.id
+             FROM login_otps c
+             WHERE c.expires_at < now()
+             LIMIT sqlc.arg(batch_size)::int);

@@ -19,6 +19,7 @@ paths:
   - "internal/platform/db/migration/000002_*"
   - "internal/platform/db/migration/000004_*"
   - "internal/platform/db/migration/000005_*"
+  - "internal/platform/db/migration/000010_*"
 ---
 # Auth: register, login, refresh, logout
 
@@ -51,8 +52,38 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
 - Register takes a `users` document; role is always `user` (a `role` attribute is a 403); email unique
   ignoring case (`users_email_lower_key`, pq `23505` → 409). 201 with the account, no `Location` (a plain user
   has no URL of its own).
-- Login takes a `sessions` document (`email`, `password`). One 401 message for unknown email and wrong
-  password; "no longer active" only after the password matched. Sets `app-access-token` (path `/`) and
+- **Every login is two steps** (decision 0023, no switch to turn it off: no env, no per-user DB flag — a bypass
+  one `UPDATE` or one env value can create is invisible). Login takes a `sessions` document (`email`, `password`,
+  `trust_device`). One 401 message for unknown email and wrong password; "no longer active" only after the
+  password matched. The right password opens a **challenge** (migration 000010, table `login_otps`; login's
+  `StartLoginChallenge` ends the user's live ones as `superseded` and inserts the new one in **one statement**),
+  emails a 6-digit code (`authshared.LoginCodeEmail` through `Emailer.SendAlerting`: a failed send is also an
+  ops alert `send email failed: LOGIN_CODE` with a fixed text — SMTP errors can quote the address) and answers
+  **202** with a `login-challenges` resource (`challenge_token`, `email_masked`, `expires_at`,
+  `resend_available_at`, `resends_left`) — no cookie, no token, no session. Stored: the challenge token's
+  SHA-256 (`onetimetoken`) and `code_hash = SHA-256(token + ":" + code)` (`authshared.LoginCodeHash`; the plain
+  token is never stored, so a leaked table can't be walked through the 10^6 codes; compared in constant time,
+  `LoginCodeMatches`). Codes sent per user: `Limiters.Send`, key `otpsend:` + id, 5 / 15 min, taken after the
+  right password (refused → 429 + `Retry-After`, error → 500, a failed insert `Return`s it). Constants in
+  `authshared/otp.go`: `LoginCodeTTL` 5 min, `LoginCodeMaxAttempts` 5, `LoginCodeResendCooldown` 60 s,
+  `LoginCodeMaxResends` 3. Tests: `TestService_Login_U`, `TestService_Login_SendLimit_U`, `TestService_Login_I`.
+- **Login step 2** (slice `auth/loginotpverification`, `limited` group, `POST /api/auth/login-otp-verifications`,
+  `login-otp-verifications`: `challenge_token` `max=64`, `code` `len=6,number`): in one tx `LockLoginChallenge`
+  (`FOR UPDATE` by the token's hash: two codes at once are judged one after the other); unknown / ended /
+  expired → 422 `invalid_challenge` on `/data/attributes/challenge_token` (`authshared.CodeInvalidChallenge`);
+  then the per-user wrong-code limiter (`otp:` + id, 10 / h across challenges) is **taken before the
+  comparison** (refused → 429, error → 500); a wrong code is counted on the row (`CountWrongLoginCode`, the 5th
+  ends it `too_many_attempts` → 422 `invalid_challenge` "Too many wrong codes…", else 422 `wrong_code` on
+  `/data/attributes/code`) and the tx **commits** the count; the right code → user read (inactive → 401
+  `account_inactive`, nothing changes), `EndLoginChallenge(verified)`, `MarkEmailVerified` (`COALESCE`-like:
+  only an unverified row), then the session exactly as login used to (token pair, `StartSession` with the
+  challenge's `trust_device`, untrusted capped) → 200 with both cookies, the account as `data`, the tokens
+  under `meta`. Limiter give-backs (on `context.WithoutCancel`): the right code `Reset`s (even if the rest
+  failed — not a guess); no code judged or a judgement that didn't commit `Return`s; a counted wrong code keeps
+  it. Lock order: the challenge row, then `users` (`MarkEmailVerified`) — a later path that touches both (piece 4:
+  password reset / change ending challenges) ends the challenges **first**. Tests: `TestService_Verify_U`,
+  `TestService_Verify_GiveBack_U`, `TestService_Verify_I` (incl. the right code twice at once → one session),
+  `TestHandler_Verify_U`. Sets `app-access-token` (path `/`) and
   `app-refresh-token` (path `/api/auth`) HttpOnly, SameSite=Lax cookies (`COOKIE_SECURE`, `COOKIE_DOMAIN`), and
   answers with the account as `data` and the tokens under `meta` for non-browser clients. **Both cookies expire
   with the refresh token** (`authshared.SetTokenCookies`, decision 0020): the access JWT still expires on its
@@ -69,7 +100,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   **and** whether it's on — never infer "off" from an empty set (`none` is on and empty).
 - Tokens carry `typ` (`access` / `refresh`); each verify rejects the other type.
 - **Refresh tokens rotate** (migration 000004, table `refresh_tokens`, one row per refresh token keyed on its
-  `jti`). Login starts a *family* (one per login / device). `POST /api/auth/refresh` locks the presented token's
+  `jti`). Signing in (the verified login code, decision 0023) starts a *family* (one per login / device). `POST /api/auth/refresh` locks the presented token's
   row, issues a **new pair** (both cookies replaced, both tokens in `meta`), inserts the successor in the same
   family and marks the old one `revoked_at` + `replaced_by`. The new refresh token lives
   `REFRESH_TOKEN_DURATION` (optional, default 7 days) from now, so it's an idle timeout: a user who keeps
@@ -85,7 +116,8 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
 - **Auth 401 codes** (decision 0020): a client branches on the code, never the detail. `unauthorized` = the
   access token is missing / bad / expired (refresh once, retry) — also wrong login credentials and a bad API key;
   `session_ended` / `account_inactive` (`middleware.CodeSessionEnded` / `CodeAccountInactive`, with
-  `middleware.SessionEndedMessage` / `AccountInactiveMessage`) from the access-token check, refresh and login;
+  `middleware.SessionEndedMessage` / `AccountInactiveMessage`) from the access-token check, refresh, login and
+  the login-code verification;
   `session_expired` / `refresh_superseded` (`refresh.CodeSessionExpired` / `CodeRefreshSuperseded`) from refresh
   only. Every 401 path of those three returns one of them — a new one picks its code from this list, and the
   shared two are declared once in `middleware` (it can't import a feature; refresh and login import it). Tests
@@ -97,7 +129,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   document.
 - **Sessions** (decision 0006, migration 000006, table `auth_sessions`): one row per refresh-token family =
   one login on one device (`trusted`, `user_agent` cut to 512 runes, `client_ip`, `created_at`,
-  `last_used_at`, `revoked_at` + `revoke_reason`). Login starts it together with the first refresh token in
+  `last_used_at`, `revoked_at` + `revoke_reason`). The login-code verification starts it together with the first refresh token in
   **one statement** (`authshared` query `StartSession`); refresh requires it live (`LockRefreshToken` joins it:
   a signed-out session is a 401 "Your session has ended. Please sign in again." — `middleware.SessionEndedMessage`
   — or "no longer active" when the account is inactive / gone, checked first: the same details and order as the
@@ -160,7 +192,8 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   (a failed reset only logged); then in one tx the new hash + `RevokeUserSessions(password_changed, keep = the
   caller's sid)` → 204, the caller stays signed in; then the notice (log label `PASSWORD_CHANGED`).
 - **Email verification** (boilerplate shape): register issues a `VERIFY_EMAIL` token (24 h) in its insert tx
-  and emails the link after commit; login is **not** blocked for an unverified email, `GET /api/me` carries
+  and emails the link after commit; login is **not** blocked for an unverified email, and a verified login
+  code marks it verified (decision 0023), so a signed-in user's email is always verified; `GET /api/me` carries
   `email_verified`. `POST /api/auth/email-verifications` (`auth/emailverification`, `limited` group,
   `email-verifications`, `token`): consume → `email_verified_at = COALESCE(…, now())` → 204, else the same 422
   `invalid_token`. `POST /api/me/email-verification-requests` (`auth/emailverificationrequest`, authed, body
@@ -207,7 +240,7 @@ Added 2026-11-09 as the boilerplate's base security.
   would let a flood of fresh keys wipe a victim's count. Keys of a client IP go through `ratelimit.IPKey`: IPv4
   as is, **IPv6 per /64** (one subscriber gets a whole /64).
 - **Per IP** (`middleware.RateLimitByIP(limiter, "auth")`, `Security.AuthIPLimit`, **required** — `NewRouter`
-  refuses nil, a typed nil such as a nil `*ratelimit.Memory` included): register and login share one bucket,
+  refuses nil, a typed nil such as a nil `*ratelimit.Memory` included): register, login (both steps) and the other `limited` routes share one bucket,
   300 / 15 min per IP (`authIPRate` in `main.go`; generous
   because an office NAT shares one IP). Past it → 429 `too_many_requests` with `Retry-After` (whole seconds,
   rounded up — `apperror.RetryAfterSeconds`, set from the error's `WithRetryAfter`), detail
@@ -240,7 +273,7 @@ Added 2026-11-09 as the boilerplate's base security.
 limiter's wait (`WithRetryAfter(d.RetryAfter)` → `Retry-After`). Known trade-off: anyone can keep an email locked out
   by spending a token every 3 min.
 - **Per IP, failed logins across emails** (`login` service, `Limiters.IP`, 100 / 6 h — `loginIPFailureRate`): key
-  `loginip:` + `ratelimit.IPKey(c.ClientIP())` (the handler passes `login.Client{IP, UserAgent}`). Credential
+  `loginip:` + `ratelimit.IPKey(c.ClientIP())` (the handler passes `login.Client{IP}`). Credential
   stuffing tries each leaked email once, so the per-email cap never fires; this one does. The IP's token is
   taken **first** (before the fold too), then the email's, both before the account lookup: a caller the IP cap already stopped can't drain a
   victim's email budget, and when the **email** refuses (or errors) the IP gets its token back with `Return` — no

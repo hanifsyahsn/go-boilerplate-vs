@@ -63,3 +63,17 @@ func (mr *MockQuerierMockRecorder) RehashPassword(ctx, arg interface{}) *gomock.
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RehashPassword", reflect.TypeOf((*MockQuerier)(nil).RehashPassword), ctx, arg)
 }
+
+// StartLoginChallenge mocks base method.
+func (m *MockQuerier) StartLoginChallenge(ctx context.Context, arg StartLoginChallengeParams) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartLoginChallenge", ctx, arg)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// StartLoginChallenge indicates an expected call of StartLoginChallenge.
+func (mr *MockQuerierMockRecorder) StartLoginChallenge(ctx, arg interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartLoginChallenge", reflect.TypeOf((*MockQuerier)(nil).StartLoginChallenge), ctx, arg)
+}
