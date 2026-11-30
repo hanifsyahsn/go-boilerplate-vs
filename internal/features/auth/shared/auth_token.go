@@ -108,8 +108,8 @@ func (e Emailer) Send(ctx context.Context, purpose string, userID int64, m maile
 // SendAlerting is Send for an email the service can't work without — a login
 // code: with SMTP down nobody signs in. A failure is logged like Send's and
 // also raised as an ops alert (title "send email failed: <purpose>") whose
-// text is fixed: an SMTP error can quote the recipient's address, and an alert
-// never carries one — the log record (same request_id) has the error.
+// text is fixed: an alert never carries a mail server's reply — the log record
+// (same request_id) has the error, the address redacted by mailer.SMTP.
 func (e Emailer) SendAlerting(ctx context.Context, purpose string, userID int64, m mailer.Message) {
 	e.Go(requestid.Detach(ctx), func(ctx context.Context) {
 		err := e.Mailer.Send(ctx, m)

@@ -45,3 +45,15 @@ A prerequisite for any service with its own local users.
   `invalid_token`.
 - `POST /api/me/email-verification-requests` (authed, body optional): 409 `email_already_verified`, 3 / h per
   user (429), else a new link → 202.
+
+## Amended 2026-11-30: the SMTP error never quotes the recipient
+- A mail server's refusal often quotes the address (`550 <jane@example.com>: no such user`), and every caller
+  logs the send error (`send email failed`), so the address reached the log, against the logging rule (never a
+  user's address). `mailer.SMTP.Send` now replaces every occurrence of the recipient's address in its error text
+  with `[recipient]`, matched case-insensitively; `Unwrap` keeps the original error, so `errors.Is` / `errors.As`
+  (a timeout, the `*textproto.Error` code) still work. The redaction lives in the mailer, not in the caller, so
+  every caller of `Send` gets it. A `To` that isn't one valid address is refused with a fixed text (`mailer: the
+  recipient is not one valid address`): `net/mail`'s parse error quotes the input (`expected single address, got
+  ", c@d.io"`, the whole address on invalid UTF-8). Tests: `TestSMTP_Send_U` (a refusal quoting the address in
+  another case, two recipients, invalid UTF-8), `TestRedactRecipient_U`.
+- Adoption: a derivative with an SMTP mailer wraps its send error the same way (or never logs it).

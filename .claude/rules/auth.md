@@ -63,7 +63,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   reset / change committed after the check → 0 rows → the same 401, the send `Return`ed, info `login: password
   changed during login`; the `users` row is read, never locked, which would deadlock with a reset),
   emails a 6-digit code (`authshared.LoginCodeEmail` through `Emailer.SendAlerting`: a failed send is also an
-  ops alert `send email failed: LOGIN_CODE` with a fixed text — SMTP errors can quote the address) and answers
+  ops alert `send email failed: LOGIN_CODE` with a fixed text — an alert never carries a mail server's reply) and answers
   **202** with a `login-challenges` resource (`challenge_token`, `email_masked`, `expires_at`,
   `resend_available_at`, `resends_left`) — no cookie, no token, no session. Stored: the challenge token's
   SHA-256 (`onetimetoken`) and `code_hash = SHA-256(token + ":" + code)` (`authshared.LoginCodeHash`; the plain
@@ -198,7 +198,8 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   the new one — only the latest link works; `ConsumeAuthToken` is the atomic single use (`UPDATE … WHERE unused
   AND unexpired RETURNING user_id`: two parallel requests with one token → one row). Emails go out through
   `authshared.Emailer.Send` — off the request path in main's background group (`utility.GoFunc`), a failure logged
-  `send email failed` with `purpose` and `recipient_id`, **never the address or the link**. Texts and links
+  `send email failed` with `purpose` and `recipient_id`, **never the address or the link** (the SMTP mailer's
+  error text has the address replaced by `[recipient]`, decision 0007 amended 2026-11-30). Texts and links
   (`APP_BASE_URL + "/reset-password?token="`, `"/verify-email?token="`) are `authshared.ResetEmail` /
   `PasswordChangedEmail` / `VerifyEmail`.
 - **Forgot password** (slices `auth/passwordresetrequest`, `auth/passwordreset`, both in the `limited` group):

@@ -39,6 +39,12 @@ type Mailer interface {
 // errLineBreak refuses a header value that could inject another header.
 var errLineBreak = errors.New("mailer: header contains a line break")
 
+// errRecipient refuses a To that isn't one valid address. Fixed text on
+// purpose: net/mail's parse error quotes the input ("expected single address,
+// got \", c@d.io\"", "invalid utf-8 in address: \"…\""), and a send error
+// is logged.
+var errRecipient = errors.New("mailer: the recipient is not one valid address")
+
 // buildMessage renders m as an RFC 5322 message from `from`: From, To,
 // Subject (RFC 2047 encoded), Date, Message-ID, MIME-Version and a
 // quoted-printable text/plain body, or multipart/alternative when m.HTML is
@@ -54,7 +60,7 @@ func buildMessage(from string, m Message, now time.Time) ([]byte, error) {
 		return nil, fmt.Errorf("mailer: from %q: %w", from, err)
 	}
 	if _, err = mail.ParseAddress(m.To); err != nil {
-		return nil, fmt.Errorf("mailer: recipient: %w", err)
+		return nil, errRecipient
 	}
 
 	var buf bytes.Buffer

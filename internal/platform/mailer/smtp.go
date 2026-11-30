@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"regexp"
 	"strconv"
 	"time"
 )
@@ -43,13 +44,24 @@ func NewSMTP(cfg SMTPConfig) *SMTP {
 // errNoSTARTTLS refuses a server that would take the message in plain text.
 var errNoSTARTTLS = errors.New("mailer: the SMTP server doesn't offer STARTTLS; refusing to send in plain text")
 
+// Send sends m. Its error never quotes the recipient's address: a server's
+// refusal often does ("550 <jane@example.com>: no such user"), and callers log
+// the error (see redactRecipient).
 func (s *SMTP) Send(ctx context.Context, m Message) error {
+	a, err := mail.ParseAddress(m.To)
+	if err != nil {
+		return errRecipient // what buildMessage would refuse; never the parse error, it quotes m.To
+	}
+	return redactRecipient(s.send(ctx, m, a.Address), a.Address)
+}
+
+// send delivers m to recipient, m.To's address (Send parsed it).
+func (s *SMTP) send(ctx context.Context, m Message, recipient string) error {
 	msg, err := buildMessage(s.cfg.From, m, s.now())
 	if err != nil {
 		return err
 	}
 	sender, _ := mail.ParseAddress(s.cfg.From) // buildMessage parsed it
-	recipient, _ := mail.ParseAddress(m.To)    // buildMessage parsed it
 
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
@@ -100,7 +112,7 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 	if err = c.Mail(sender.Address); err != nil {
 		return fmt.Errorf("mailer: MAIL FROM: %w", err)
 	}
-	if err = c.Rcpt(recipient.Address); err != nil {
+	if err = c.Rcpt(recipient); err != nil {
 		return fmt.Errorf("mailer: RCPT TO: %w", err)
 	}
 	w, err := c.Data()
@@ -117,4 +129,35 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 		return fmt.Errorf("mailer: QUIT: %w", err)
 	}
 	return nil
+}
+
+// redactedRecipient replaces the recipient's address in an error's text.
+const redactedRecipient = "[recipient]"
+
+// recipientRedacted is an error whose text has the recipient's address
+// replaced; Unwrap keeps the original for errors.Is / errors.As (a timeout, a
+// *textproto.Error's code) — only its text is never logged.
+type recipientRedacted struct {
+	msg string
+	err error
+}
+
+func (e *recipientRedacted) Error() string { return e.msg }
+func (e *recipientRedacted) Unwrap() error { return e.err }
+
+// redactRecipient returns err with every occurrence of addr in its text
+// replaced by [recipient], matched case-insensitively (a server may echo the
+// address in another case). nil, an empty addr or a text without it → err
+// unchanged. addr comes from mail.ParseAddress, which refuses invalid UTF-8,
+// so the pattern always compiles.
+func redactRecipient(err error, addr string) error {
+	if err == nil || addr == "" {
+		return err
+	}
+	re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(addr))
+	msg := err.Error()
+	if !re.MatchString(msg) {
+		return err
+	}
+	return &recipientRedacted{msg: re.ReplaceAllLiteralString(msg, redactedRecipient), err: err}
 }

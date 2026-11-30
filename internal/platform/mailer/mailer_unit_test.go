@@ -20,6 +20,7 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"net/textproto"
 	"strings"
 	"sync"
 	"testing"
@@ -96,7 +97,7 @@ func TestBuildMessage_U(t *testing.T) {
 			m: Message{To: "jane@example.com\nBcc: evil@example.com"}, wantErr: "mailer: header contains a line break"},
 		{name: "a line break in the sender is refused", from: "a@example.com\r\nX: y",
 			m: Message{To: "jane@example.com"}, wantErr: "mailer: header contains a line break"},
-		{name: "a recipient that isn't an address is refused", from: from, m: Message{To: "jane"}, wantErr: "mailer: recipient"},
+		{name: "a recipient that isn't an address is refused", from: from, m: Message{To: "jane"}, wantErr: "mailer: the recipient is not one valid address"},
 		{name: "a sender that isn't an address is refused", from: "nobody", m: Message{To: "jane@example.com"}, wantErr: "mailer: from"},
 	}
 
@@ -175,6 +176,8 @@ type fakeSMTP struct {
 	// failOn is the step the server refuses: "GREETING", "STARTTLS",
 	// "MAIL", "RCPT", "DATA", "END" (the message itself) or "QUIT".
 	failOn string
+	// refusal is the reply to the failOn step; "" = "554 refused".
+	refusal string
 
 	mu       sync.Mutex
 	auth     string
@@ -185,13 +188,13 @@ type fakeSMTP struct {
 	done     chan struct{}
 }
 
-func newFakeSMTP(t *testing.T, implicit, starttls, authFails bool, failOn string) *fakeSMTP {
+func newFakeSMTP(t *testing.T, implicit, starttls, authFails bool, failOn, refusal string) *fakeSMTP {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 	s := &fakeSMTP{ln: ln, cert: selfSigned(t), implicit: implicit, starttls: starttls, authFails: authFails, failOn: failOn,
-		done: make(chan struct{})}
+		refusal: refusal, done: make(chan struct{})}
 	go s.serve()
 	return s
 }
@@ -223,7 +226,11 @@ func (s *fakeSMTP) serve() {
 		line = strings.TrimRight(line, "\r\n")
 		verb := strings.ToUpper(strings.SplitN(line, " ", 2)[0])
 		if verb == s.failOn {
-			say("554 refused")
+			if s.refusal != "" {
+				say(s.refusal)
+			} else {
+				say("554 refused")
+			}
 			continue
 		}
 		switch verb {
@@ -312,10 +319,15 @@ func TestSMTP_Send_U(t *testing.T) {
 		name                         string
 		port                         int
 		implicit, starttls, authFail bool
-		failOn                       string
+		failOn, refusal              string
 		user                         string
 		msg                          Message
 		wantErr                      string
+		// noAddr is another address the error must not quote.
+		noAddr string
+		// wantCode is the SMTP code still reachable through errors.As
+		// (*textproto.Error) after the address was redacted; 0 = not checked.
+		wantCode int
 	}{
 		{name: "STARTTLS: upgraded before AUTH, then the message delivered", port: 587, starttls: true, user: "mailer", msg: msg},
 		{name: "port 465: TLS from the first byte", port: 465, implicit: true, user: "mailer", msg: msg},
@@ -324,11 +336,18 @@ func TestSMTP_Send_U(t *testing.T) {
 			wantErr: "doesn't offer STARTTLS"},
 		{name: "a refused login: the error never carries the password", port: 465, implicit: true, authFail: true,
 			user: "mailer", msg: msg, wantErr: "mailer: auth as mailer"},
-		{name: "a bad message is refused before dialling", port: 587, msg: Message{To: "nobody"}, wantErr: "mailer: recipient"},
+		{name: "a bad message is refused before dialling", port: 587, msg: Message{To: "nobody"}, wantErr: "mailer: the recipient is not one valid address"},
+		{name: "two recipients are refused without quoting either address", port: 587,
+			msg: Message{To: "jane@example.com, bob@example.com"}, wantErr: "mailer: the recipient is not one valid address", noAddr: "bob@example.com"},
+		{name: "a recipient with invalid UTF-8 is refused without quoting it (and without a panic)", port: 587,
+			msg: Message{To: "j\xffane@example.com"}, wantErr: "mailer: the recipient is not one valid address", noAddr: "ane@example.com"},
 		{name: "a refused greeting", port: 465, implicit: true, failOn: "GREETING", msg: msg, wantErr: "mailer: greeting"},
 		{name: "a refused STARTTLS", port: 587, starttls: true, failOn: "STARTTLS", msg: msg, wantErr: "mailer: STARTTLS"},
 		{name: "a refused sender", port: 465, implicit: true, failOn: "MAIL", msg: msg, wantErr: "mailer: MAIL FROM"},
 		{name: "a refused recipient", port: 465, implicit: true, failOn: "RCPT", msg: msg, wantErr: "mailer: RCPT TO"},
+		{name: "a refusal quoting the recipient's address: the error says [recipient], never the address", port: 465,
+			implicit: true, failOn: "RCPT", refusal: "550 5.1.1 <JANE@Example.com>: no such user (jane@example.com)", msg: msg,
+			wantErr: "<[recipient]>: no such user ([recipient])", wantCode: 550},
 		{name: "a refused DATA", port: 465, implicit: true, failOn: "DATA", msg: msg, wantErr: "mailer: DATA"},
 		{name: "a refused message", port: 465, implicit: true, failOn: "END", msg: msg, wantErr: "mailer: end of message"},
 		{name: "a refused QUIT after delivery is an error", port: 465, implicit: true, failOn: "QUIT", msg: msg, wantErr: "mailer: QUIT"},
@@ -336,7 +355,7 @@ func TestSMTP_Send_U(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newFakeSMTP(t, tc.implicit, tc.starttls, tc.authFail, tc.failOn)
+			srv := newFakeSMTP(t, tc.implicit, tc.starttls, tc.authFail, tc.failOn, tc.refusal)
 			s := NewSMTP(SMTPConfig{Host: "localhost", Port: tc.port, Username: tc.user, Password: password, From: from})
 			s.addr = srv.ln.Addr().String()
 			pool := x509.NewCertPool()
@@ -349,6 +368,15 @@ func TestSMTP_Send_U(t *testing.T) {
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.NotContains(t, err.Error(), password)
+				require.NotContains(t, strings.ToLower(err.Error()), "jane@example.com", "the recipient's address never in the error")
+				if tc.noAddr != "" {
+					require.NotContains(t, err.Error(), tc.noAddr)
+				}
+				if tc.wantCode != 0 {
+					var tpErr *textproto.Error
+					require.ErrorAs(t, err, &tpErr)
+					require.Equal(t, tc.wantCode, tpErr.Code)
+				}
 				if tc.failOn != "QUIT" {
 					srv.mu.Lock()
 					require.Empty(t, srv.data, "nothing delivered")
@@ -382,8 +410,13 @@ func TestSMTP_Defaults_U(t *testing.T) {
 			require.NoError(t, ln.Close()) // nothing listens there now
 			return NewSMTP(SMTPConfig{Host: "127.0.0.1", Port: port, From: from}).Send(context.Background(), Message{To: "jane@example.com"})
 		}},
+		{name: "a sender that isn't an address is refused before dialling", wantErr: "mailer: from", run: func(t *testing.T) error {
+			s := NewSMTP(SMTPConfig{Host: "localhost", Port: 587, From: "nobody"})
+			s.addr = "127.0.0.1:1" // never dialled
+			return s.Send(context.Background(), Message{To: "jane@example.com"})
+		}},
 		{name: "it verifies the server's certificate: a self-signed one fails STARTTLS", wantErr: "mailer: STARTTLS", run: func(t *testing.T) error {
-			srv := newFakeSMTP(t, false, true, false, "")
+			srv := newFakeSMTP(t, false, true, false, "", "")
 			s := NewSMTP(SMTPConfig{Host: "localhost", Port: 587, From: from})
 			s.addr = srv.ln.Addr().String()
 			return s.Send(context.Background(), Message{To: "jane@example.com"})
@@ -392,6 +425,39 @@ func TestSMTP_Defaults_U(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.ErrorContains(t, tc.run(t), tc.wantErr)
+		})
+	}
+}
+
+func TestRedactRecipient_U(t *testing.T) {
+	cause := errors.New("550 <jane@example.com>: no such user")
+	testCases := []struct {
+		name    string
+		err     error
+		addr    string
+		wantMsg string // "" = nil error
+		same    bool   // err returned unchanged
+	}{
+		{name: "nil stays nil", err: nil, addr: "jane@example.com"},
+		{name: "no address to redact: the error is unchanged", err: cause, addr: "", wantMsg: cause.Error(), same: true},
+		{name: "an error without the address is unchanged", err: cause, addr: "bob@example.com", wantMsg: cause.Error(), same: true},
+		{name: "the address is replaced and the cause kept for errors.Is", err: cause, addr: "jane@example.com",
+			wantMsg: "550 <[recipient]>: no such user"},
+		{name: "regexp characters in the address are taken literally", err: errors.New("550 a+b@x.io and aab@x.io"),
+			addr: "a+b@x.io", wantMsg: "550 [recipient] and aab@x.io"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := redactRecipient(tc.err, tc.addr)
+			if tc.wantMsg == "" {
+				require.NoError(t, got)
+				return
+			}
+			require.EqualError(t, got, tc.wantMsg)
+			require.ErrorIs(t, got, tc.err)
+			if tc.same {
+				require.Same(t, tc.err, got)
+			}
 		})
 	}
 }

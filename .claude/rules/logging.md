@@ -89,5 +89,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   router's recovery — main sets it to `Alert{error, "panic", …, request id}`), `cleanup failed: <table>`,
   `activity log: write failed` (the worker and the recorder take it through `SetNotifier`), `send email failed:
   LOGIN_CODE` (`authshared.Emailer.SendAlerting`, `Emailer.Alerts`: without SMTP nobody signs in; its text is
-  fixed, the error stays in the log). A `Title` is short
+  fixed, the error stays in the log). **A mailer error never quotes the recipient**: `mailer.SMTP.Send` replaces
+  the address in its error text with `[recipient]` (decision 0007, amended 2026-11-30), so `send email failed`
+  can log `err` as it is. A `Title` is short
   and stable (it is the dedupe key); a `Text` never holds a body, token, password or email address.
