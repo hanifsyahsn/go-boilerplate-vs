@@ -46,11 +46,14 @@ func TestService_Change_U(t *testing.T) {
 		wantNotice  bool
 	}{
 		{
-			name: "the right current password: the new one set, the other session rows locked, then every other session ended, the caller's kept, a notice sent",
+			name: "the right current password: the pending login challenges ended before the new password is set, the other session rows locked, then every other session ended, the caller's kept, a notice sent",
 			req:  right,
 			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
 				q.EXPECT().GetUserPassword(gomock.Any(), int64(7)).Return("hash-of:Passw0rd!", nil)
 				gomock.InOrder(
+					tq.EXPECT().EndUserLoginChallenges(gomock.Any(), authsharedsqlc.EndUserLoginChallengesParams{
+						UserID: 7, Reason: authshared.ChallengeEndPasswordChanged,
+					}).Return(nil),
 					tq.EXPECT().SetPassword(gomock.Any(), sqlc.SetPasswordParams{ID: 7, PasswordHash: "hash-of:N3w-Passw0rd"}).
 						Return("jane@example.com", nil),
 					tq.EXPECT().LockUserSessions(gomock.Any(), authsharedsqlc.LockUserSessionsParams{
@@ -75,6 +78,7 @@ func TestService_Change_U(t *testing.T) {
 			name: "a failed refill of the failure count is only logged", req: right, limiter: brokenLimiter{resetErr: errors.New("down")},
 			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
 				q.EXPECT().GetUserPassword(gomock.Any(), gomock.Any()).Return("hash-of:Passw0rd!", nil)
+				tq.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(nil)
 				tq.EXPECT().SetPassword(gomock.Any(), gomock.Any()).Return("jane@example.com", nil)
 				tq.EXPECT().LockUserSessions(gomock.Any(), gomock.Any()).Return(nil)
 				tq.EXPECT().RevokeUserSessions(gomock.Any(), gomock.Any()).Return(int64(0), nil)
@@ -100,9 +104,18 @@ func TestService_Change_U(t *testing.T) {
 			wantCode: apperror.CodeInternal,
 		},
 		{
+			name: "an error ending the login challenges is a 500 and the new password is not written", req: right,
+			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
+				q.EXPECT().GetUserPassword(gomock.Any(), gomock.Any()).Return("hash-of:Passw0rd!", nil)
+				tq.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(sql.ErrConnDone)
+			},
+			wantCode: apperror.CodeInternal,
+		},
+		{
 			name: "a write error is a 500", req: right,
 			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
 				q.EXPECT().GetUserPassword(gomock.Any(), gomock.Any()).Return("hash-of:Passw0rd!", nil)
+				tq.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(nil)
 				tq.EXPECT().SetPassword(gomock.Any(), gomock.Any()).Return("", sql.ErrConnDone)
 			},
 			wantCode: apperror.CodeInternal,
@@ -111,6 +124,7 @@ func TestService_Change_U(t *testing.T) {
 			name: "a session revoke error is a 500 (the new password rolls back with it)", req: right,
 			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
 				q.EXPECT().GetUserPassword(gomock.Any(), gomock.Any()).Return("hash-of:Passw0rd!", nil)
+				tq.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(nil)
 				tq.EXPECT().SetPassword(gomock.Any(), gomock.Any()).Return("jane@example.com", nil)
 				tq.EXPECT().LockUserSessions(gomock.Any(), gomock.Any()).Return(nil)
 				tq.EXPECT().RevokeUserSessions(gomock.Any(), gomock.Any()).Return(int64(0), sql.ErrConnDone)
@@ -184,6 +198,7 @@ func TestService_Change_FailureLimit_U(t *testing.T) {
 			q := sqlc.NewMockQuerier(ctrl)
 			q.EXPECT().GetUserPassword(gomock.Any(), gomock.Any()).Return("hash-of:Passw0rd!", nil).AnyTimes()
 			tq := NewMockQuerier(ctrl)
+			tq.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			tq.EXPECT().SetPassword(gomock.Any(), gomock.Any()).Return("jane@example.com", nil).AnyTimes()
 			tq.EXPECT().LockUserSessions(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			tq.EXPECT().RevokeUserSessions(gomock.Any(), gomock.Any()).Return(int64(0), nil).AnyTimes()

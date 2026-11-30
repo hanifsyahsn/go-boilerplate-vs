@@ -106,8 +106,8 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   challenge's `trust_device`, untrusted capped) → 200 with both cookies, the account as `data`, the tokens
   under `meta`. Limiter give-backs (on `context.WithoutCancel`): the right code `Reset`s (even if the rest
   failed — not a guess); no code judged or a judgement that didn't commit `Return`s; a counted wrong code keeps
-  it. Lock order: the challenge row, then `users` (`MarkEmailVerified`) — a later path that touches both (piece 4:
-  password reset / change ending challenges) ends the challenges **first**. Tests: `TestService_Verify_U`,
+  it. Lock order: the challenge row, then `users` (`MarkEmailVerified`) — password reset / change end the
+  challenges **first** (`EndUserLoginChallenges`, before their `users` write), and any new path touching both does too. Tests: `TestService_Verify_U`,
   `TestService_Verify_GiveBack_U`, `TestService_Verify_I` (incl. the right code twice at once → one session),
   `TestHandler_Verify_U`. Sets `app-access-token` (path `/`) and
   `app-refresh-token` (path `/api/auth`) HttpOnly, SameSite=Lax cookies (`COOKIE_SECURE`, `COOKIE_DOMAIN`), and
@@ -208,15 +208,20 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   never with the address; there is no 500. Tests: `TestService_Request_AnswersBeforeWork_U`,
   `TestService_Request_BackgroundGroup_I`.
   `POST /api/auth/password-resets` (`password-resets`, `token` + `password` `min=8,nfcmaxbytes=72,assignedchars`): in one tx
-  `ConsumeAuthToken` (none → 422 `invalid_token` on `/data/attributes/token`, `authshared.CodeInvalidToken`), new
-  hash + `email_verified_at` (`SetPasswordAfterReset`), `RevokeUserSessions(password_reset)`; bcrypt runs before
+  `ConsumeAuthToken` (none → 422 `invalid_token` on `/data/attributes/token`, `authshared.CodeInvalidToken`), the
+  user's live login challenges ended (`authshared` query `EndUserLoginChallenges`, reason `password_reset`;
+  **before** the `users` write — verify's lock order, decision 0023), new hash + `email_verified_at`
+  (`SetPasswordAfterReset`), `RevokeUserSessions(password_reset)`; bcrypt runs before
   the tx; after commit the "password changed" notice → 204.
 - **Change password** (slice `auth/passwordchange`, authed, `POST /api/auth/password-changes`, `password-changes`:
   `current_password` `checkmaxbytes=72`, `password` `min=8,nfcmaxbytes=72,assignedchars`): the per-user failure limiter (5 / 15 min, key
   `pwchange:` + user id) is **taken first** (refused → 429 "Too many wrong attempts…", error → 500), a wrong
   current password → 422 `wrong_password` on `/data/attributes/current_password`, the right one `Reset`s the count
-  (a failed reset only logged); then in one tx the new hash + `RevokeUserSessions(password_changed, keep = the
-  caller's sid)` → 204, the caller stays signed in; then the notice (log label `PASSWORD_CHANGED`).
+  (a failed reset only logged); then in one tx `EndUserLoginChallenges(password_changed)` (before the `users` write, as reset), the new
+  hash + `RevokeUserSessions(password_changed, keep = the caller's sid)` → 204, the caller stays signed in; then the notice (log label `PASSWORD_CHANGED`). Ending
+  challenges: `TestService_Reset_EndsLoginChallenges_I`, `TestService_Change_EndsLoginChallenges_I`; the lock order
+  against a verification in flight: `TestService_Reset_VerifyInFlight_I`, `TestService_Change_VerifyInFlight_I`
+  (`testhelper.BeginVerification`).
 - **Email verification** (boilerplate shape): register issues a `VERIFY_EMAIL` token (24 h) in its insert tx
   and emails the link after commit; login is **not** blocked for an unverified email, and a verified login
   code marks it verified (decision 0023), so a signed-in user's email is always verified; `GET /api/me` carries

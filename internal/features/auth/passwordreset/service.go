@@ -22,8 +22,9 @@ const feature = "Password Reset service"
 type S interface {
 	// Reset uses the link's token (RESET_PASSWORD, once, unexpired) to set
 	// a new password; in the same transaction the email counts as verified
-	// (the link proved it) and every session of the user ends
-	// (password_reset). A bad token is a 422 invalid_token on
+	// (the link proved it), every session of the user ends (password_reset)
+	// and so does every pending login challenge (a code already sent can't
+	// sign in any more). A bad token is a 422 invalid_token on
 	// /data/attributes/token. After the commit the owner gets a "password
 	// changed" notice. An inactive user's password is set too (they still
 	// can't log in).
@@ -64,6 +65,14 @@ func (s *service) Reset(ctx context.Context, req Request) error {
 				fmt.Errorf("ConsumeAuthToken() (%s): %w", feature, err))
 		}
 
+		// The pending login codes end first, before the users row is written:
+		// a verification locks its challenge, then updates users.
+		if err = q.EndUserLoginChallenges(ctx, authsharedsqlc.EndUserLoginChallengesParams{
+			UserID: userID, Reason: authshared.ChallengeEndPasswordReset,
+		}); err != nil {
+			return apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
+				fmt.Errorf("EndUserLoginChallenges(%d) (%s): %w", userID, feature, err))
+		}
 		if email, err = q.SetPasswordAfterReset(ctx, sqlc.SetPasswordAfterResetParams{ID: userID, PasswordHash: hash}); err != nil {
 			return apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 				fmt.Errorf("SetPasswordAfterReset(%d) (%s): %w", userID, feature, err))

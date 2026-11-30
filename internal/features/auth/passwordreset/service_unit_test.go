@@ -28,10 +28,13 @@ func TestService_Reset_U(t *testing.T) {
 		wantNotice  bool
 	}{
 		{
-			name: "a valid token: consumed, the new password set (email verified), the session rows locked, then every session ended, then the notice sent",
+			name: "a valid token: consumed, the pending login challenges ended before the password is set (email verified), the session rows locked, then every session ended, then the notice sent",
 			stub: func(q *MockQuerier) {
 				gomock.InOrder(
 					q.EXPECT().ConsumeAuthToken(gomock.Any(), consume).Return(int64(7), nil),
+					q.EXPECT().EndUserLoginChallenges(gomock.Any(), authsharedsqlc.EndUserLoginChallengesParams{
+						UserID: 7, Reason: authshared.ChallengeEndPasswordReset,
+					}).Return(nil),
 					q.EXPECT().SetPasswordAfterReset(gomock.Any(), sqlc.SetPasswordAfterResetParams{ID: 7, PasswordHash: "hashed"}).
 						Return("jane@example.com", nil),
 					q.EXPECT().LockUserSessions(gomock.Any(), authsharedsqlc.LockUserSessionsParams{UserID: 7}).Return(nil),
@@ -59,9 +62,18 @@ func TestService_Reset_U(t *testing.T) {
 			wantCode: apperror.CodeInternal,
 		},
 		{
+			name: "an error ending the login challenges is a 500 and the password is not written",
+			stub: func(q *MockQuerier) {
+				q.EXPECT().ConsumeAuthToken(gomock.Any(), gomock.Any()).Return(int64(7), nil)
+				q.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(sql.ErrConnDone)
+			},
+			wantCode: apperror.CodeInternal,
+		},
+		{
 			name: "a password write error is a 500 (the token stays unused: the transaction rolls back)",
 			stub: func(q *MockQuerier) {
 				q.EXPECT().ConsumeAuthToken(gomock.Any(), gomock.Any()).Return(int64(7), nil)
+				q.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(nil)
 				q.EXPECT().SetPasswordAfterReset(gomock.Any(), gomock.Any()).Return("", sql.ErrConnDone)
 			},
 			wantCode: apperror.CodeInternal,
@@ -70,6 +82,7 @@ func TestService_Reset_U(t *testing.T) {
 			name: "a session revoke error is a 500",
 			stub: func(q *MockQuerier) {
 				q.EXPECT().ConsumeAuthToken(gomock.Any(), gomock.Any()).Return(int64(7), nil)
+				q.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(nil)
 				q.EXPECT().SetPasswordAfterReset(gomock.Any(), gomock.Any()).Return("jane@example.com", nil)
 				q.EXPECT().LockUserSessions(gomock.Any(), gomock.Any()).Return(nil)
 				q.EXPECT().RevokeUserSessions(gomock.Any(), gomock.Any()).Return(int64(0), sql.ErrConnDone)

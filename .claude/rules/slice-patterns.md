@@ -173,8 +173,8 @@ Request: `Title string \`json:"title" binding:"required,notblank,max=255" label:
 
 Used by: `note/update`, `note/delete`. Also (token rows, not an owned resource) `auth/refresh`, `session/revoke`
 (lock the caller's live session, then revoke), `admin/user` (deactivate + revoke the user's sessions),
-`auth/passwordreset` (an atomic consume is the lock), `auth/passwordresetrequest` (issue a token),
-`auth/passwordchange` (new hash + revoke the other sessions), `auth/register` (insert + issue a verify token),
+`auth/passwordreset` (an atomic consume is the lock; end the login challenges before the `users` write), `auth/passwordresetrequest` (issue a token),
+`auth/passwordchange` (end the login challenges, then new hash + revoke the other sessions), `auth/register` (insert + issue a verify token),
 `auth/emailverification`, `auth/emailverificationrequest`, `auth/logout` (lock the session, then revoke),
 `auth/loginotpverification` (lock the challenge, judge the code, commit a wrong-code count or end + start the
 session), `auth/loginotpresend` (lock the challenge, store a new code).

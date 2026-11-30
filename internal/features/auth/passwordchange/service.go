@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordchange/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
+	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
@@ -29,7 +30,9 @@ const (
 type S interface {
 	// Change checks the caller's current password and sets the new one; in
 	// the same transaction every other session of the caller ends
-	// (password_changed) — the caller's own (sessionID) stays signed in.
+	// (password_changed) — the caller's own (sessionID) stays signed in —
+	// and so does every pending login challenge of the caller (a code sent
+	// to a login started with the old password can't sign in any more).
 	// The owner then gets a "password changed" notice.
 	//
 	// Wrong current passwords are capped per user (5 / 15 min): every
@@ -95,6 +98,13 @@ func (s *service) Change(ctx context.Context, userID int64, sessionID uuid.UUID,
 
 	var email string
 	err = s.store.RunInTx(ctx, func(q Querier) error {
+		// The pending login codes end first, before the users row is written:
+		// a verification locks its challenge, then updates users.
+		if err := q.EndUserLoginChallenges(ctx, authsharedsqlc.EndUserLoginChallengesParams{
+			UserID: userID, Reason: authshared.ChallengeEndPasswordChanged,
+		}); err != nil {
+			return internal(fmt.Errorf("EndUserLoginChallenges(%d) (%s): %w", userID, feature, err))
+		}
 		var err error
 		if email, err = q.SetPassword(ctx, sqlc.SetPasswordParams{ID: userID, PasswordHash: hash}); err != nil {
 			return internal(fmt.Errorf("SetPassword(%d) (%s): %w", userID, feature, err))

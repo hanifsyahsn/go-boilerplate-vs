@@ -36,6 +36,28 @@ func (q *Queries) ConsumeAuthToken(ctx context.Context, arg ConsumeAuthTokenPara
 	return user_id, err
 }
 
+const endUserLoginChallenges = `-- name: EndUserLoginChallenges :exec
+UPDATE login_otps
+SET ended_at   = now(),
+    end_reason = $1::varchar
+WHERE user_id = $2::bigint
+  AND ended_at IS NULL
+`
+
+type EndUserLoginChallengesParams struct {
+	Reason string `json:"reason"`
+	UserID int64  `json:"user_id"`
+}
+
+// Ends every live challenge of a user with a reason (authshared.ChallengeEnd*:
+// password_reset / password_changed), so a code sent before the password
+// changed can't sign in. Run FIRST in the transaction, before the users row is
+// written: verification locks the challenge, then updates users.
+func (q *Queries) EndUserLoginChallenges(ctx context.Context, arg EndUserLoginChallengesParams) error {
+	_, err := q.db.ExecContext(ctx, endUserLoginChallenges, arg.Reason, arg.UserID)
+	return err
+}
+
 const foldEmail = `-- name: FoldEmail :one
 SELECT lower($1::varchar)::varchar AS folded
 `

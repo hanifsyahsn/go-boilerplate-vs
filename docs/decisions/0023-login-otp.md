@@ -1,6 +1,6 @@
 # 0023 — Login OTP: a 6-digit email code after the password, always on (fixed codes for test accounts)
 
-Status: accepted (2026-11-29); pieces 1–3 of 4 built (see *As built*), the status becomes built after piece 4.
+Status: built (2026-11-30; accepted 2026-11-29). Built in four pieces, see *As built*.
 
 ## Decision
 
@@ -126,6 +126,20 @@ Status: accepted (2026-11-29); pieces 1–3 of 4 built (see *As built*), the sta
   already sent still works). Inside the 60 s wait: 429 with exactly the time left.
 - `LockLoginChallenge` moved to the `authshared` queries (two slices use it); the send key is
   `authshared.LoginCodeSendKey`, one budget for login and resend.
+
+## As built (piece 4, 2026-11-30: password reset / change end the challenges)
+- Item 13: password reset and password change end the user's live challenges (`authshared` query
+  `EndUserLoginChallenges`, reasons `password_reset` / `password_changed`, already allowed by 000010's CHECK) in
+  their transaction, **before** they write `users`: verification locks the challenge, then updates `users`, so
+  the opposite order deadlocked (checked: with the call moved after the `users` write, the in-flight test fails).
+- A reset / change waiting on a verification in flight lets it finish: the challenge stays `verified` (the
+  `ended_at IS NULL` filter skips it once re-read) and the session it started is then revoked, by a reset and by a
+  change alike (it is a new family, never the changing caller's own session). A refused reset / change (bad token, wrong current password)
+  ends nothing.
+- Known window, accepted: a login whose old password was checked just before a reset / change commits, and whose
+  challenge insert lands just after, keeps that challenge (the bcrypt time wide; like two logins at once in piece
+  1). Its code still goes only to the owner's inbox, and the next login or reset ends it.
+- No migration and no API shape change; `docs/API.md` lists the new cause of `invalid_challenge`.
 
 ## Adopting it in a derivative
 Only a derivative with local users. Adopting it turns OTP on for every account at once, so first: a working

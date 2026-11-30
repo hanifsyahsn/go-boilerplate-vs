@@ -118,8 +118,9 @@ func LoginCodeEmail(to, code string) mailer.Message {
 }
 
 // CodeInvalidChallenge is the 422 of a challenge that can't take a code any
-// more — unknown, expired, verified, ended by a newer login or by too many
-// wrong codes: the client goes back to the password step. It points at
+// more — unknown, expired, verified, ended by a newer login, a password
+// reset / change or too many wrong codes: the client goes back to the
+// password step. It points at
 // /data/attributes/challenge_token.
 var CodeInvalidChallenge = apperror.NewCode("invalid_challenge", http.StatusUnprocessableEntity)
 

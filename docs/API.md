@@ -325,8 +325,8 @@ email (**"Your sign-in code"**, valid **5 minutes**):
 | `expires_at` | the code stops working then: back to the password step |
 | `resend_available_at` / `resends_left` | [a resend of the code](#post-apiauthlogin-otp-resends): not before that time, at most that many |
 
-A new login **ends the earlier pending ones** of the account: only the latest code works. Supports
-`fields[login-challenges]`.
+A new login **ends the earlier pending ones** of the account: only the latest code works. So does a password
+reset or change: a code sent before it no longer signs in. Supports `fields[login-challenges]`.
 
 **Test accounts** (QA, an app-store reviewer, monitoring): an account the deployment lists in
 `LOGIN_OTP_TEST_ACCOUNTS` gets the same `202` but **no email**; its code is a fixed one the operator hands out.
@@ -395,7 +395,7 @@ Supports `fields[users]`. A code works **once**.
 | Status | `code` | When → what to do |
 | --- | --- | --- |
 | 422 | `wrong_code` | `That code is incorrect.` — `source.pointer` `/data/attributes/code`; the challenge is still alive → let the user type again |
-| 422 | `invalid_challenge` | `This sign-in has expired. Please sign in again.` (unknown, expired, already used, or ended by a newer login) or `Too many wrong codes. Please sign in again.` (the **5th** wrong code of this challenge) — `source.pointer` `/data/attributes/challenge_token` → back to the password step |
+| 422 | `invalid_challenge` | `This sign-in has expired. Please sign in again.` (unknown, expired, already used, or ended by a newer login or a password reset / change) or `Too many wrong codes. Please sign in again.` (the **5th** wrong code of this challenge) — `source.pointer` `/data/attributes/challenge_token` → back to the password step |
 | 401 | `account_inactive` | the account was deactivated meanwhile → back to the login screen |
 | 422 | `unprocessable_entity` | a field failed validation (`code` not 6 digits, a missing token) |
 | 429 | `too_many_requests` | 10 wrong codes / 1 h for the account across logins (see *Rate limits* above); with a `Retry-After` header (seconds) |
@@ -429,7 +429,7 @@ the fixed one). Supports `fields[login-challenges]`.
 | --- | --- | --- |
 | 429 | `too_many_requests` | `Please wait a moment before asking for a new code.` — before `resend_available_at`; `Retry-After` says how long. Or `We've sent too many sign-in codes. Please wait a few minutes and try again.` — the account's 5 codes / 15 min (with login) |
 | 422 | `resend_limit_reached` | `No more codes can be sent for this sign-in. Please sign in again.` — `source.pointer` `/data/attributes/challenge_token`; the code already sent still works until it expires |
-| 422 | `invalid_challenge` | the challenge is unknown, expired, used or ended by a newer login → back to the password step |
+| 422 | `invalid_challenge` | the challenge is unknown, expired, used or ended by a newer login or a password reset / change → back to the password step |
 | 401 | `account_inactive` | the account was deactivated meanwhile |
 | 422 | `unprocessable_entity` | `challenge_token` missing or too long |
 | 500 | `internal_error` | DB failure |
@@ -537,8 +537,8 @@ curl -s -X POST "$BASE/api/auth/password-reset-requests" -H "$CT" \
 ### `POST /api/auth/password-resets`
 
 Sets a new password with the link's `token` (the front end reads it from `?token=`). The link works **once**.
-Every session of the account ends (every device signs in again), the email counts as verified (the link proved
-it), and the owner gets a *"Your password was changed"* email. **`204`**, no body.
+Every session of the account ends (every device signs in again), so does every pending login (a code already sent
+stops working: `invalid_challenge`), the email counts as verified (the link proved it), and the owner gets a *"Your password was changed"* email. **`204`**, no body.
 
 ```bash
 curl -s -X POST "$BASE/api/auth/password-resets" -H "$CT" \
@@ -567,7 +567,8 @@ curl -s -X POST "$BASE/api/auth/password-resets" -H "$CT" \
 ### `POST /api/auth/password-changes`
 
 Changes the caller's password (an access token is required). Every **other** device is signed out at once; this
-one stays signed in. The owner gets a *"Your password was changed"* email. **`204`**, no body.
+one stays signed in. Every pending login of the account ends (a code already sent stops working:
+`invalid_challenge`). The owner gets a *"Your password was changed"* email. **`204`**, no body.
 
 ```bash
 curl -s -X POST "$BASE/api/auth/password-changes" -H "$CT" -H "Authorization: Bearer $TOKEN" \
@@ -882,7 +883,7 @@ The links keep the request's other parameters (filters, sort, fields) — follow
 | `session_ended` | 401 | The session was signed out (logout, another device, password change / reset) → log in again |
 | `account_inactive` | 401 | The account is deactivated or deleted → log in again |
 | `wrong_code` | 422 | Login step 2: a wrong code on a live challenge → type it again |
-| `invalid_challenge` | 422 | Login step 2 / resend: the challenge can't take a code any more (expired, used, ended by a newer login, 5 wrong codes) → back to the password step |
+| `invalid_challenge` | 422 | Login step 2 / resend: the challenge can't take a code any more (expired, used, ended by a newer login or a password reset / change, 5 wrong codes) → back to the password step |
 | `resend_limit_reached` | 422 | Login code resend: the 3 resends of this login are used; the last code still works until it expires |
 | `forbidden` | 403 | Not an admin on `/api/admin`; a client-generated id, a relationship or a read-only attribute in the body |
 | `not_found` | 404 | Unknown route; a missing / deleted / **someone else's** note; a non-numeric path id |
@@ -1317,7 +1318,10 @@ curl "$BASE/healthz"
 
 ### A typical browser session
 
-1. `POST /api/auth/login` with `credentials: "include"` → cookies are set; keep `data` (the account).
+1. Sign in in two steps, with `credentials: "include"`: `POST /api/auth/login` → `202` `login-challenges` (keep
+   `challenge_token` in memory, show the code screen with `email_masked`; offer
+   `POST /api/auth/login-otp-resends` from `resend_available_at`), then `POST /api/auth/login-otp-verifications`
+   with the code → cookies are set; keep `data` (the account). `invalid_challenge` → back to the password step.
 2. `GET /api/me` for the live role → show / hide the admin menu.
 3. Call the API with `credentials: "include"` — no `Authorization` header needed.
 4. On a `401` `unauthorized`: call `POST /api/auth/refresh` **once** (single-flight across tabs), then
@@ -1331,7 +1335,7 @@ curl "$BASE/healthz"
 
 ### A non-browser client (mobile, service)
 
-Same flow, but store `meta.access_token` / `meta.refresh_token` from login, send
+Same flow, but store `meta.access_token` / `meta.refresh_token` from the login-code verification (step 2), send
 `Authorization: Bearer <access_token>`, and refresh with the token in a `sessions` document. After
 every refresh **replace both** stored tokens — the old refresh token is spent, and presenting it
 again later logs the session out.

@@ -89,3 +89,47 @@ func Await(t *testing.T, done <-chan error) error {
 		return nil
 	}
 }
+
+// Verification is a login-code verification caught mid-flight, the way
+// auth/loginotpverification runs it: in one open transaction it has locked
+// the challenge row (FOR UPDATE). Finish does the rest in that order — ends
+// the challenge (verified), writes the users row (email verified), starts the
+// session (FamilyID) with its first refresh token (JTI) — and commits. Tests
+// use it to start a password reset / change while a verification holds the
+// challenge.
+type Verification struct {
+	FamilyID    uuid.UUID
+	JTI         uuid.UUID
+	challengeID uuid.UUID
+	userID      int64
+	tx          *sql.Tx
+}
+
+// BeginVerification starts a Verification of a live challenge of userID.
+func BeginVerification(t *testing.T, db *sql.DB, challengeID uuid.UUID, userID int64) *Verification {
+	t.Helper()
+	tx, err := db.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() }) // a no-op after Commit
+	_, err = tx.Exec(`SELECT 1 FROM login_otps WHERE id = $1 FOR UPDATE`, challengeID)
+	require.NoError(t, err)
+	return &Verification{FamilyID: uuid.New(), JTI: uuid.New(), challengeID: challengeID, userID: userID, tx: tx}
+}
+
+// Finish ends the challenge, writes the users row, starts the session and
+// commits. An error here
+// (a deadlock Postgres broke) means the other transaction took the users row
+// before the challenge.
+func (v *Verification) Finish(t *testing.T) {
+	t.Helper()
+	_, err := v.tx.Exec(`UPDATE login_otps SET ended_at = now(), end_reason = 'verified' WHERE id = $1`, v.challengeID)
+	require.NoError(t, err)
+	_, err = v.tx.Exec(`UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $1`, v.userID)
+	require.NoError(t, err, "the users row was held: a password write took it before the challenges")
+	_, err = v.tx.Exec(`
+		WITH session AS (INSERT INTO auth_sessions (family_id, user_id, trusted) VALUES ($1, $2, false))
+		INSERT INTO refresh_tokens (jti, user_id, family_id, expires_at) VALUES ($3, $2, $1, now() + interval '1 hour')
+	`, v.FamilyID, v.userID, v.JTI)
+	require.NoError(t, err)
+	require.NoError(t, v.tx.Commit())
+}

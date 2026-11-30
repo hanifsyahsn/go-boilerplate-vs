@@ -115,3 +115,14 @@ SELECT id, user_id, code_hash, trust_device, resend_count, last_sent_at, expires
 FROM login_otps
 WHERE challenge_token_hash = $1
 FOR UPDATE;
+
+-- name: EndUserLoginChallenges :exec
+-- Ends every live challenge of a user with a reason (authshared.ChallengeEnd*:
+-- password_reset / password_changed), so a code sent before the password
+-- changed can't sign in. Run FIRST in the transaction, before the users row is
+-- written: verification locks the challenge, then updates users.
+UPDATE login_otps
+SET ended_at   = now(),
+    end_reason = sqlc.arg(reason)::varchar
+WHERE user_id = sqlc.arg(user_id)::bigint
+  AND ended_at IS NULL;

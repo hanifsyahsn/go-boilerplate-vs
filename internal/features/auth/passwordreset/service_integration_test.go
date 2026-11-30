@@ -128,3 +128,93 @@ func TestService_Reset_ParallelOneToken_I(t *testing.T) {
 		})
 	}
 }
+
+// TestService_Reset_EndsLoginChallenges_I: a code sent before the reset can't
+// sign in after it (decision 0023, item 13).
+func TestService_Reset_EndsLoginChallenges_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+
+	testCases := []struct {
+		name      string
+		token     string // presented; the seeded one is "tok"
+		wantEnded bool
+	}{
+		{name: "a reset ends every pending login challenge of the user (password_reset), keeps an already ended one's reason, leaves another user's alone",
+			token: "tok", wantEnded: true},
+		{name: "a refused reset (bad token) leaves the pending login challenges live", token: "other"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer testhelper.Truncate(t, testDB)
+			userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{})
+			otherID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{})
+			testhelper.SeedAuthToken(t, testDB, testhelper.SeedAuthTokenParams{UserID: userID, Plain: "tok"})
+			testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "h1", CodeHash: "c"})
+			testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "h4", CodeHash: "c"})
+			testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "h2", CodeHash: "c",
+				EndReason: authshared.ChallengeEndSuperseded})
+			testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: otherID, TokenHash: "h3", CodeHash: "c"})
+			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+
+			err := svc.Reset(context.Background(), Request{Token: tc.token, Password: "N3w-Passw0rd"})
+
+			mine := testhelper.GetLoginChallenges(t, testDB, userID)
+			require.Len(t, mine, 3)
+			require.Equal(t, authshared.ChallengeEndSuperseded, mine[2].EndReason.String, "an ended challenge keeps its reason")
+			require.False(t, testhelper.GetLoginChallenges(t, testDB, otherID)[0].EndedAt.Valid, "another user's challenge stays live")
+			if !tc.wantEnded {
+				require.Error(t, err)
+				for _, c := range mine[:2] {
+					require.False(t, c.EndedAt.Valid, "nothing changed")
+				}
+				return
+			}
+			require.NoError(t, err)
+			for _, c := range mine[:2] {
+				require.True(t, c.EndedAt.Valid)
+				require.Equal(t, authshared.ChallengeEndPasswordReset, c.EndReason.String)
+			}
+		})
+	}
+}
+
+// TestService_Reset_VerifyInFlight_I: the lock order with a login-code
+// verification (challenge, then users). The reset ends the challenges before
+// it writes users, so it waits for the verification instead of deadlocking it.
+func TestService_Reset_VerifyInFlight_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+
+	testCases := []struct {
+		name string
+	}{
+		{name: "a reset while a verification holds the challenge waits for it, then both commit: the challenge stays verified, the password is reset"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer testhelper.Truncate(t, testDB)
+			userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{})
+			testhelper.SeedAuthToken(t, testDB, testhelper.SeedAuthTokenParams{UserID: userID, Plain: "tok"})
+			challengeID := testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "h1", CodeHash: "c"})
+			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+
+			verification := testhelper.BeginVerification(t, testDB, challengeID, userID)
+			done := testhelper.Async(func() error {
+				return svc.Reset(context.Background(), Request{Token: "tok", Password: "N3w-Passw0rd"})
+			})
+			testhelper.RequireBlocked(t, done, 300*time.Millisecond)
+			verification.Finish(t)
+			require.NoError(t, testhelper.Await(t, done))
+
+			require.Equal(t, authshared.ChallengeEndVerified, testhelper.GetLoginChallenges(t, testDB, userID)[0].EndReason.String)
+			require.True(t, testhelper.GetSession(t, testDB, verification.FamilyID).RevokedAt.Valid, "the session the verification started is revoked")
+			require.True(t, testhelper.GetRefreshToken(t, testDB, verification.JTI).RevokedAt.Valid, "and its refresh token")
+			require.True(t, password.Check(testhelper.GetUser(t, testDB, userID).PasswordHash, "N3w-Passw0rd"))
+		})
+	}
+}

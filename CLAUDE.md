@@ -171,7 +171,7 @@ Windows".
   that domain needs (`note/shared`: the `NoteResource`, the include policy, the ownership helpers
   `GetOwnedNote` / `LockOwnedNote`, and the shared sqlc querier; `auth/shared`: cookies, reading the refresh
   token off a request, response shapes, the session revoke reasons, and the session queries — `StartSession`,
-  `InsertRefreshToken`, `RevokeSession`, `RevokeUserSessions`, and `LockLoginChallenge` for verify + resend); `auth/shared/authsharedtest` = test helpers over
+  `InsertRefreshToken`, `RevokeSession`, `RevokeUserSessions`, `LockLoginChallenge` for verify + resend, and `EndUserLoginChallenges` for password reset + change); `auth/shared/authsharedtest` = test helpers over
   those queries (`FoldingQuerier`), kept out of `internal/shared/testhelper`, which imports no feature package.
 
 ### Slice structure

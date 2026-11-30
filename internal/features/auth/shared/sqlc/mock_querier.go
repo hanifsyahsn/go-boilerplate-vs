@@ -50,6 +50,20 @@ func (mr *MockQuerierMockRecorder) ConsumeAuthToken(ctx, arg interface{}) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConsumeAuthToken", reflect.TypeOf((*MockQuerier)(nil).ConsumeAuthToken), ctx, arg)
 }
 
+// EndUserLoginChallenges mocks base method.
+func (m *MockQuerier) EndUserLoginChallenges(ctx context.Context, arg EndUserLoginChallengesParams) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EndUserLoginChallenges", ctx, arg)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// EndUserLoginChallenges indicates an expected call of EndUserLoginChallenges.
+func (mr *MockQuerierMockRecorder) EndUserLoginChallenges(ctx, arg interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EndUserLoginChallenges", reflect.TypeOf((*MockQuerier)(nil).EndUserLoginChallenges), ctx, arg)
+}
+
 // FoldEmail mocks base method.
 func (m *MockQuerier) FoldEmail(ctx context.Context, email string) (string, error) {
 	m.ctrl.T.Helper()
