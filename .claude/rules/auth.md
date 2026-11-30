@@ -58,7 +58,10 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   one `UPDATE` or one env value can create is invisible). Login takes a `sessions` document (`email`, `password`,
   `trust_device`). One 401 message for unknown email and wrong password; "no longer active" only after the
   password matched. The right password opens a **challenge** (migration 000010, table `login_otps`; login's
-  `StartLoginChallenge` ends the user's live ones as `superseded` and inserts the new one in **one statement**),
+  `StartLoginChallenge` ends the user's live ones as `superseded` and inserts the new one in **one statement**,
+  only while `users.password_hash` is still the hash the login checked — the rehash result for a legacy one: a
+  reset / change committed after the check → 0 rows → the same 401, the send `Return`ed, info `login: password
+  changed during login`; the `users` row is read, never locked, which would deadlock with a reset),
   emails a 6-digit code (`authshared.LoginCodeEmail` through `Emailer.SendAlerting`: a failed send is also an
   ops alert `send email failed: LOGIN_CODE` with a fixed text — SMTP errors can quote the address) and answers
   **202** with a `login-challenges` resource (`challenge_token`, `email_masked`, `expires_at`,
@@ -68,7 +71,8 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   `LoginCodeMatches`). Codes sent per user: `Limiters.Send`, key `otpsend:` + id, 5 / 15 min, taken after the
   right password (refused → 429 + `Retry-After`, error → 500, a failed insert `Return`s it). Constants in
   `authshared/otp.go`: `LoginCodeTTL` 5 min, `LoginCodeMaxAttempts` 5, `LoginCodeResendCooldown` 60 s,
-  `LoginCodeMaxResends` 3. Tests: `TestService_Login_U`, `TestService_Login_SendLimit_U`, `TestService_Login_I`.
+  `LoginCodeMaxResends` 3. Tests: `TestService_Login_U`, `TestService_Login_SendLimit_U`, `TestService_Login_I`,
+  `TestService_Login_PasswordChangedAfterCheck_I`, `TestService_Login_LegacyRehash_U` (the checked hash).
 - **Login-OTP test accounts** (decision 0023, piece 2; `internal/shared/testaccount`): `LOGIN_OTP_TEST_ACCOUNTS`
   (`email:code,…`) lists accounts that sign in with a **fixed code and get no email** (QA, an app-store reviewer,
   monitoring). Every email must be a plain **ASCII address under `.test`** (`testaccount.CheckEmail`, the rule is

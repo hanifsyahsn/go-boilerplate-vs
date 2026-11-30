@@ -68,7 +68,7 @@ func TestService_Login_U(t *testing.T) {
 	challengeID := uuid.New()
 	now := time.Now()
 	const token, tokenHash, code = "plain-token", "token-hash", "042917"
-	start := sqlc.StartLoginChallengeParams{ID: challengeID, UserID: 1, ChallengeTokenHash: tokenHash,
+	start := sqlc.StartLoginChallengeParams{ID: challengeID, UserID: 1, CheckedHash: hash, ChallengeTokenHash: tokenHash,
 		CodeHash: authshared.LoginCodeHash(token, code), TrustDevice: true, SentAt: now, ExpiresAt: now.Add(authshared.LoginCodeTTL)}
 	untrusted := start
 	untrusted.TrustDevice = false
@@ -91,7 +91,7 @@ func TestService_Login_U(t *testing.T) {
 			req:  Request{Email: " jane@example.com ", Password: "Passw0rd!", TrustDevice: true},
 			stub: func(q *sqlc.MockQuerier) {
 				q.EXPECT().GetUserForLogin(gomock.Any(), "jane@example.com").Return(active, nil)
-				q.EXPECT().StartLoginChallenge(gomock.Any(), start).Return(nil)
+				q.EXPECT().StartLoginChallenge(gomock.Any(), start).Return(int64(1), nil)
 			},
 			want:      challenge,
 			wantMails: []mailer.Message{codeEmail},
@@ -101,7 +101,7 @@ func TestService_Login_U(t *testing.T) {
 			req:  Request{Email: "jane@example.com", Password: "Passw0rd!"},
 			stub: func(q *sqlc.MockQuerier) {
 				q.EXPECT().GetUserForLogin(gomock.Any(), "jane@example.com").Return(active, nil)
-				q.EXPECT().StartLoginChallenge(gomock.Any(), untrusted).Return(nil)
+				q.EXPECT().StartLoginChallenge(gomock.Any(), untrusted).Return(int64(1), nil)
 			},
 			want:      challenge,
 			wantMails: []mailer.Message{codeEmail},
@@ -151,7 +151,7 @@ func TestService_Login_U(t *testing.T) {
 			req:  Request{Email: "jane@example.com", Password: "Passw0rd!"},
 			stub: func(q *sqlc.MockQuerier) {
 				q.EXPECT().GetUserForLogin(gomock.Any(), gomock.Any()).Return(active, nil)
-				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(sql.ErrConnDone)
+				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(int64(0), sql.ErrConnDone)
 			},
 			wantCode: apperror.CodeInternal,
 		},
@@ -190,7 +190,9 @@ func TestService_Login_U(t *testing.T) {
 // TestService_Login_SendLimit_U pins the per-user cap on login codes sent:
 // taken after the right password, before the challenge is written; a refusal
 // is a 429 with the wait and nothing is written or sent; a limiter error is a
-// 500; a failed insert gives the send back (nothing went out).
+// 500; a failed insert gives the send back (nothing went out); so does a
+// password changed after the check (no challenge opened, the same 401 as a
+// wrong password, logged).
 func TestService_Login_SendLimit_U(t *testing.T) {
 	hash, err := password.Hash("Passw0rd!")
 	require.NoError(t, err)
@@ -201,6 +203,7 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 		send      *stubLimiter
 		insertErr error
 		inserts   bool
+		notOpened bool // the insert matched 0 rows: the stored hash changed after the check
 		wantCode  apperror.Code
 		wantMails int
 		wantGives int // sends given back
@@ -212,6 +215,8 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 			wantCode: apperror.CodeInternal},
 		{name: "a failed insert: 500, no email, the send is given back", send: &stubLimiter{}, inserts: true,
 			insertErr: sql.ErrConnDone, wantCode: apperror.CodeInternal, wantGives: 1},
+		{name: "the password was reset / changed after it was checked: no challenge, the same 401 as a wrong password, no email, the send is given back, logged",
+			send: &stubLimiter{}, inserts: true, notOpened: true, wantCode: apperror.CodeUnauthorized, wantGives: 1},
 	}
 
 	for _, tc := range testCases {
@@ -220,15 +225,33 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 			q := sqlc.NewMockQuerier(ctrl)
 			q.EXPECT().GetUserForLogin(gomock.Any(), gomock.Any()).Return(active, nil)
 			if tc.inserts {
-				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(tc.insertErr)
+				opened := int64(1)
+				if tc.notOpened {
+					opened = 0
+				}
+				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(opened, tc.insertErr)
 			}
+			var logs bytes.Buffer
+			l, err := logging.New(&logs, logging.FormatJSON, "debug")
+			require.NoError(t, err)
+			prev := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prev)
 			mail := &mailer.Fake{}
-			limits := wideLimits()
-			limits.Send = tc.send
+			emailLimit, ipLimit := &stubLimiter{}, &stubLimiter{}
+			limits := Limiters{Email: emailLimit, IP: ipLimit, Send: tc.send}
 			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailerOver(mail), limits, testaccount.Accounts{})
 
-			_, err := svc.Login(context.Background(), Request{Email: "jane@example.com", Password: "Passw0rd!"}, testClient)
+			_, err = svc.Login(context.Background(), Request{Email: "jane@example.com", Password: "Passw0rd!"}, testClient)
 			require.Equal(t, "Take otpsend:9", tc.send.calls[0], "the send is counted per user")
+			// The right password settled the failure limits before any send: the
+			// email's count reset, the IP's token back — whatever happens next.
+			require.Equal(t, []string{"Take login:jane@example.com", "Reset login:jane@example.com"}, emailLimit.calls)
+			require.Len(t, ipLimit.calls, 2)
+			require.Regexp(t, `^Return loginip:`, ipLimit.calls[1], "the IP's token is given back, never reset")
+			if tc.wantGives > 0 {
+				require.Equal(t, "Return otpsend:9", tc.send.calls[len(tc.send.calls)-1], "the send goes back")
+			}
 			require.Len(t, mail.Sent(), tc.wantMails)
 			require.Len(t, tc.send.giveBackCtxErrs, tc.wantGives)
 			if tc.wantCode.IsZero() {
@@ -241,6 +264,11 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 			if tc.wantCode == apperror.CodeTooManyRequests {
 				require.Equal(t, authshared.TooManyCodesSentMessage, appErr.Message)
 				require.Positive(t, appErr.RetryAfter, "the 429 says how long to wait")
+			}
+			if tc.notOpened {
+				require.Equal(t, invalidCredentialsMessage, appErr.Message, "indistinguishable from a wrong password")
+				require.Contains(t, logs.String(), "login: password changed during login")
+				require.Contains(t, logs.String(), `"target_user_id":9`)
 			}
 		})
 	}
@@ -313,7 +341,7 @@ func TestService_Login_FailureLimit_U(t *testing.T) {
 					q.EXPECT().GetUserForLogin(gomock.Any(), gomock.Any()).Return(row, a.readErr)
 				}
 				if a.wantCode.IsZero() {
-					q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
+					q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(int64(1), nil)
 				}
 
 				_, err := svc.Login(context.Background(), Request{Email: a.email, Password: a.password}, testClient)
@@ -443,7 +471,7 @@ func TestService_Login_GiveBackOutlivesRequest_U(t *testing.T) {
 			if tc.lookupErr != nil {
 				q.EXPECT().GetUserForLogin(gomock.Any(), gomock.Any()).Return(sqlc.GetUserForLoginRow{}, tc.lookupErr)
 			}
-			q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(int64(1), nil).AnyTimes()
 			ip := &stubLimiter{}
 			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: tc.email, IP: ip}, testaccount.Accounts{})
 
@@ -548,7 +576,7 @@ func TestService_Login_LimiterOutcomes_U(t *testing.T) {
 				q.EXPECT().GetUserForLogin(gomock.Any(), gomock.Any()).Return(sqlc.GetUserForLoginRow{}, tc.lookupErr)
 			}
 			if tc.wantCode.IsZero() {
-				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
+				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(int64(1), nil)
 			}
 			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: tc.email, IP: tc.ip}, testaccount.Accounts{})
 
@@ -676,7 +704,7 @@ func TestService_Login_IPFailureLimit_U(t *testing.T) {
 					}
 				}
 				if a.wantCode.IsZero() {
-					q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
+					q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(int64(1), nil)
 				}
 
 				_, err := svc.Login(context.Background(), Request{Email: a.email, Password: a.password}, Client{IP: a.ip})
@@ -855,7 +883,7 @@ func TestService_Login_FailedCodeSendAlerts_U(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			q := sqlc.NewMockQuerier(ctrl)
 			q.EXPECT().GetUserForLogin(gomock.Any(), gomock.Any()).Return(active, nil)
-			q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
+			q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(int64(1), nil)
 			alerts := &alertRecorder{}
 			emailer := emailerOver(&mailer.Fake{Err: tc.mailErr})
 			emailer.Alerts = alerts
@@ -898,9 +926,9 @@ func TestService_Login_TestAccount_U(t *testing.T) {
 			q := sqlc.NewMockQuerier(ctrl)
 			q.EXPECT().GetUserForLogin(gomock.Any(), tc.email).Return(sqlc.GetUserForLoginRow{ID: 4, Email: tc.email, PasswordHash: hash, IsActive: true}, nil)
 			q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(_ context.Context, arg sqlc.StartLoginChallengeParams) error {
+				func(_ context.Context, arg sqlc.StartLoginChallengeParams) (int64, error) {
 					require.True(t, authshared.LoginCodeMatches(arg.CodeHash, token, tc.wantCode), "keyed by the expected code")
-					return nil
+					return 1, nil
 				})
 			mail := &mailer.Fake{}
 			send := &stubLimiter{}

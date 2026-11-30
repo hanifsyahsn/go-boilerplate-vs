@@ -205,20 +205,24 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (authsh
 			fmt.Errorf("(%s): user %d is not active", feature, user.ID))
 	}
 
+	checkedHash := user.PasswordHash
 	if match.Legacy {
-		s.rehash(ctx, user.ID, user.PasswordHash, req.Password)
+		checkedHash = s.rehash(ctx, user.ID, user.PasswordHash, req.Password)
 	}
 
-	return s.startChallenge(ctx, user.ID, user.Email, folded, req.TrustDevice)
+	return s.startChallenge(ctx, user.ID, checkedHash, user.Email, folded, req.TrustDevice)
 }
 
 // startChallenge counts the send, records the challenge and emails its code.
-// Only hashes are stored; the plain token goes to the client, the code to the
+// The challenge opens only while checkedHash is still the stored password hash:
+// a password reset / changed after this login checked the old one leaves no
+// challenge behind (the same 401 as a wrong password, which it now is; the
+// send goes back). Only hashes are stored; the plain token goes to the client, the code to the
 // mailbox. A test account (folded = the email as Postgres folds it; test
 // accounts are ASCII, where Go's lowercase agrees) gets its fixed code and no
 // email: the challenge is otherwise the same, so the verification needs no
 // special case.
-func (s *service) startChallenge(ctx context.Context, userID int64, email, folded string, trustDevice bool) (authshared.LoginChallengeResource, error) {
+func (s *service) startChallenge(ctx context.Context, userID int64, checkedHash, email, folded string, trustDevice bool) (authshared.LoginChallengeResource, error) {
 	sendKey := authshared.LoginCodeSendKey(userID)
 	d, err := s.limits.Send.Take(ctx, sendKey)
 	if err != nil {
@@ -238,19 +242,27 @@ func (s *service) startChallenge(ctx context.Context, userID int64, email, folde
 	}
 	now := s.now()
 	expiresAt := now.Add(authshared.LoginCodeTTL)
-	if err = s.querier.StartLoginChallenge(ctx, sqlc.StartLoginChallengeParams{
+	opened, err := s.querier.StartLoginChallenge(ctx, sqlc.StartLoginChallengeParams{
 		ID:                 id,
 		UserID:             userID,
+		CheckedHash:        checkedHash,
 		ChallengeTokenHash: tokenHash,
 		CodeHash:           authshared.LoginCodeHash(token, code),
 		TrustDevice:        trustDevice,
 		SentAt:             now,
 		ExpiresAt:          expiresAt,
-	}); err != nil {
+	})
+	if err != nil {
 		// Nothing was sent: the send goes back.
 		s.giveBack(ctx, "send", s.limits.Send.Return(context.WithoutCancel(ctx), sendKey))
 		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 			fmt.Errorf("StartLoginChallenge() (%s): %w", feature, err))
+	}
+	if opened == 0 {
+		s.giveBack(ctx, "send", s.limits.Send.Return(context.WithoutCancel(ctx), sendKey))
+		slog.InfoContext(ctx, "login: password changed during login", "feature", feature, "target_user_id", userID)
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeUnauthorized, invalidCredentialsMessage,
+			fmt.Errorf("(%s): password of user %d changed after it was checked", feature, userID))
 	}
 
 	if !fixed {
@@ -272,8 +284,12 @@ func (s *service) startChallenge(ctx context.Context, userID int64, email, folde
 // hash is still oldHash (a password changed in between, or a parallel login
 // that rehashed first, is never overwritten: 0 rows, logged at info). It runs on context.WithoutCancel: a client that hung
 // up after a right password still gets its hash upgraded. A failure is only
-// logged: the login itself is right, and the next one tries again.
-func (s *service) rehash(ctx context.Context, userID int64, oldHash, plain string) {
+// logged: the login itself is right, and the next one tries again. It returns
+// the hash now stored as far as this login knows: the new one when it was
+// written, else oldHash (the challenge then opens only if oldHash is still
+// stored — after a parallel login's rehash it isn't, and that login answers
+// 401: rare, a retry works).
+func (s *service) rehash(ctx context.Context, userID int64, oldHash, plain string) string {
 	newHash, err := s.hashPassword(plain)
 	var n int64
 	if err == nil {
@@ -285,7 +301,10 @@ func (s *service) rehash(ctx context.Context, userID int64, oldHash, plain strin
 		slog.WarnContext(ctx, "login: rehash password failed", "feature", feature, "target_user_id", userID, "err", err)
 	case n == 0:
 		slog.InfoContext(ctx, "login: rehash skipped, stored hash no longer the one checked", "feature", feature, "target_user_id", userID)
+	default:
+		return newHash
 	}
+	return oldHash
 }
 
 // giveBack logs a failed Reset / Return of a failure budget; it never fails

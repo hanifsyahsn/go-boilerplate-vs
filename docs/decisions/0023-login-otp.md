@@ -136,9 +136,14 @@ Status: built (2026-11-30; accepted 2026-11-29). Built in four pieces, see *As b
   `ended_at IS NULL` filter skips it once re-read) and the session it started is then revoked, by a reset and by a
   change alike (it is a new family, never the changing caller's own session). A refused reset / change (bad token, wrong current password)
   ends nothing.
-- Known window, accepted: a login whose old password was checked just before a reset / change commits, and whose
-  challenge insert lands just after, keeps that challenge (the bcrypt time wide; like two logins at once in piece
-  1). Its code still goes only to the owner's inbox, and the next login or reset ends it.
+- Login vs reset, narrowed (2026-11-30, user: "persempit"): `StartLoginChallenge` ends the earlier challenges and
+  inserts the new one only while `users.password_hash` is still the hash the login checked (the rehash result for
+  a legacy hash, decision 0019). A reset / change that committed after the check → 0 rows → no challenge, the same
+  401 as a wrong password (it now is one), the send given back, info `login: password changed during login`.
+  What is left is the one statement's width (its snapshot taken just before the reset commits). Closing that too
+  would need login to lock the `users` row, which deadlocks with a reset (challenges, then `users`), so it isn't.
+  Side effect, rare: two parallel logins of one legacy account — one rehashes, the other answers 401; a retry
+  works.
 - No migration and no API shape change; `docs/API.md` lists the new cause of `invalid_challenge`.
 
 ## Adopting it in a derivative

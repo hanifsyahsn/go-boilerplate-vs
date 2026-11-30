@@ -139,6 +139,72 @@ func TestService_Login_I(t *testing.T) {
 	}
 }
 
+// resetAfterLookup is the login's querier with a password reset committed right
+// after the account lookup — between the login's password check and its
+// challenge insert — the way a reset ends the challenges, then writes users.
+type resetAfterLookup struct {
+	sqlc.Querier
+	t *testing.T
+}
+
+func (r resetAfterLookup) GetUserForLogin(ctx context.Context, email string) (sqlc.GetUserForLoginRow, error) {
+	row, err := r.Querier.GetUserForLogin(ctx, email)
+	if err == nil {
+		newHash, hashErr := password.Hash("N3w-Passw0rd")
+		require.NoError(r.t, hashErr)
+		_, execErr := testDB.Exec(`UPDATE login_otps SET ended_at = now(), end_reason = 'password_reset'
+			WHERE user_id = $1 AND ended_at IS NULL`, row.ID)
+		require.NoError(r.t, execErr)
+		_, execErr = testDB.Exec(`UPDATE users SET password_hash = $1 WHERE id = $2`, newHash, row.ID)
+		require.NoError(r.t, execErr)
+		// A login with the new password right after the reset: its challenge is
+		// live, and the stale login must not supersede it.
+		testhelper.SeedLoginChallenge(r.t, testDB, testhelper.SeedLoginChallengeParams{UserID: row.ID, TokenHash: "after-reset", CodeHash: "after-reset"})
+	}
+	return row, err
+}
+
+// TestService_Login_PasswordChangedAfterCheck_I: a login whose password was
+// checked just before a reset / change committed opens no challenge (decision
+// 0023, the login vs reset window narrowed).
+func TestService_Login_PasswordChangedAfterCheck_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+
+	testCases := []struct {
+		name string
+	}{
+		{name: "a password reset between the check and the insert: the same 401 as a wrong password, no new challenge, the reset's ended challenge keeps its reason, a newer login's live challenge isn't superseded, no email"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer testhelper.Truncate(t, testDB)
+			userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
+			testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "earlier", CodeHash: "earlier"})
+			mail := &mailer.Fake{}
+			svc := NewService(resetAfterLookup{Querier: sqlc.New(testDB), t: t}, authsharedsqlc.New(testDB), emailerOver(mail),
+				Limiters{Send: wideSend(),
+					Email: ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
+					IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: time.Minute}),
+				}, testaccount.Accounts{})
+
+			_, err := svc.Login(context.Background(), Request{Email: "jane@example.com", Password: testhelper.DefaultPassword}, Client{IP: "203.0.113.7"})
+
+			var appErr *apperror.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, apperror.CodeUnauthorized, appErr.Code)
+			require.Equal(t, invalidCredentialsMessage, appErr.Message)
+			challenges := testhelper.GetLoginChallenges(t, testDB, userID)
+			require.Len(t, challenges, 2, "no challenge opened")
+			require.Equal(t, authshared.ChallengeEndPasswordReset, challenges[0].EndReason.String, "the reset's end reason stays")
+			require.Equal(t, "after-reset", challenges[1].TokenHash)
+			require.False(t, challenges[1].EndedAt.Valid, "the newer login's challenge stays live")
+			require.Empty(t, mail.Sent())
+		})
+	}
+}
+
 // TestService_Login_FoldedLikeTheLookup_I: Postgres (glibc, Unicode 16) lowers
 // U+A7DC to U+019B ("ƛ"); Go's strings.ToLower leaves it. Both spellings reach
 // the same account, so they must share one failure count, or an attacker gets

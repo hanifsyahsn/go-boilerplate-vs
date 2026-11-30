@@ -336,7 +336,7 @@ Such accounts always have an email under `.test` and can't be made through regis
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 401 | `unauthorized` | `The email or password is incorrect.` — the **same** message for an unknown email and a wrong password, so an account's existence never leaks |
+| 401 | `unauthorized` | `The email or password is incorrect.` — the **same** message for an unknown email and a wrong password, so an account's existence never leaks (also when the password was reset / changed while this login ran) |
 | 401 | `account_inactive` | `Your account is no longer active.` — only **after** the password matched |
 | 422 | `unprocessable_entity` | a field failed validation |
 | 429 | `too_many_requests` | the email or the IP used up its failed logins, the IP its register + login budget, or the account its codes sent (see *Rate limits* above) |

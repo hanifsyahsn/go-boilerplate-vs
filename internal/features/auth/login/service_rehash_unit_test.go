@@ -47,6 +47,7 @@ func TestService_Login_LegacyRehash_U(t *testing.T) {
 		hashErr    error
 		rehashErr  error
 		noRows     bool // the compare-and-set found the hash changed
+		notOpened  bool // and the challenge insert finds it changed too (0 rows)
 		inactive   bool
 		cancelled  bool // the client hung up: the request ctx is cancelled
 		wantRehash bool
@@ -68,6 +69,9 @@ func TestService_Login_LegacyRehash_U(t *testing.T) {
 		{name: "a hash changed meanwhile (0 rows) is left alone, logged at info",
 			stored: legacy, plain: decomposedPassword, wantRehash: true, noRows: true,
 			wantLog: "login: rehash skipped, stored hash no longer the one checked"},
+		{name: "a hash changed before the rehash (a parallel login's rehash or a reset): the challenge doesn't open on the old hash, 401",
+			stored: legacy, plain: decomposedPassword, wantRehash: true, noRows: true, notOpened: true,
+			wantErr: apperror.CodeUnauthorized, wantLog: "login: rehash skipped, stored hash no longer the one checked"},
 		{name: "a deactivated account's legacy hash isn't rewritten (the login is refused anyway)",
 			stored: legacy, plain: decomposedPassword, inactive: true, wantErr: middleware.CodeAccountInactive},
 		{name: "a client that hung up after a right password still gets its hash upgraded (the write outlives the request)",
@@ -88,8 +92,16 @@ func TestService_Login_LegacyRehash_U(t *testing.T) {
 			sq := authsharedtest.FoldingQuerier(ctrl)
 			q.EXPECT().GetUserForLogin(gomock.Any(), "jane@example.com").Return(sqlc.GetUserForLoginRow{
 				ID: 7, Name: "Jane", Email: "jane@example.com", PasswordHash: tc.stored, Role: "user", IsActive: !tc.inactive}, nil)
-			if tc.wantErr == (apperror.Code{}) {
-				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
+			var checkedHash string
+			if tc.wantErr == (apperror.Code{}) || tc.notOpened {
+				q.EXPECT().StartLoginChallenge(gomock.Any(), gomock.Any()).DoAndReturn(
+					func(_ context.Context, arg sqlc.StartLoginChallengeParams) (int64, error) {
+						checkedHash = arg.CheckedHash
+						if tc.notOpened {
+							return 0, nil
+						}
+						return 1, nil
+					})
 			}
 			var newHash string
 			if tc.wantRehash {
@@ -126,6 +138,11 @@ func TestService_Login_LegacyRehash_U(t *testing.T) {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)
 				require.Equal(t, tc.wantErr, appErr.Code)
+				if tc.notOpened {
+					require.Equal(t, tc.stored, checkedHash, "compared with the hash it checked, which is gone")
+					require.Contains(t, logs.String(), tc.wantLog)
+					require.Contains(t, logs.String(), "login: password changed during login")
+				}
 				return
 			}
 			require.NoError(t, err)
@@ -133,6 +150,9 @@ func TestService_Login_LegacyRehash_U(t *testing.T) {
 				require.Equal(t, password.Match{OK: true}, password.Verify(newHash, composedPassword),
 					"after the rehash the other device's form signs in, not as legacy")
 				require.Equal(t, password.Match{OK: true}, password.Verify(newHash, decomposedPassword))
+				require.Equal(t, newHash, checkedHash, "the challenge opens only while the rehashed hash is stored")
+			} else {
+				require.Equal(t, tc.stored, checkedHash, "no rehash written: the challenge opens only while the checked hash is stored")
 			}
 			if tc.wantLog != "" {
 				require.Contains(t, logs.String(), tc.wantLog)

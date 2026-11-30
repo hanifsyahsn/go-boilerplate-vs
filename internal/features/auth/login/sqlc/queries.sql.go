@@ -66,42 +66,59 @@ func (q *Queries) RehashPassword(ctx context.Context, arg RehashPasswordParams) 
 	return result.RowsAffected()
 }
 
-const startLoginChallenge = `-- name: StartLoginChallenge :exec
-WITH ended AS (
+const startLoginChallenge = `-- name: StartLoginChallenge :execrows
+WITH current_user_row AS (
+    SELECT id
+    FROM users
+    WHERE id = $7::bigint
+      AND password_hash = $8::varchar
+),
+ended AS (
     UPDATE login_otps
     SET ended_at   = now(),
         end_reason = 'superseded'
-    WHERE user_id = $2::bigint
+    WHERE user_id IN (SELECT id FROM current_user_row)
       AND ended_at IS NULL
 )
 INSERT INTO login_otps (id, user_id, challenge_token_hash, code_hash, trust_device, last_sent_at, expires_at)
-VALUES ($1::uuid, $2::bigint, $3::varchar,
-        $4::varchar, $5::boolean, $6::timestamptz,
-        $7::timestamptz)
+SELECT $1::uuid, c.id, $2::varchar,
+       $3::varchar, $4::boolean, $5::timestamptz,
+       $6::timestamptz
+FROM current_user_row c
 `
 
 type StartLoginChallengeParams struct {
 	ID                 uuid.UUID `json:"id"`
-	UserID             int64     `json:"user_id"`
 	ChallengeTokenHash string    `json:"challenge_token_hash"`
 	CodeHash           string    `json:"code_hash"`
 	TrustDevice        bool      `json:"trust_device"`
 	SentAt             time.Time `json:"sent_at"`
 	ExpiresAt          time.Time `json:"expires_at"`
+	UserID             int64     `json:"user_id"`
+	CheckedHash        string    `json:"checked_hash"`
 }
 
 // Opens the second step of a login (decision 0023): ends the user's live
 // challenges ('superseded' = authshared.ChallengeEndSuperseded: only the
-// latest code works) and records the new one, in one statement.
-func (q *Queries) StartLoginChallenge(ctx context.Context, arg StartLoginChallengeParams) error {
-	_, err := q.db.ExecContext(ctx, startLoginChallenge,
+// latest code works) and records the new one, in one statement — only while
+// the stored password hash is still the one the login checked (checked_hash).
+// 0 rows = the password was reset / changed after the check: no challenge is
+// opened, and the reset's ended challenges stay ended. The users row is read,
+// not locked: locking it here would deadlock with a reset (it ends the
+// challenges, then writes users).
+func (q *Queries) StartLoginChallenge(ctx context.Context, arg StartLoginChallengeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, startLoginChallenge,
 		arg.ID,
-		arg.UserID,
 		arg.ChallengeTokenHash,
 		arg.CodeHash,
 		arg.TrustDevice,
 		arg.SentAt,
 		arg.ExpiresAt,
+		arg.UserID,
+		arg.CheckedHash,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

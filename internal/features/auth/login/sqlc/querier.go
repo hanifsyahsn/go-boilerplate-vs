@@ -17,8 +17,13 @@ type Querier interface {
 	RehashPassword(ctx context.Context, arg RehashPasswordParams) (int64, error)
 	// Opens the second step of a login (decision 0023): ends the user's live
 	// challenges ('superseded' = authshared.ChallengeEndSuperseded: only the
-	// latest code works) and records the new one, in one statement.
-	StartLoginChallenge(ctx context.Context, arg StartLoginChallengeParams) error
+	// latest code works) and records the new one, in one statement — only while
+	// the stored password hash is still the one the login checked (checked_hash).
+	// 0 rows = the password was reset / changed after the check: no challenge is
+	// opened, and the reset's ended challenges stay ended. The users row is read,
+	// not locked: locking it here would deadlock with a reset (it ends the
+	// challenges, then writes users).
+	StartLoginChallenge(ctx context.Context, arg StartLoginChallengeParams) (int64, error)
 }
 
 var _ Querier = (*Queries)(nil)
