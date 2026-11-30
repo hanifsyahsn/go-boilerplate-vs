@@ -11,10 +11,12 @@ import (
 // runLimiterContract is the behaviour every Limiter shares, run against each
 // implementation. newLimiter makes a fresh limiter (fresh keys too: tests
 // use their own); advance moves that limiter's clock forward (a fake clock
-// for Memory, a real sleep for Redis). The rate is 2 tokens per interval*2.
-func runLimiterContract(t *testing.T, interval time.Duration, newLimiter func(Rate) Limiter, advance func(Limiter, time.Duration)) {
+// for Memory, a real sleep for Redis). Non-refill cases use a 1-minute token
+// interval so slow real-clock round-trips under load cannot refill a token
+// mid-test; the refill case uses refillInterval (2 tokens per 2*interval).
+func runLimiterContract(t *testing.T, refillInterval time.Duration, newLimiter func(Rate) Limiter, advance func(Limiter, time.Duration)) {
 	t.Helper()
-	rate := Rate{Burst: 2, Per: 2 * interval}
+	const steadyInterval = time.Minute
 	ctx := context.Background()
 	take := func(t *testing.T, l Limiter, key string) Decision {
 		t.Helper()
@@ -24,15 +26,16 @@ func runLimiterContract(t *testing.T, interval time.Duration, newLimiter func(Ra
 	}
 
 	testCases := []struct {
-		name string
-		run  func(t *testing.T, l Limiter)
+		name     string
+		interval time.Duration // 0 → steadyInterval
+		run      func(t *testing.T, l Limiter, interval time.Duration)
 	}{
-		{name: "burst is spent then refused", run: func(t *testing.T, l Limiter) {
+		{name: "burst is spent then refused", run: func(t *testing.T, l Limiter, _ time.Duration) {
 			require.True(t, take(t, l, "k").Allowed)
 			require.True(t, take(t, l, "k").Allowed)
 			require.False(t, take(t, l, "k").Allowed)
 		}},
-		{name: "refused answer carries the wait for one token", run: func(t *testing.T, l Limiter) {
+		{name: "refused answer carries the wait for one token", run: func(t *testing.T, l Limiter, interval time.Duration) {
 			take(t, l, "k")
 			take(t, l, "k")
 			d := take(t, l, "k")
@@ -40,33 +43,33 @@ func runLimiterContract(t *testing.T, interval time.Duration, newLimiter func(Ra
 			require.Greater(t, d.RetryAfter, time.Duration(0))
 			require.LessOrEqual(t, d.RetryAfter, interval)
 		}},
-		{name: "a token comes back after one interval", run: func(t *testing.T, l Limiter) {
+		{name: "a token comes back after one interval", interval: refillInterval, run: func(t *testing.T, l Limiter, interval time.Duration) {
 			take(t, l, "k")
 			take(t, l, "k")
 			advance(l, interval+interval/5)
 			require.True(t, take(t, l, "k").Allowed)
 			require.False(t, take(t, l, "k").Allowed)
 		}},
-		{name: "reset refills at once", run: func(t *testing.T, l Limiter) {
+		{name: "reset refills at once", run: func(t *testing.T, l Limiter, _ time.Duration) {
 			take(t, l, "k")
 			take(t, l, "k")
 			require.NoError(t, l.Reset(ctx, "k"))
 			require.True(t, take(t, l, "k").Allowed)
 			require.True(t, take(t, l, "k").Allowed)
 		}},
-		{name: "keys don't share a bucket", run: func(t *testing.T, l Limiter) {
+		{name: "keys don't share a bucket", run: func(t *testing.T, l Limiter, _ time.Duration) {
 			take(t, l, "a")
 			take(t, l, "a")
 			require.True(t, take(t, l, "b").Allowed)
 		}},
-		{name: "return gives one token back", run: func(t *testing.T, l Limiter) {
+		{name: "return gives one token back", run: func(t *testing.T, l Limiter, _ time.Duration) {
 			take(t, l, "k")
 			take(t, l, "k")
 			require.NoError(t, l.Return(ctx, "k"))
 			require.True(t, take(t, l, "k").Allowed)
 			require.False(t, take(t, l, "k").Allowed, "one token, not the whole burst")
 		}},
-		{name: "return never goes past burst", run: func(t *testing.T, l Limiter) {
+		{name: "return never goes past burst", run: func(t *testing.T, l Limiter, _ time.Duration) {
 			take(t, l, "k")
 			require.NoError(t, l.Return(ctx, "k"))
 			require.NoError(t, l.Return(ctx, "k"))
@@ -74,7 +77,7 @@ func runLimiterContract(t *testing.T, interval time.Duration, newLimiter func(Ra
 			require.True(t, take(t, l, "k").Allowed)
 			require.False(t, take(t, l, "k").Allowed)
 		}},
-		{name: "return on an unknown key is a no-op", run: func(t *testing.T, l Limiter) {
+		{name: "return on an unknown key is a no-op", run: func(t *testing.T, l Limiter, _ time.Duration) {
 			require.NoError(t, l.Return(ctx, "never-seen"))
 			require.True(t, take(t, l, "never-seen").Allowed)
 			require.True(t, take(t, l, "never-seen").Allowed)
@@ -84,7 +87,11 @@ func runLimiterContract(t *testing.T, interval time.Duration, newLimiter func(Ra
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.run(t, newLimiter(rate))
+			interval := tc.interval
+			if interval == 0 {
+				interval = steadyInterval
+			}
+			tc.run(t, newLimiter(Rate{Burst: 2, Per: 2 * interval}), interval)
 		})
 	}
 }

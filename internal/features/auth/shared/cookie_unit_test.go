@@ -112,6 +112,7 @@ func TestSetTokenCookies_U(t *testing.T) {
 			require.NotNil(t, refresh)
 			require.Equal(t, "acc", access.Value)
 			require.Equal(t, "ref", refresh.Value)
+			require.Equal(t, refresh.MaxAge, access.MaxAge, "both cookies share one MaxAge")
 			for _, ck := range []*http.Cookie{access, refresh} {
 				require.InDelta(t, tc.wantCookieTTL.Seconds(), float64(ck.MaxAge), 2, ck.Name)
 				require.WithinDuration(t, now.Add(tc.wantCookieTTL), ck.Expires, 2*time.Second, ck.Name)

@@ -53,7 +53,7 @@ func TestRedis_Contract_I(t *testing.T) {
 		t.Skip("skipping integration test in short mode")
 	}
 	c := testRedis(t)
-	runLimiterContract(t, 200*time.Millisecond, func(r Rate) Limiter {
+	runLimiterContract(t, time.Second, func(r Rate) Limiter {
 		return newTestRedis(c, r, uuid.NewString()) // a fresh name: fresh keys
 	}, func(_ Limiter, d time.Duration) {
 		time.Sleep(d)

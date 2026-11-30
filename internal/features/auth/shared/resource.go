@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
+	internalsharedconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/constant"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
 )
 
@@ -62,6 +63,9 @@ func NewTokenMeta(p jwttoken.Pair) TokenMeta {
 // (cookie present, 401 unauthorized → let the client refresh) from a guest (no
 // cookie).
 func SetTokenCookies(c *gin.Context, cfg CookieConfig, p jwttoken.Pair) {
-	SetAccessCookie(c, cfg, p.AccessToken, p.RefreshTokenExpiresAt)
-	SetRefreshCookie(c, cfg, p.RefreshToken, p.RefreshTokenExpiresAt)
+	// Compute MaxAge once so both cookies always agree even when the clock
+	// ticks across a whole-second boundary between the two Set-Cookie headers.
+	maxAge := cookieMaxAge(p.RefreshTokenExpiresAt)
+	setCookieWithMaxAge(c, cfg, internalsharedconstant.AccessTokenCookieKey, p.AccessToken, "/", p.RefreshTokenExpiresAt, maxAge)
+	setCookieWithMaxAge(c, cfg, internalsharedconstant.RefreshTokenCookieKey, p.RefreshToken, refreshCookiePath, p.RefreshTokenExpiresAt, maxAge)
 }

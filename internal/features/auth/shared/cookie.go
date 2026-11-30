@@ -41,11 +41,19 @@ func ClearCookies(c *gin.Context, cfg CookieConfig) {
 	setCookie(c, cfg, internalsharedconstant.RefreshTokenCookieKey, "", refreshCookiePath, expired)
 }
 
-func setCookie(c *gin.Context, cfg CookieConfig, name, value, path string, expiresAt time.Time) {
+func cookieMaxAge(expiresAt time.Time) int {
 	maxAge := int(time.Until(expiresAt).Seconds())
 	if maxAge <= 0 {
-		maxAge = -1 // delete now
+		return -1 // delete now
 	}
+	return maxAge
+}
+
+func setCookie(c *gin.Context, cfg CookieConfig, name, value, path string, expiresAt time.Time) {
+	setCookieWithMaxAge(c, cfg, name, value, path, expiresAt, cookieMaxAge(expiresAt))
+}
+
+func setCookieWithMaxAge(c *gin.Context, cfg CookieConfig, name, value, path string, expiresAt time.Time, maxAge int) {
 	// Secure comes from COOKIE_SECURE, default true; only plain-HTTP local
 	// development turns it off. HttpOnly and SameSite are always set.
 	// nosemgrep: go.lang.security.audit.net.cookie-missing-secure.cookie-missing-secure
