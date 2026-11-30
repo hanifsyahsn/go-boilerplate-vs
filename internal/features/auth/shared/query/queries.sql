@@ -105,3 +105,13 @@ WHERE token_hash = $1
   AND used_at IS NULL
   AND expires_at > now()
 RETURNING user_id;
+
+-- name: LockLoginChallenge :one
+-- Locks a login challenge (decision 0023) by its token's hash for the rest of
+-- the transaction, so a verification and a resend of one challenge run one
+-- after the other (two codes at once: one wins, the other finds it ended).
+-- Zero rows = unknown token.
+SELECT id, user_id, code_hash, trust_device, resend_count, last_sent_at, expires_at, ended_at
+FROM login_otps
+WHERE challenge_token_hash = $1
+FOR UPDATE;

@@ -11,6 +11,7 @@ import (
 	authemailverification "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverification"
 	authemailverificationrequest "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverificationrequest"
 	authlogin "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login"
+	authloginotpresend "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpresend"
 	authloginotpverification "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpverification"
 	authlogout "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout"
 	authpasswordchange "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordchange"
@@ -42,6 +43,7 @@ type Handlers struct {
 	Register             authregister.H
 	Login                authlogin.H
 	LoginOTPVerification authloginotpverification.H
+	LoginOTPResend       authloginotpresend.H
 	Refresh              authrefresh.H
 	Logout               authlogout.H
 
@@ -194,6 +196,7 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 		authregister.Route(limited, h.Register)
 		authlogin.Route(limited, h.Login)
 		authloginotpverification.Route(limited, h.LoginOTPVerification)
+		authloginotpresend.Route(limited, h.LoginOTPResend)
 		authpasswordresetrequest.Route(limited, h.PasswordResetRequest)
 		authpasswordreset.Route(limited, h.PasswordReset)
 		authemailverification.Route(limited, h.EmailVerification)

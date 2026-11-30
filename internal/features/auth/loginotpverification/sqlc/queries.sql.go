@@ -7,8 +7,6 @@ package sqlc
 
 import (
 	"context"
-	"database/sql"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -80,39 +78,6 @@ func (q *Queries) GetUserForSession(ctx context.Context, id int64) (GetUserForSe
 		&i.Email,
 		&i.Role,
 		&i.IsActive,
-	)
-	return i, err
-}
-
-const lockLoginChallenge = `-- name: LockLoginChallenge :one
-SELECT id, user_id, code_hash, trust_device, expires_at, ended_at
-FROM login_otps
-WHERE challenge_token_hash = $1
-FOR UPDATE
-`
-
-type LockLoginChallengeRow struct {
-	ID          uuid.UUID    `json:"id"`
-	UserID      int64        `json:"user_id"`
-	CodeHash    string       `json:"code_hash"`
-	TrustDevice bool         `json:"trust_device"`
-	ExpiresAt   time.Time    `json:"expires_at"`
-	EndedAt     sql.NullTime `json:"ended_at"`
-}
-
-// Locks a challenge by its token's hash for the rest of the verification, so
-// two codes sent at once are judged one after the other (one wins, the other
-// finds it ended). Zero rows = unknown token.
-func (q *Queries) LockLoginChallenge(ctx context.Context, challengeTokenHash string) (LockLoginChallengeRow, error) {
-	row := q.db.QueryRowContext(ctx, lockLoginChallenge, challengeTokenHash)
-	var i LockLoginChallengeRow
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.CodeHash,
-		&i.TrustDevice,
-		&i.ExpiresAt,
-		&i.EndedAt,
 	)
 	return i, err
 }

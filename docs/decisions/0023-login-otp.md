@@ -1,6 +1,6 @@
 # 0023 — Login OTP: a 6-digit email code after the password, always on (fixed codes for test accounts)
 
-Status: accepted (2026-11-29); pieces 1 and 2 of 4 built (see *As built*), the status becomes built after piece 4.
+Status: accepted (2026-11-29); pieces 1–3 of 4 built (see *As built*), the status becomes built after piece 4.
 
 ## Decision
 
@@ -118,6 +118,14 @@ Status: accepted (2026-11-29); pieces 1 and 2 of 4 built (see *As built*), the s
 - `cmd/testaccount` runs from a checkout (Go and the source), with the deployment's `.env` / environment: it loads
   the whole config like the API and uses only the database settings. The deploy image carries neither, so it is run
   from a developer's or the server's checkout pointed at the database.
+
+## As built (piece 3, 2026-11-29: resend)
+- `POST /api/auth/login-otp-resends` (`auth/loginotpresend`) as in items 5, 9 and 11: the new code's hash replaces
+  the old (the old code dies), `resend_count` + 1, `last_sent_at` and `expires_at` restart, `attempts` kept.
+- Past the 3 resends: 422 `resend_limit_reached` (not a 429: the wait would never end for this challenge; the code
+  already sent still works). Inside the 60 s wait: 429 with exactly the time left.
+- `LockLoginChallenge` moved to the `authshared` queries (two slices use it); the send key is
+  `authshared.LoginCodeSendKey`, one budget for login and resend.
 
 ## Adopting it in a derivative
 Only a derivative with local users. Adopting it turns OTP on for every account at once, so first: a working

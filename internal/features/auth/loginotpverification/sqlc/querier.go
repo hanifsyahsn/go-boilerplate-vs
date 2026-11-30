@@ -18,10 +18,6 @@ type Querier interface {
 	EndLoginChallenge(ctx context.Context, arg EndLoginChallengeParams) error
 	// The account a verified challenge signs in.
 	GetUserForSession(ctx context.Context, id int64) (GetUserForSessionRow, error)
-	// Locks a challenge by its token's hash for the rest of the verification, so
-	// two codes sent at once are judged one after the other (one wins, the other
-	// finds it ended). Zero rows = unknown token.
-	LockLoginChallenge(ctx context.Context, challengeTokenHash string) (LockLoginChallengeRow, error)
 	// A verified code proves the inbox. Only an unverified row is updated (and
 	// locked).
 	MarkEmailVerified(ctx context.Context, id int64) error

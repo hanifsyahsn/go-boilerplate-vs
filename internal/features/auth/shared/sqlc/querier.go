@@ -24,6 +24,11 @@ type Querier interface {
 	// Records a refresh token of an existing family (refresh continues it).
 	// session_expires_at is NULL for a trusted device (no cap).
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error
+	// Locks a login challenge (decision 0023) by its token's hash for the rest of
+	// the transaction, so a verification and a resend of one challenge run one
+	// after the other (two codes at once: one wins, the other finds it ended).
+	// Zero rows = unknown token.
+	LockLoginChallenge(ctx context.Context, challengeTokenHash string) (LockLoginChallengeRow, error)
 	// Locks a session row before its tokens are revoked (EndSession). Every path
 	// that touches a session and its tokens locks the session row first, so a
 	// refresh and a revoke never wait on each other in opposite orders.

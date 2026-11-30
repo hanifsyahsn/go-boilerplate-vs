@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"time"
 
@@ -30,9 +29,6 @@ const invalidCredentialsMessage = "The email or password is incorrect." // #nose
 
 // tooManyFailuresMessage is the 429 once an email used up its failed logins.
 const tooManyFailuresMessage = "Too many wrong attempts. Please wait a few minutes and try again."
-
-// tooManyCodesMessage is the 429 once a user was sent too many login codes.
-const tooManyCodesMessage = "We've sent too many sign-in codes. Please wait a few minutes and try again."
 
 type S interface {
 	// Login checks the credentials of an active account and opens the second
@@ -64,7 +60,7 @@ type Limiters struct {
 	Email ratelimit.Limiter
 	// IP counts wrong credentials per client IP, across emails (ipFailureKey).
 	IP ratelimit.Limiter
-	// Send counts login codes sent per user (SendKey), login and resend
+	// Send counts login codes sent per user (authshared.LoginCodeSendKey), login and resend
 	// together, so a known password can't flood the owner's inbox.
 	Send ratelimit.Limiter
 }
@@ -113,12 +109,6 @@ func NewService(querier sqlc.Querier, authSharedQuerier authsharedsqlc.Querier, 
 		newCode: authshared.NewLoginCode,
 		now:     time.Now,
 	}
-}
-
-// SendKey is the per-user key of the login-code send limit (login and resend
-// share it).
-func SendKey(userID int64) string {
-	return "otpsend:" + strconv.FormatInt(userID, 10)
 }
 
 // failureKey is the failures limiter's key for an email already folded by
@@ -229,14 +219,14 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (authsh
 // email: the challenge is otherwise the same, so the verification needs no
 // special case.
 func (s *service) startChallenge(ctx context.Context, userID int64, email, folded string, trustDevice bool) (authshared.LoginChallengeResource, error) {
-	sendKey := SendKey(userID)
+	sendKey := authshared.LoginCodeSendKey(userID)
 	d, err := s.limits.Send.Take(ctx, sendKey)
 	if err != nil {
 		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 			fmt.Errorf("limits.Send.Take() (%s): %w", feature, err))
 	}
 	if !d.Allowed {
-		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeTooManyRequests, tooManyCodesMessage,
+		return authshared.LoginChallengeResource{}, apperror.New(apperror.CodeTooManyRequests, authshared.TooManyCodesSentMessage,
 			fmt.Errorf("(%s): login codes sent exceeded for user %d", feature, userID)).WithRetryAfter(d.RetryAfter)
 	}
 

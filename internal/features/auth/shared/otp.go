@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +47,12 @@ const (
 	ChallengeEndPasswordChanged = "password_changed"
 	ChallengeEndPasswordReset   = "password_reset"
 )
+
+// LoginCodeSendKey is the per-user key of the login-code send limit, shared by
+// login and resend so together they can't flood the owner's inbox.
+func LoginCodeSendKey(userID int64) string {
+	return "otpsend:" + strconv.FormatInt(userID, 10)
+}
 
 // loginCodeSpace is the number of 6-digit codes.
 var loginCodeSpace = big.NewInt(1_000_000)
@@ -119,6 +126,10 @@ var CodeInvalidChallenge = apperror.NewCode("invalid_challenge", http.StatusUnpr
 // CodeWrongCode is the 422 of a wrong code on a live challenge; it points at
 // /data/attributes/code.
 var CodeWrongCode = apperror.NewCode("wrong_code", http.StatusUnprocessableEntity)
+
+// TooManyCodesSentMessage is the 429 once a user was sent too many login
+// codes (login and resend share the budget, LoginCodeSendKey).
+const TooManyCodesSentMessage = "We've sent too many sign-in codes. Please wait a few minutes and try again."
 
 // The details of the two codes above.
 const (

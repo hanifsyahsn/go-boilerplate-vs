@@ -78,21 +78,6 @@ func (mr *MockQuerierMockRecorder) GetUserForSession(ctx, id interface{}) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetUserForSession", reflect.TypeOf((*MockQuerier)(nil).GetUserForSession), ctx, id)
 }
 
-// LockLoginChallenge mocks base method.
-func (m *MockQuerier) LockLoginChallenge(ctx context.Context, challengeTokenHash string) (LockLoginChallengeRow, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "LockLoginChallenge", ctx, challengeTokenHash)
-	ret0, _ := ret[0].(LockLoginChallengeRow)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// LockLoginChallenge indicates an expected call of LockLoginChallenge.
-func (mr *MockQuerierMockRecorder) LockLoginChallenge(ctx, challengeTokenHash interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockLoginChallenge", reflect.TypeOf((*MockQuerier)(nil).LockLoginChallenge), ctx, challengeTokenHash)
-}
-
 // MarkEmailVerified mocks base method.
 func (m *MockQuerier) MarkEmailVerified(ctx context.Context, id int64) error {
 	m.ctrl.T.Helper()

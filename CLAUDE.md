@@ -165,13 +165,13 @@ Windows".
   `utility` (`SafeGo` / `SafeGoContext`, `Group` + `GoFunc` for
   background work main waits for at shutdown, …), `testhelper`.
 - `internal/features/<domain>/<action>` — the vertical slices:
-  `auth/{register,login,loginotpverification,refresh,logout,passwordresetrequest,passwordreset,passwordchange,
-  emailverification,emailverificationrequest}`, `me`, `activitylog` (the recorder, no endpoint), `cleanup` (the worker, no endpoint),
+  `auth/{register,login,loginotpverification,loginotpresend,refresh,logout,passwordresetrequest,passwordreset,
+  passwordchange,emailverification,emailverificationrequest}`, `me`, `activitylog` (the recorder, no endpoint), `cleanup` (the worker, no endpoint),
   `note/{create,list,detail,update,delete}`, `session/{list,revoke}` (signed-in devices), `admin/user`. `<domain>/shared` holds what more than one slice of
   that domain needs (`note/shared`: the `NoteResource`, the include policy, the ownership helpers
   `GetOwnedNote` / `LockOwnedNote`, and the shared sqlc querier; `auth/shared`: cookies, reading the refresh
   token off a request, response shapes, the session revoke reasons, and the session queries — `StartSession`,
-  `InsertRefreshToken`, `RevokeSession`, `RevokeUserSessions`); `auth/shared/authsharedtest` = test helpers over
+  `InsertRefreshToken`, `RevokeSession`, `RevokeUserSessions`, and `LockLoginChallenge` for verify + resend); `auth/shared/authsharedtest` = test helpers over
   those queries (`FoldingQuerier`), kept out of `internal/shared/testhelper`, which imports no feature package.
 
 ### Slice structure

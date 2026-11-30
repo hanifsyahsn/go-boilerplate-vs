@@ -110,6 +110,21 @@ func (mr *MockQuerierMockRecorder) LockLiveSession(ctx, arg interface{}) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockLiveSession", reflect.TypeOf((*MockQuerier)(nil).LockLiveSession), ctx, arg)
 }
 
+// LockLoginChallenge mocks base method.
+func (m *MockQuerier) LockLoginChallenge(ctx context.Context, challengeTokenHash string) (sqlc.LockLoginChallengeRow, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockLoginChallenge", ctx, challengeTokenHash)
+	ret0, _ := ret[0].(sqlc.LockLoginChallengeRow)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockLoginChallenge indicates an expected call of LockLoginChallenge.
+func (mr *MockQuerierMockRecorder) LockLoginChallenge(ctx, challengeTokenHash interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockLoginChallenge", reflect.TypeOf((*MockQuerier)(nil).LockLoginChallenge), ctx, challengeTokenHash)
+}
+
 // LockSession mocks base method.
 func (m *MockQuerier) LockSession(ctx context.Context, familyID uuid.UUID) error {
 	m.ctrl.T.Helper()

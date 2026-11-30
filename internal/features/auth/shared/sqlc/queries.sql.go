@@ -101,6 +101,44 @@ func (q *Queries) InsertRefreshToken(ctx context.Context, arg InsertRefreshToken
 	return err
 }
 
+const lockLoginChallenge = `-- name: LockLoginChallenge :one
+SELECT id, user_id, code_hash, trust_device, resend_count, last_sent_at, expires_at, ended_at
+FROM login_otps
+WHERE challenge_token_hash = $1
+FOR UPDATE
+`
+
+type LockLoginChallengeRow struct {
+	ID          uuid.UUID    `json:"id"`
+	UserID      int64        `json:"user_id"`
+	CodeHash    string       `json:"code_hash"`
+	TrustDevice bool         `json:"trust_device"`
+	ResendCount int32        `json:"resend_count"`
+	LastSentAt  time.Time    `json:"last_sent_at"`
+	ExpiresAt   time.Time    `json:"expires_at"`
+	EndedAt     sql.NullTime `json:"ended_at"`
+}
+
+// Locks a login challenge (decision 0023) by its token's hash for the rest of
+// the transaction, so a verification and a resend of one challenge run one
+// after the other (two codes at once: one wins, the other finds it ended).
+// Zero rows = unknown token.
+func (q *Queries) LockLoginChallenge(ctx context.Context, challengeTokenHash string) (LockLoginChallengeRow, error) {
+	row := q.db.QueryRowContext(ctx, lockLoginChallenge, challengeTokenHash)
+	var i LockLoginChallengeRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.CodeHash,
+		&i.TrustDevice,
+		&i.ResendCount,
+		&i.LastSentAt,
+		&i.ExpiresAt,
+		&i.EndedAt,
+	)
+	return i, err
+}
+
 const lockSession = `-- name: LockSession :exec
 SELECT family_id
 FROM auth_sessions

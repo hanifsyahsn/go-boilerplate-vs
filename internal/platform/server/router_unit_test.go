@@ -15,6 +15,7 @@ import (
 	authemailverification "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverification"
 	authemailverificationrequest "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverificationrequest"
 	authlogin "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login"
+	authloginotpresend "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpresend"
 	authloginotpverification "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpverification"
 	authlogout "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout"
 	authpasswordchange "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordchange"
@@ -71,6 +72,8 @@ func TestNewRouter_U(t *testing.T) {
 			expect: func(h *mocks) { h.register.EXPECT().Register(gomock.Any()).Do(ok) }, wantCode: http.StatusTeapot},
 		{name: "login is public", method: http.MethodPost, path: "/api/auth/login",
 			expect: func(h *mocks) { h.login.EXPECT().Login(gomock.Any()).Do(ok) }, wantCode: http.StatusTeapot},
+		{name: "resending a login code is public (no session exists yet)", method: http.MethodPost, path: "/api/auth/login-otp-resends",
+			expect: func(h *mocks) { h.resendOTP.EXPECT().Resend(gomock.Any()).Do(ok) }, wantCode: http.StatusTeapot},
 		{name: "verifying a login code is public (no session exists yet)", method: http.MethodPost, path: "/api/auth/login-otp-verifications",
 			expect: func(h *mocks) { h.loginOTP.EXPECT().Verify(gomock.Any()).Do(ok) }, wantCode: http.StatusTeapot},
 		{name: "refresh is public", method: http.MethodPost, path: "/api/auth/refresh",
@@ -212,6 +215,11 @@ func TestNewRouter_Security_U(t *testing.T) {
 			{method: http.MethodPost, path: "/api/auth/password-resets", remote: "10.0.0.1", wantCode: http.StatusTeapot},
 			login("10.0.0.1", "", http.StatusTooManyRequests),
 		}},
+		{name: "resending a login code shares the auth per-IP budget with login (it sends email)", calls: []call{
+			{method: http.MethodPost, path: "/api/auth/login-otp-resends", remote: "10.0.0.1", wantCode: http.StatusTeapot},
+			{method: http.MethodPost, path: "/api/auth/login-otp-resends", remote: "10.0.0.1", wantCode: http.StatusTeapot},
+			login("10.0.0.1", "", http.StatusTooManyRequests),
+		}},
 		{name: "verifying a login code shares the auth per-IP budget with login (it takes a credential, the code)", calls: []call{
 			{method: http.MethodPost, path: "/api/auth/login-otp-verifications", remote: "10.0.0.1", wantCode: http.StatusTeapot},
 			{method: http.MethodPost, path: "/api/auth/login-otp-verifications", remote: "10.0.0.1", wantCode: http.StatusTeapot},
@@ -273,6 +281,7 @@ func TestNewRouter_Security_U(t *testing.T) {
 			h.register.EXPECT().Register(gomock.Any()).Do(ok).AnyTimes()
 			h.login.EXPECT().Login(gomock.Any()).Do(ok).AnyTimes()
 			h.loginOTP.EXPECT().Verify(gomock.Any()).Do(ok).AnyTimes()
+			h.resendOTP.EXPECT().Resend(gomock.Any()).Do(ok).AnyTimes()
 			h.refresh.EXPECT().Refresh(gomock.Any()).Do(ok).AnyTimes()
 			h.logout.EXPECT().Logout(gomock.Any()).Do(ok).AnyTimes()
 			h.resetReq.EXPECT().Request(gomock.Any()).Do(ok).AnyTimes()
@@ -422,6 +431,7 @@ type mocks struct {
 	register  *authregister.MockH
 	login     *authlogin.MockH
 	loginOTP  *authloginotpverification.MockH
+	resendOTP *authloginotpresend.MockH
 	refresh   *authrefresh.MockH
 	logout    *authlogout.MockH
 	resetReq  *authpasswordresetrequest.MockH
@@ -445,6 +455,7 @@ func newMocks(ctrl *gomock.Controller) *mocks {
 		register:  authregister.NewMockH(ctrl),
 		login:     authlogin.NewMockH(ctrl),
 		loginOTP:  authloginotpverification.NewMockH(ctrl),
+		resendOTP: authloginotpresend.NewMockH(ctrl),
 		refresh:   authrefresh.NewMockH(ctrl),
 		logout:    authlogout.NewMockH(ctrl),
 		resetReq:  authpasswordresetrequest.NewMockH(ctrl),
@@ -469,6 +480,7 @@ func (m *mocks) handlers() Handlers {
 		Register:                 m.register,
 		Login:                    m.login,
 		LoginOTPVerification:     m.loginOTP,
+		LoginOTPResend:           m.resendOTP,
 		Refresh:                  m.refresh,
 		Logout:                   m.logout,
 		PasswordResetRequest:     m.resetReq,

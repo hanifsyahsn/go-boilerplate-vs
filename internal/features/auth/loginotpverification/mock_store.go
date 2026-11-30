@@ -140,10 +140,10 @@ func (mr *MockQuerierMockRecorder) InsertRefreshToken(ctx, arg interface{}) *gom
 }
 
 // LockLoginChallenge mocks base method.
-func (m *MockQuerier) LockLoginChallenge(ctx context.Context, challengeTokenHash string) (sqlc.LockLoginChallengeRow, error) {
+func (m *MockQuerier) LockLoginChallenge(ctx context.Context, challengeTokenHash string) (sqlc0.LockLoginChallengeRow, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "LockLoginChallenge", ctx, challengeTokenHash)
-	ret0, _ := ret[0].(sqlc.LockLoginChallengeRow)
+	ret0, _ := ret[0].(sqlc0.LockLoginChallengeRow)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }

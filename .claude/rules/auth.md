@@ -81,6 +81,18 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   the notifier (every environment but `development`). main warns the count at start. Tests: `TestParse_U`,
   `TestCheckEmail_U`, config's cases, `TestService_Login_TestAccount_U`, `TestService_Verify_TestAccount_U`,
   `TestService_Register_U` (`.test` case), `TestRun_I` (the CLI), `TestRouter_EndToEnd_I`.
+- **Login code resend** (decision 0023, piece 3; slice `auth/loginotpresend`, `limited` group,
+  `POST /api/auth/login-otp-resends`, `login-otp-resends`: `challenge_token` `max=64`): in one tx the shared
+  `LockLoginChallenge` (`authshared` query, also verify's: one challenge's verify and resend run one after the
+  other); unknown / ended / expired → 422 `invalid_challenge`; `resend_count >= LoginCodeMaxResends` → 422
+  `resend_limit_reached` (`loginotpresend.CodeResendLimit`, on the token); before `last_sent_at +
+  LoginCodeResendCooldown` → 429 with exactly the time left; inactive → 401 `account_inactive`; then the per-user
+  send budget **shared with login** (`authshared.LoginCodeSendKey`, `otpsend:` + id; refused → 429 +
+  `Retry-After`, error → 500); `ResendLoginChallenge` stores the new code's hash (the old code dies), counts the
+  resend, restarts `last_sent_at` and `expires_at` and **keeps `attempts`**; after commit `SendAlerting` (a test
+  account: its fixed code, no email) → 200 `login-challenges` (same token, `resends_left` − 1). A send taken for a
+  resend that didn't commit is `Return`ed (on `context.WithoutCancel`). Tests: `TestService_Resend_U`,
+  `TestService_Resend_I`, `TestHandler_Resend_U`, `TestRouter_EndToEnd_I` (429 + `Retry-After` right after login).
 - **Login step 2** (slice `auth/loginotpverification`, `limited` group, `POST /api/auth/login-otp-verifications`,
   `login-otp-verifications`: `challenge_token` `max=64`, `code` `len=6,number`): in one tx `LockLoginChallenge`
   (`FOR UPDATE` by the token's hash: two codes at once are judged one after the other); unknown / ended /
@@ -130,8 +142,8 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
 - **Auth 401 codes** (decision 0020): a client branches on the code, never the detail. `unauthorized` = the
   access token is missing / bad / expired (refresh once, retry) — also wrong login credentials and a bad API key;
   `session_ended` / `account_inactive` (`middleware.CodeSessionEnded` / `CodeAccountInactive`, with
-  `middleware.SessionEndedMessage` / `AccountInactiveMessage`) from the access-token check, refresh, login and
-  the login-code verification;
+  `middleware.SessionEndedMessage` / `AccountInactiveMessage`) from the access-token check, refresh, login,
+  the login-code verification and the login-code resend;
   `session_expired` / `refresh_superseded` (`refresh.CodeSessionExpired` / `CodeRefreshSuperseded`) from refresh
   only. Every 401 path of those three returns one of them — a new one picks its code from this list, and the
   shared two are declared once in `middleware` (it can't import a feature; refresh and login import it). Tests

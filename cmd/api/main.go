@@ -20,6 +20,7 @@ import (
 	authemailverificationrequestsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverificationrequest/sqlc"
 	authloginsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login"
 	authloginsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
+	authloginotpresendsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpresend"
 	authloginotpverificationsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpverification"
 	authlogoutsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout"
 	authlogoutsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout/sqlc"
@@ -216,6 +217,8 @@ func main() {
 		Register: authregistersvc.NewHandler(authregistersvc.NewService(authregistersvc.NewStore(conn), emailer)),
 		Login: authloginsvc.NewHandler(authloginsvc.NewService(authloginsqlc.New(conn), authSharedQuerier, emailer,
 			authloginsvc.Limiters{Email: limits.loginEmail, IP: limits.loginIP, Send: limits.loginCodeSend}, conf.LoginOTPTestAccounts)),
+		LoginOTPResend: authloginotpresendsvc.NewHandler(authloginotpresendsvc.NewService(authloginotpresendsvc.NewStore(conn),
+			emailer, limits.loginCodeSend, conf.LoginOTPTestAccounts)),
 		LoginOTPVerification: authloginotpverificationsvc.NewHandler(
 			authloginotpverificationsvc.NewService(authloginotpverificationsvc.NewStore(conn), tokenMaker,
 				conf.AccessTokenDuration, conf.RefreshTokenDuration, conf.UntrustedSessionDuration, limits.loginCodeFailure, conf.LoginOTPTestAccounts, testAccountAlerts),

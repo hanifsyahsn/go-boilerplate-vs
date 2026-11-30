@@ -110,6 +110,21 @@ func (mr *MockQuerierMockRecorder) InsertRefreshToken(ctx, arg interface{}) *gom
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertRefreshToken", reflect.TypeOf((*MockQuerier)(nil).InsertRefreshToken), ctx, arg)
 }
 
+// LockLoginChallenge mocks base method.
+func (m *MockQuerier) LockLoginChallenge(ctx context.Context, challengeTokenHash string) (sqlc0.LockLoginChallengeRow, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockLoginChallenge", ctx, challengeTokenHash)
+	ret0, _ := ret[0].(sqlc0.LockLoginChallengeRow)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockLoginChallenge indicates an expected call of LockLoginChallenge.
+func (mr *MockQuerierMockRecorder) LockLoginChallenge(ctx, challengeTokenHash interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockLoginChallenge", reflect.TypeOf((*MockQuerier)(nil).LockLoginChallenge), ctx, challengeTokenHash)
+}
+
 // LockRefreshToken mocks base method.
 func (m *MockQuerier) LockRefreshToken(ctx context.Context, jti uuid.UUID) (sqlc.LockRefreshTokenRow, error) {
 	m.ctrl.T.Helper()

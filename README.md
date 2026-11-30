@@ -89,6 +89,7 @@ location /api/ {
 | POST | `/api/auth/register` | – | `auth/register` |
 | POST | `/api/auth/login` | – | `auth/login` — step 1: the password; answers 202 `login-challenges` and emails a 6-digit code |
 | POST | `/api/auth/login-otp-verifications` | – | `auth/loginotpverification` — step 2: the code; sets the cookies, tokens also in `meta` |
+| POST | `/api/auth/login-otp-resends` | – | `auth/loginotpresend` — a new code for a pending login (60 s apart, 3 at most) |
 | POST | `/api/auth/refresh` | refresh token (cookie or body) | `auth/refresh` — rotates: a new access **and** refresh token |
 | POST | `/api/auth/logout` | – | `auth/logout` — revokes the login's refresh tokens, clears the cookies |
 | GET | `/api/me` | user | `me` |

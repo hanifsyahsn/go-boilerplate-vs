@@ -25,6 +25,7 @@ import (
 	authemailverificationrequestsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/emailverificationrequest/sqlc"
 	authlogin "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login"
 	authloginsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
+	authloginotpresend "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpresend"
 	authloginotpverification "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpverification"
 	authlogout "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout"
 	authlogoutsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/logout/sqlc"
@@ -94,6 +95,8 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 				IP:    ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
 				Send:  ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
 			}, testAccounts)),
+		LoginOTPResend: authloginotpresend.NewHandler(authloginotpresend.NewService(authloginotpresend.NewStore(db), emailer,
+			ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}), testAccounts)),
 		LoginOTPVerification: authloginotpverification.NewHandler(
 			authloginotpverification.NewService(authloginotpverification.NewStore(db), tokenMaker, accessTTL, refreshTTL, untrustedTTL,
 				ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}), testAccounts, nil),
@@ -639,6 +642,28 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 					`{"data":{"type":"users","attributes":{"name":"Mallory","email":"ceo@company.test","password":"`+testhelper.DefaultPassword+`"}}}`, "")
 				require.Equal(t, http.StatusUnprocessableEntity, res.Code)
 				require.Equal(t, "This email can't be used to register.", errorDetail(t, res))
+			},
+		},
+		{
+			name: "a resend right after login is a 429 with Retry-After (the 60 s wait); the code already sent still signs in",
+			run: func(t *testing.T, c apiClient) {
+				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
+				res := c.do(http.MethodPost, "/api/auth/login",
+					`{"data":{"type":"sessions","attributes":{"email":"jane@example.com","password":"`+testhelper.DefaultPassword+`"}}}`, "")
+				require.Equal(t, http.StatusAccepted, res.Code)
+				challengeToken := dataAttr(t, res, "challenge_token").(string)
+				sent := c.mail.Sent()
+				code := codeIn.FindStringSubmatch(sent[len(sent)-1].Text)[1]
+
+				res = c.do(http.MethodPost, "/api/auth/login-otp-resends",
+					`{"data":{"type":"login-otp-resends","attributes":{"challenge_token":"`+challengeToken+`"}}}`, "")
+				require.Equal(t, http.StatusTooManyRequests, res.Code, "resend: %v", res.Body)
+				require.NotEmpty(t, res.Header.Get("Retry-After"))
+				require.Len(t, c.mail.Sent(), len(sent), "no second email")
+
+				res = c.do(http.MethodPost, "/api/auth/login-otp-verifications",
+					`{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"`+challengeToken+`","code":"`+code+`"}}}`, "")
+				require.Equal(t, http.StatusOK, res.Code)
 			},
 		},
 		{

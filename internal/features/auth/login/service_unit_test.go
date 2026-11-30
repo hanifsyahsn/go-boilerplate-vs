@@ -239,7 +239,7 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 			require.ErrorAs(t, err, &appErr)
 			require.Equal(t, tc.wantCode, appErr.Code)
 			if tc.wantCode == apperror.CodeTooManyRequests {
-				require.Equal(t, tooManyCodesMessage, appErr.Message)
+				require.Equal(t, authshared.TooManyCodesSentMessage, appErr.Message)
 				require.Positive(t, appErr.RetryAfter, "the 429 says how long to wait")
 			}
 		})

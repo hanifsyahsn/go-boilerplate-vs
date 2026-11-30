@@ -20,6 +20,7 @@ tokens), a personal **notes** CRUD, and a small admin user directory. The whole 
 | `POST` | `/api/auth/register` | — | [Create an account](#post-apiauthregister) (role `user`) |
 | `POST` | `/api/auth/login` | — | [Log in, step 1](#post-apiauthlogin): the password; emails a 6-digit code |
 | `POST` | `/api/auth/login-otp-verifications` | — | [Log in, step 2](#post-apiauthlogin-otp-verifications): the code; sets the auth cookies, returns the tokens |
+| `POST` | `/api/auth/login-otp-resends` | — | [Send the login code again](#post-apiauthlogin-otp-resends) |
 | `POST` | `/api/auth/refresh` | refresh token | [Rotate the token pair](#post-apiauthrefresh) |
 | `POST` | `/api/auth/logout` | refresh token | [Log out](#post-apiauthlogout): revoke the session, clear the cookies |
 | `POST` | `/api/auth/password-reset-requests` | — | [Forgot password](#post-apiauthpassword-reset-requests): email a reset link |
@@ -211,10 +212,10 @@ period; counted across every server instance when the deployment shares them thr
 | Limit | Applies to | Past it |
 | --- | --- | --- |
 | 300 requests / 1 min **per client IP** (IPv6: per /64) | every public route except refresh and logout (a flood guard; refresh and logout are never IP-limited, every open tab calls them) | `429` `too_many_requests` — `Too many attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) |
-| 300 requests / 15 min **per client IP** (IPv6: per /64) | register, login (both steps), forgot password, reset password and email verification together, on top of the one above | `429` `too_many_requests` — `Too many attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) |
+| 300 requests / 15 min **per client IP** (IPv6: per /64) | register, login (both steps and resends), forgot password, reset password and email verification together, on top of the one above | `429` `too_many_requests` — `Too many attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) |
 | 5 **failed** logins / 15 min **per email** (then one more every 3 min) | login: an unknown email and a wrong password both count; a successful login resets it | `429` `too_many_requests` — `Too many wrong attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) — every login for that email, the right password too, until a try comes back |
 | 100 **failed** logins / 6 h **per client IP**, across every email (IPv6: per /64; then one more every 3.6 min) | login: an unknown email and a wrong password both count; a successful login doesn't count (but doesn't clear the IP's earlier failures); a login refused for its email doesn't count either | `429` `too_many_requests` — `Too many wrong attempts. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) — every login from that IP, the right password too, until a try comes back |
-| 5 sign-in **codes sent** / 15 min **per account** (then one more every 3 min) | login (step 1) with the right password | `429` `too_many_requests` — `We've sent too many sign-in codes. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) |
+| 5 sign-in **codes sent** / 15 min **per account** (then one more every 3 min) | login (step 1) with the right password and code resends, together | `429` `too_many_requests` — `We've sent too many sign-in codes. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) |
 | 10 **wrong codes** / 1 h **per account**, across every login (then one more every 6 min) | login step 2: a wrong code counts; the right code resets it | `429` `too_many_requests` — `Too many wrong codes. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) — the right code too, until a try comes back |
 
 Forgot password also sends at most **3 emails / 1 h per address**; past it the answer is the same `202` and
@@ -322,7 +323,7 @@ email (**"Your sign-in code"**, valid **5 minutes**):
 | `challenge_token` | send it back with the code in step 2; keep it in memory only (it dies with the challenge) |
 | `email_masked` | where the code went, for the code screen ("We sent a code to j***@example.com") |
 | `expires_at` | the code stops working then: back to the password step |
-| `resend_available_at` / `resends_left` | a resend of the code (coming in a later version): not before that time, at most that many |
+| `resend_available_at` / `resends_left` | [a resend of the code](#post-apiauthlogin-otp-resends): not before that time, at most that many |
 
 A new login **ends the earlier pending ones** of the account: only the latest code works. Supports
 `fields[login-challenges]`.
@@ -399,6 +400,39 @@ Supports `fields[users]`. A code works **once**.
 | 422 | `unprocessable_entity` | a field failed validation (`code` not 6 digits, a missing token) |
 | 429 | `too_many_requests` | 10 wrong codes / 1 h for the account across logins (see *Rate limits* above); with a `Retry-After` header (seconds) |
 | 500 | `internal_error` | token signing / DB failure |
+
+### `POST /api/auth/login-otp-resends`
+
+Sends the code of a pending login again: a **new** code (the earlier one stops working), valid 5 minutes from now.
+At most **3 resends** per login, each at least **60 s** after the last send (`resend_available_at`). Wrong codes
+typed so far still count (a resend doesn't give the 5 tries back).
+
+**Request document** — `type` `login-otp-resends`, no `id`:
+
+| Attribute | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `challenge_token` | string | yes | from step 1, ≤ 64 characters |
+
+```bash
+curl -X POST "$BASE/api/auth/login-otp-resends" -H "$CT" -d '{
+  "data": { "type": "login-otp-resends", "attributes": { "challenge_token": "q0bX1n…" } }
+}'
+```
+
+**Response — `200 OK`** — the same `login-challenges` resource as step 1, updated: the same `challenge_token`, a
+new `expires_at` and `resend_available_at`, one fewer `resends_left`. A test account gets no email (its code is
+the fixed one). Supports `fields[login-challenges]`.
+
+**Errors** — branch on `code`:
+
+| Status | `code` | When → what to do |
+| --- | --- | --- |
+| 429 | `too_many_requests` | `Please wait a moment before asking for a new code.` — before `resend_available_at`; `Retry-After` says how long. Or `We've sent too many sign-in codes. Please wait a few minutes and try again.` — the account's 5 codes / 15 min (with login) |
+| 422 | `resend_limit_reached` | `No more codes can be sent for this sign-in. Please sign in again.` — `source.pointer` `/data/attributes/challenge_token`; the code already sent still works until it expires |
+| 422 | `invalid_challenge` | the challenge is unknown, expired, used or ended by a newer login → back to the password step |
+| 401 | `account_inactive` | the account was deactivated meanwhile |
+| 422 | `unprocessable_entity` | `challenge_token` missing or too long |
+| 500 | `internal_error` | DB failure |
 
 ### `POST /api/auth/refresh`
 
@@ -848,7 +882,8 @@ The links keep the request's other parameters (filters, sort, fields) — follow
 | `session_ended` | 401 | The session was signed out (logout, another device, password change / reset) → log in again |
 | `account_inactive` | 401 | The account is deactivated or deleted → log in again |
 | `wrong_code` | 422 | Login step 2: a wrong code on a live challenge → type it again |
-| `invalid_challenge` | 422 | Login step 2: the challenge can't take a code any more (expired, used, ended by a newer login, 5 wrong codes) → back to the password step |
+| `invalid_challenge` | 422 | Login step 2 / resend: the challenge can't take a code any more (expired, used, ended by a newer login, 5 wrong codes) → back to the password step |
+| `resend_limit_reached` | 422 | Login code resend: the 3 resends of this login are used; the last code still works until it expires |
 | `forbidden` | 403 | Not an admin on `/api/admin`; a client-generated id, a relationship or a read-only attribute in the body |
 | `not_found` | 404 | Unknown route; a missing / deleted / **someone else's** note; a non-numeric path id |
 | `method_not_allowed` | 405 | e.g. `PUT /api/notes/1` (updates are `PATCH`) |

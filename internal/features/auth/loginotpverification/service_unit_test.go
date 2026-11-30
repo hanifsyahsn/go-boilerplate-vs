@@ -62,7 +62,7 @@ func TestService_Verify_U(t *testing.T) {
 	now := time.Now()
 	challengeID := uuid.New()
 	familyID := uuid.New()
-	live := sqlc.LockLoginChallengeRow{ID: challengeID, UserID: 7, CodeHash: authshared.LoginCodeHash(token, code),
+	live := authsharedsqlc.LockLoginChallengeRow{ID: challengeID, UserID: 7, CodeHash: authshared.LoginCodeHash(token, code),
 		TrustDevice: true, ExpiresAt: now.Add(time.Minute)}
 	untrusted := live
 	untrusted.TrustDevice = false
@@ -132,7 +132,7 @@ func TestService_Verify_U(t *testing.T) {
 			name: "an unknown token: 422 invalid_challenge on the token, nothing counted",
 			req:  right, limiter: &stubLimiter{},
 			stub: func(q *MockQuerier, m *jwttoken.MockM) {
-				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(sqlc.LockLoginChallengeRow{}, sql.ErrNoRows)
+				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(authsharedsqlc.LockLoginChallengeRow{}, sql.ErrNoRows)
 			},
 			wantCode: authshared.CodeInvalidChallenge, wantMsg: authshared.InvalidChallengeMessage, wantPtr: "/data/attributes/challenge_token",
 		},
@@ -204,7 +204,7 @@ func TestService_Verify_U(t *testing.T) {
 			name: "a lock error: 500, nothing counted",
 			req:  right, limiter: &stubLimiter{},
 			stub: func(q *MockQuerier, m *jwttoken.MockM) {
-				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(sqlc.LockLoginChallengeRow{}, sql.ErrConnDone)
+				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(authsharedsqlc.LockLoginChallengeRow{}, sql.ErrConnDone)
 			},
 			wantCode: apperror.CodeInternal,
 		},
@@ -333,7 +333,7 @@ func TestService_Verify_U(t *testing.T) {
 // failed give-back is only logged — the answer stays what it was.
 func TestService_Verify_GiveBack_U(t *testing.T) {
 	const token, code = "tok", "123456"
-	live := sqlc.LockLoginChallengeRow{ID: uuid.New(), UserID: 7, CodeHash: authshared.LoginCodeHash(token, code), ExpiresAt: time.Now().Add(time.Minute)}
+	live := authsharedsqlc.LockLoginChallengeRow{ID: uuid.New(), UserID: 7, CodeHash: authshared.LoginCodeHash(token, code), ExpiresAt: time.Now().Add(time.Minute)}
 
 	testCases := []struct {
 		name     string
@@ -427,7 +427,7 @@ func TestService_Verify_TestAccount_U(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			q := NewMockQuerier(ctrl)
 			m := jwttoken.NewMockM(ctrl)
-			q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(sqlc.LockLoginChallengeRow{ID: uuid.New(), UserID: 9,
+			q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(authsharedsqlc.LockLoginChallengeRow{ID: uuid.New(), UserID: 9,
 				CodeHash: authshared.LoginCodeHash(token, code), ExpiresAt: time.Now().Add(time.Minute)}, nil)
 			q.EXPECT().GetUserForSession(gomock.Any(), int64(9)).Return(sqlc.GetUserForSessionRow{ID: 9, Email: tc.email, Role: "user", IsActive: true}, nil)
 			q.EXPECT().EndLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
