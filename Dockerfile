@@ -16,7 +16,8 @@ RUN apk add --no-cache ca-certificates     && addgroup -S -g 10001 app     && ad
 WORKDIR /app
 COPY --from=builder /app/main .
 # Run unprivileged: a compromised process can't write the binary or act as root
-# in the container. The mounted EC keys must be readable by uid 10001.
+# in the container. Keep the COPY above without --chown, so main stays root-owned.
+# The mounted EC keys must be readable by uid 10001 (CLAUDE.md Gotchas).
 USER 10001:10001
 EXPOSE 8080
 CMD ["./main"]

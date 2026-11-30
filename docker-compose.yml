@@ -80,9 +80,10 @@ services:
     restart: "no"
     env_file:
       - .env
-    # The app runs as uid 10001 (Dockerfile USER), so the key files must be
-    # readable by it on the host, e.g. `sudo chown 10001 internal/platform/config/ec-*.pem`
-    # (keeps the private key 600) — otherwise startup fails with "permission denied".
+    # The app runs as uid 10001 (Dockerfile USER), so on the host the keys belong to it:
+    # `sudo chown 10001:10001 internal/platform/config/ec-*.pem`, private `chmod 400`,
+    # public `chmod 444` (decision 0022 item 7; full steps in CLAUDE.md Gotchas) —
+    # otherwise startup fails with "permission denied".
     volumes:
       - ./internal/platform/config/ec-private.pem:/app/internal/platform/config/ec-private.pem:ro
       - ./internal/platform/config/ec-public.pem:/app/internal/platform/config/ec-public.pem:ro

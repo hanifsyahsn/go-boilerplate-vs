@@ -22,6 +22,11 @@ Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `
    profile.
 6. Kept from before: the builder image pinned to the `toolchain` patch, `CGO_ENABLED=0` and `-s -w`, the
    non-root uid 10001 (0002), the graceful SIGTERM swap in `deploy.sh` (30 s, then `docker compose stop`).
+7. **Amended 2026-11-30: the EC keys never enter the build, and on the server they belong to uid 10001.**
+   `.dockerignore` lists `**/*.pem` (it said `*.pem`, which only matches the context root — the keys in
+   `internal/platform/config/` were copied into the builder stage on every build). On each server the mounted keys
+   are `chown 10001:10001`, private `400`, public `444`, before the first 10001 image runs (steps in `CLAUDE.md`
+   *Gotchas*). The binary is copied without `--chown`, so the app can't rewrite it.
 
 ## Why
 Every service deploys the same way on the same hosts; one layout means one runbook. The version split lets a dev
@@ -33,4 +38,5 @@ proxy reach the app by container name without publishing the database or Redis t
 Copy the four files and `.dockerignore`, rename the containers, volumes, label and `<service>_network`; add
 `ADDRESS`, `LOCAL_ADDRESS`, `REDIS_PASSWORD`, `REDIS_PORT`, `REDIS_LOCAL_PORT` to `.env` / `.env.example`; point
 `DB_SOURCE` (and `REDIS_URL`, if set) at the compose service names on the server; create both networks on the host
-before the first deploy. Keep the repo's own extra services (e.g. a headless browser).
+before the first deploy, and give the EC keys to uid 10001 (`chown 10001:10001`, private `400`, public `444`; item 7)
+before the first 10001 image runs. Keep the repo's own extra services (e.g. a headless browser).

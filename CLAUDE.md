@@ -285,7 +285,19 @@ See `.env.example`.
   **A minor bump (1.26 → 1.27) also moves `x/text` to newer Unicode tables** (15 → 17): password NFC and
   `assignedchars` follow together (decision 0019, amended 2026-11-28); re-run the `password` and `validation` tests.
 - **The container runs as uid 10001** (non-root, `USER` in the Dockerfile): files mounted into it (the EC keys)
-  must be readable by that uid.
+  must be readable by that uid. On each server, **before the first deploy of the 10001 image** (and again after a
+  key is regenerated, rotated or restored from a backup — a new file belongs to whoever wrote it), from the app
+  folder: `getent passwd 10001` must be empty (the user exists only inside the image; a host account with uid 10001
+  could read the private key); `ls -ln
+  internal/platform/config/ec-*.pem` (note the old owner / mode for rollback); `sudo chown 10001:10001` both keys;
+  `sudo chmod 400` the private one, `sudo chmod 444` the public one. Keys first, image second: the running root
+  container still reads them, a 10001 one can't read a key it doesn't own and won't start. Check after the deploy:
+  `docker exec <app> id` → `uid=10001(app)`, `/healthz` up, a login works. Rollback: the old root Dockerfile (root
+  reads any owner), the keys can stay. Regenerating keys on such a server: `sudo rm -f` the old ones first
+  (`openssl -out` can't overwrite a read-only file owned by 10001), `make ec_private && make ec_public`, then the
+  `chown` / `chmod` again. `.dockerignore` must keep `**/*.pem` (decision 0022 item 7), or `docker
+  build` itself fails once the host user can't read the keys. `docker exec -u 0 -it <app> sh` gives a root shell
+  for debugging; the app process stays 10001.
 - **gin runs in release mode except when `ENVIRONMENT=development`** (`server.GinMode`, set in `main`): no route
   dump or gin debug output on a deployed server.
 - **Rate limits are in memory unless `REDIS_URL` is set** (`internal/platform/ratelimit`): in memory they hold for

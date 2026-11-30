@@ -2,10 +2,17 @@
 .git
 .gitignore
 
-# Environment & secrets
-.env
-.env.*
-*.pem
+# Environment & secrets: mounted / passed at run time, never baked into an image. `**/` is needed: a bare
+# pattern only matches the context root, and the EC keys live in internal/platform/config/. On a server they
+# belong to the container user (10001), so a build that reaches them fails ("no permission to read
+# …ec-private.pem"). Same patterns as .gitignore's secrets and keys.
+**/.env
+**/.env.*
+**/*.env
+**/*.pem
+**/*.key
+**/*.crt
+**/*.p12
 
 # Build artifacts
 main
