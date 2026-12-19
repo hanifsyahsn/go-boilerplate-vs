@@ -6,6 +6,11 @@
 # `make migrate_*`).
 #
 # Run the migrations first (`make migrate_up`), then `./build.sh && ./deploy.sh`.
+#
+# Every published port binds 127.0.0.1 only (decision 0022 item 8): Postgres, Redis and the app are reachable from
+# this host (make run, make migrate_*, the host's nginx, an SSH tunnel) but never from another machine. Docker
+# writes its own iptables rules, so a host firewall (ufw) doesn't close a port published on 0.0.0.0. Only the
+# reverse proxy is public; it proxies to 127.0.0.1:${LOCAL_ADDRESS}.
 
 services:
   postgres:
@@ -16,7 +21,7 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       POSTGRES_DB: ${DB_NAME}
     ports:
-      - "${DB_LOCAL_PORT}:${DB_PORT}"
+      - "127.0.0.1:${DB_LOCAL_PORT}:${DB_PORT}"
     restart: unless-stopped
     volumes:
       - go_boilerplate_vs_db_data:/var/lib/postgresql/data
@@ -42,7 +47,7 @@ services:
     restart: unless-stopped
     command: redis-server --requirepass ${REDIS_PASSWORD} --appendonly yes
     ports:
-      - "${REDIS_LOCAL_PORT}:${REDIS_PORT}"
+      - "127.0.0.1:${REDIS_LOCAL_PORT}:${REDIS_PORT}"
     volumes:
       - go_boilerplate_vs_redis_data:/data
     healthcheck:
@@ -74,9 +79,10 @@ services:
         - "project=go_boilerplate_vs_api_label"
     container_name: go_boilerplate_vs_api
     image: go_boilerplate_vs_api:${VERSION}
-    # LOCAL_ADDRESS = the host port, ADDRESS = the port of SERVER_ADDRESS inside the container.
+    # LOCAL_ADDRESS = the host port (on 127.0.0.1: nginx on the host proxies to it), ADDRESS = the port of
+    # SERVER_ADDRESS inside the container.
     ports:
-      - "${LOCAL_ADDRESS}:${ADDRESS}"
+      - "127.0.0.1:${LOCAL_ADDRESS}:${ADDRESS}"
     restart: "no"
     env_file:
       - .env

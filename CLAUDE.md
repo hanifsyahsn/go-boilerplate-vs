@@ -298,6 +298,10 @@ See `.env.example`.
   `chown` / `chmod` again. `.dockerignore` must keep `**/*.pem` (decision 0022 item 7), or `docker
   build` itself fails once the host user can't read the keys. `docker exec -u 0 -it <app> sh` gives a root shell
   for debugging; the app process stays 10001.
+- **Compose publishes every port on `127.0.0.1` only** (decision 0022 item 8): Postgres, Redis and the app. Never
+  a bare `"${PORT}:${PORT}"` — Docker opens it on every interface, past ufw. Only the reverse proxy is public (nginx
+  on the host → `127.0.0.1:${LOCAL_ADDRESS}`); `TRUSTED_PROXIES` = the Docker gateway address nginx's requests arrive
+  from (the `client_ip` in the access log), that address only — never the shared network's subnet.
 - **gin runs in release mode except when `ENVIRONMENT=development`** (`server.GinMode`, set in `main`): no route
   dump or gin debug output on a deployed server.
 - **Rate limits are in memory unless `REDIS_URL` is set** (`internal/platform/ratelimit`): in memory they hold for

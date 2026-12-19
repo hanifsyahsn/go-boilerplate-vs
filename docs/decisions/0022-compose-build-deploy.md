@@ -1,6 +1,7 @@
 # 0022 — Compose, build and deploy: version split, log rotation, external networks, Redis
 
-Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `deploy.sh`, `.dockerignore`
+Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `deploy.sh`, `.dockerignore`;
+amended 2026-11-30 (item 7) and 2026-12-19 (item 8)
 
 ## Decision
 1. **Two version variables.** `APP_VERSION` is the app version baked into the binary (`-ldflags -X main.Version`,
@@ -18,8 +19,8 @@ Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `
    `make migrate_*`.
 4. **A `redis:7-alpine` service** (password, AOF, healthcheck) for the rate limits (0003); the app waits for it.
    `REDIS_URL` stays optional — a service that never runs more than one replica may drop the container.
-5. The app port is published as `${LOCAL_ADDRESS}:${ADDRESS}` (host : container), and the app has no compose
-   profile.
+5. The app port is published as `${LOCAL_ADDRESS}:${ADDRESS}` (host : container) — on `127.0.0.1` since item 8 —
+   and the app has no compose profile.
 6. Kept from before: the builder image pinned to the `toolchain` patch, `CGO_ENABLED=0` and `-s -w`, the
    non-root uid 10001 (0002), the graceful SIGTERM swap in `deploy.sh` (30 s, then `docker compose stop`).
 7. **Amended 2026-11-30: the EC keys never enter the build, and on the server they belong to uid 10001.**
@@ -27,6 +28,16 @@ Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `
    `internal/platform/config/` were copied into the builder stage on every build). On each server the mounted keys
    are `chown 10001:10001`, private `400`, public `444`, before the first 10001 image runs (steps in `CLAUDE.md`
    *Gotchas*). The binary is copied without `--chown`, so the app can't rewrite it.
+8. **Amended 2026-12-19: every published port binds `127.0.0.1` only** — Postgres
+   (`127.0.0.1:${DB_LOCAL_PORT}:${DB_PORT}`), Redis and the app. They were published on all interfaces, so anyone
+   who could reach the host reached the database, Redis and the app around the reverse proxy; Docker writes its
+   own iptables rules, so a host firewall (ufw) doesn't close a port Docker publishes. Only the reverse proxy is
+   public: nginx on the host proxies to `127.0.0.1:${LOCAL_ADDRESS}`; a proxy in a container reaches the app by
+   name on `internal_network`. People reach the database through an SSH tunnel to the host's `127.0.0.1`.
+   Through a published port the app sees nginx as a Docker network gateway, not `127.0.0.1`: after the first
+   request through the proxy, read `client_ip` in the access log and put that gateway address alone in
+   `TRUSTED_PROXIES` (0003), or every client shares one IP. Not the network's subnet: the app is also on the
+   shared `internal_network`, and trusting its subnet would let any container there set `X-Forwarded-For`.
 
 ## Why
 Every service deploys the same way on the same hosts; one layout means one runbook. The version split lets a dev
@@ -40,3 +51,13 @@ Copy the four files and `.dockerignore`, rename the containers, volumes, label a
 `DB_SOURCE` (and `REDIS_URL`, if set) at the compose service names on the server; create both networks on the host
 before the first deploy, and give the EC keys to uid 10001 (`chown 10001:10001`, private `400`, public `444`; item 7)
 before the first 10001 image runs. Keep the repo's own extra services (e.g. a headless browser).
+
+Item 8 on a running server, in this order (rollback: the old `ports:` lines, then recreate the same way): back up
+the compose file; point every nginx `proxy_pass` / upstream for this app at `127.0.0.1:<port>` (`nginx -T | grep -nE
+':(<ports>)\b'`) and reload; ask whether anything calls `<server IP>:<port>` directly (another server, a cron, a
+DB client) and move it to the proxy or an SSH tunnel; change each `ports:` line with a per-line `sed` (server
+compose files differ — never paste a whole file); recreate, never `restart`: `docker compose up -d postgres redis`,
+then `./deploy.sh` for the app (it exports `VERSION`, the image tag, which `.env` doesn't hold — a bare `docker
+compose up -d` resolves the app's image to `<name>:` and fails — and swaps the app with its 30 s SIGTERM). Verify:
+`docker ps` / `ss -ltnp` show only `127.0.0.1:` for these ports, the domain still answers, `client_ip` in the
+access log is the real client (else fix `TRUSTED_PROXIES`), and `<server IP>:<port>` from another machine fails.

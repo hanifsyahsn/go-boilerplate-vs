@@ -56,6 +56,11 @@ server may use `latest`). On the host running the app in compose, `DB_SOURCE` / 
 `postgres` / `redis` (see `.env.example`). Every container logs to `json-file`, 50 MB × 15 files. Run the migrations
 (`make migrate_up`) before deploying a release that adds one.
 
+Every published port (Postgres, Redis, the app) binds `127.0.0.1` only (decision 0022 item 8): only the reverse
+proxy is public, nginx on the host proxies to `127.0.0.1:${LOCAL_ADDRESS}`, and people reach the database through an
+SSH tunnel. Behind it, set `TRUSTED_PROXIES` to the Docker gateway address the proxy's requests arrive from (the
+`client_ip` in the access log; that address only, not its network's subnet), or every client shares one IP.
+
 ### Logging
 
 Logs go to stdout through `log/slog`: `LOG_FORMAT=text` (default) for development, **`LOG_FORMAT=json` in
