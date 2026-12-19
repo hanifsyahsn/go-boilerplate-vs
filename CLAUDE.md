@@ -49,6 +49,8 @@ Cross-topic map (touching the left → also read the right):
 - **A goroutine / background worker, the activity log, an ops alert** → `logging.md`.
 - **A migration** → *Gotchas* here + the rule of the table's feature (`users` / `refresh_tokens` → `auth.md`)
   + `slice-patterns.md` §1 for an owned, soft-deleted table. `login_otps` → `auth.md`.
+- **Database roles, grants, `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `.env.db`** → *Gotchas*
+  here (*Database roles*) + `docs/decisions/0025-postgres-roles.md`.
 
 ## Decisions and derivatives
 
@@ -99,12 +101,14 @@ Tooling on PATH: `go`, `sqlc`, `migrate` (golang-migrate CLI), `mockgen` (github
 `staticcheck` + `golangci-lint` (`make lint_install`, pinned versions in the Makefile),
 and a running Docker engine for integration tests (testcontainers). For `make sec` also `gosec`, `govulncheck`,
 `gitleaks` (`make sec_install`, pinned versions in the Makefile) and `semgrep` (`pipx install semgrep`, or
-`pip install --user semgrep` and put its Scripts / bin folder on PATH). `make` reads `.env` and exports it.
+`pip install --user semgrep` and put its Scripts / bin folder on PATH). `make` reads `.env` and `.env.db` (decision 0025) and exports them.
 
 ```sh
 make run                       # go run cmd/api/main.go
 docker compose up -d postgres  # local Postgres on DB_LOCAL_PORT (the two external networks first, see README)
-make migrate_up                # or migrate_up1 / migrate_down / migrate_down1 / migrate_dirty SEQ=<n>
+make migrate_up                # as the migrator (DB_MIGRATE_SOURCE in .env.db); or migrate_up1 / migrate_down /
+                               # migrate_down1 / migrate_dirty SEQ=<n>
+make db_roles                  # the roles script on the running local Postgres (decision 0025; safe to repeat)
 make migrate_create NAME=add_something
 make sqlc                      # regenerate every */sqlc package
 make mock SOURCE=path/file.go DESTINATION=path/mock_file.go PKG_NAME=pkg
@@ -143,7 +147,7 @@ Windows".
 
 - `cmd/testaccount` — creates a login-OTP test account (`.test` email, decision 0023) and prints its
   `LOGIN_OTP_TEST_ACCOUNTS` entry; `make test_account`.
-- `cmd/api` — entrypoint: config → db pool → background group (`bgCtx`, `bg`) → validators → token maker → one
+- `cmd/api` — entrypoint: config → db pool → DB role guard (`dbrole.Guard`) → background group (`bgCtx`, `bg`) → validators → token maker → one
   service/handler per slice → `server.Handlers` → `server.NewServer(...).Run(ctx)` (graceful shutdown on
   SIGINT/SIGTERM) → `stopBackground` (`stopBg()` → `bg.Wait()` → then the alert sender's own ctx and group, so a
   job's last alert still goes out; one 20 s deadline over both) → the DB pool closes (see *Logging*).
@@ -154,7 +158,8 @@ Windows".
   (token-bucket `Limiter` interface + in-memory `NewMemory` — see *Rate limits and the client IP*), `mailer`
   (`Mailer` interface: `NewSMTP`, the development `NewLog`, `Fake` for tests), `notifier` (ops alerts: `NewTelegram`
   / `NewNoop`), `jwttoken` (ES256), `db/tx` (generic
-  transaction helper), `db/migration`, `constant`.
+  transaction helper), `db/migration`, `db/dbrole` (the startup check of the app's DB role, decision 0025),
+  `constant`.
 - `internal/shared` — cross-cutting: `apperror` (typed error → HTTP status, with a JSON:API `Source`),
   `jsonapi` (documents, serializer, sparse fieldsets, links, error objects, `?include` policy, the query
   parser), `handlerutil` (`ParseQuery` / `BindResource` / `ParamID` / `WriteData` / `WriteMeta` /
@@ -235,7 +240,8 @@ in Redis, see *Gotchas*). `LOGIN_OTP_TEST_ACCOUNTS` (optional, `email:code,…`:
 hardcoded —, codes 6 digits, emails unique; errors never echo a code; decision 0023). `API_KEYS` (optional, `name:key,…`, keys ≥ 32 bytes, names ≤ 100 characters, names and keys unique; errors never
 echo a key) for `middleware.APIKey`.
 Durations are Go duration strings (`15m`).
-See `.env.example`.
+See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `.env.db`, the database roles
+(not app config: the app never reads it); `make env` splits it into `.env` and `.env.db`.
 
 ## Testing conventions
 
@@ -243,7 +249,9 @@ See `.env.example`.
   `if testing.Short() { t.Skip(...) }`.
 - **Every test is table-driven** (`testCases` slice + loop with `t.Run`), `testify/require`, gomock.
 - Integration tests use `testhelper.SeedUser` / `SeedNote`, `defer testhelper.Truncate(t, testDB)` per case,
-  and read back with `testhelper.GetNote` / `GetUser`. Add new tables to `Truncate`.
+  and read back with `testhelper.GetNote` / `GetUser`. Add new tables to `Truncate`. They connect as the
+  container's superuser (seeding and `TRUNCATE` need it); a test about privileges uses `testhelper.SetupRolesDB`
+  (the roles script at init, migrated as the migrator, one connection per role).
 - Mocks are committed; regenerate after changing an interface.
 
 ## Gotchas
@@ -302,6 +310,16 @@ See `.env.example`.
   a bare `"${PORT}:${PORT}"` — Docker opens it on every interface, past ufw. Only the reverse proxy is public (nginx
   on the host → `127.0.0.1:${LOCAL_ADDRESS}`); `TRUSTED_PROXIES` = the Docker gateway address nginx's requests arrive
   from (the `client_ip` in the access log), that address only — never the shared network's subnet.
+- **Database roles** (decision 0025): the app's `DB_SOURCE` is `<prefix>_service` (rows only: no `DROP` / `ALTER`
+  / `TRUNCATE` / `CREATE`, nothing on `schema_migrations`), migrations run as `<prefix>_migrator` (owns everything in
+  `public`, `DB_MIGRATE_SOURCE`), people use `<prefix>_readonly` (`SELECT`, `BYPASSRLS`). `scripts/postgres/roles.sh`
+  sets them up — compose runs it on a fresh volume, `make db_roles` on an existing one; it is idempotent and
+  enforcing (re-run rotates passwords, takes back hand grants). The superuser, the role passwords and
+  `DB_MIGRATE_SOURCE` are in **`.env.db`**, read by the Postgres container and `make`, never by the app container
+  (`.env`). A migration needs no `GRANT`: the migrator's default privileges give every new table / sequence to the
+  service and read-only roles. Outside `development` the app refuses to start (`dbrole.Guard`) when its role is a
+  superuser, has `BYPASSRLS`, `CREATE` on `public` or owns a table there (or is a member of its owner); in
+  development it warns.
 - **gin runs in release mode except when `ENVIRONMENT=development`** (`server.GinMode`, set in `main`): no route
   dump or gin debug output on a deployed server.
 - **Rate limits are in memory unless `REDIS_URL` is set** (`internal/platform/ratelimit`): in memory they hold for

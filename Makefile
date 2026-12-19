@@ -1,4 +1,7 @@
 -include .env
+# The superuser and the database roles' passwords (decision 0025): the postgres container reads .env.db, the app
+# never does. DB_MIGRATE_SOURCE (the migrator) is what `make migrate_*` runs as.
+-include .env.db
 export
 
 TEST ?= .*
@@ -57,20 +60,33 @@ SEQ ?= .
 migrate_create:
 	migrate create -ext sql -dir $(DIRE) -seq $(NAME)
 
+# .env and .env.db from the one template, .env.example (decision 0025): .env gets everything above the
+# "# ==== .env.db ====" line, .env.db that line and everything below. An existing file is never overwritten.
+env:
+	@if [ -e .env ]; then echo ".env exists, left as it is"; else sed '/^# ==== .env.db ====/,$$d' .env.example > .env && echo "wrote .env"; fi
+	@if [ -e .env.db ]; then echo ".env.db exists, left as it is"; else sed -n '/^# ==== .env.db ====/,$$p' .env.example > .env.db && echo "wrote .env.db"; fi
+
+# The roles script on the running local Postgres: creates / updates the migrator, service and readonly roles and
+# moves what the superuser owns to the migrator. Safe to run again (decision 0025). --env-file: the container keeps
+# the .env.db it was created with, so a password changed since then only reaches the script this way.
+# MSYS_NO_PATHCONV: Git Bash would turn the container path into a Windows one.
+db_roles:
+	MSYS_NO_PATHCONV=1 docker exec --env-file .env.db go_boilerplate_vs_db sh /docker-entrypoint-initdb.d/10-roles.sh
+
 migrate_up:
-	migrate -path internal/platform/db/migration -database "$(DB_SOURCE_LOCAL)" -verbose up
+	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" -verbose up
 
 migrate_up1:
-	migrate -path internal/platform/db/migration -database "$(DB_SOURCE_LOCAL)" -verbose up 1
+	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" -verbose up 1
 
 migrate_down:
-	migrate -path internal/platform/db/migration -database "$(DB_SOURCE_LOCAL)" -verbose down
+	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" -verbose down
 
 migrate_down1:
-	migrate -path internal/platform/db/migration -database "$(DB_SOURCE_LOCAL)" -verbose down 1
+	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" -verbose down 1
 
 migrate_dirty:
-	migrate -path internal/platform/db/migration -database "$(DB_SOURCE_LOCAL)" force $(SEQ)
+	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" force $(SEQ)
 
 # Security scans (base security; run before a release). LOCAL ONLY: it runs only
 # with the confirmation typed on the command line —
@@ -170,4 +186,4 @@ ec_public:
 test_account:
 	go run ./cmd/testaccount -email "$(EMAIL)" -name "$(or $(NAME),Test account)"
 
-.PHONY: check check_short lint fmt lint_install sec sec_install test test_short test_race test_only test_package test_coverage coverage_report_view mock sqlc migrate_create migrate_up migrate_up1 migrate_down migrate_down1 migrate_dirty run ec_private ec_public test_account
+.PHONY: check check_short lint fmt lint_install sec sec_install test test_short test_race test_only test_package test_coverage coverage_report_view mock sqlc migrate_create migrate_up migrate_up1 migrate_down migrate_down1 migrate_dirty db_roles env run ec_private ec_public test_account

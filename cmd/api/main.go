@@ -50,6 +50,7 @@ import (
 	sessionrevokesvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/revoke"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/config"
 	platformconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/constant"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/db/dbrole"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
@@ -131,6 +132,10 @@ func main() {
 
 	if err = conn.PingContext(ctx); err != nil {
 		logging.Fatal("ping db failed", "err", err)
+	}
+	// The app's role reads and writes rows, nothing more (decision 0025).
+	if err = dbrole.Guard(ctx, conn, conf.Environment == config.EnvironmentDevelopment); err != nil {
+		logging.Fatal("db role check failed", "err", err)
 	}
 
 	// Background work (workers, emails, the activity recorder) lives past the

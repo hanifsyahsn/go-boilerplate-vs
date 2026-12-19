@@ -2,8 +2,8 @@
 #   docker network create go_boilerplate_vs_network   # this service's own containers (app, db, redis)
 #   docker network create internal_network            # shared with the reverse proxy / other services
 # Inside them the app reaches the database at postgres:${DB_PORT} and Redis at redis:${REDIS_PORT}, so on a host
-# that runs the app here, DB_SOURCE / REDIS_URL in .env use those hosts (DB_SOURCE_LOCAL stays on localhost for
-# `make migrate_*`).
+# that runs the app here, DB_SOURCE / REDIS_URL in .env use those hosts (DB_MIGRATE_SOURCE in .env.db stays on
+# localhost for `make migrate_*`).
 #
 # Run the migrations first (`make migrate_up`), then `./build.sh && ./deploy.sh`.
 #
@@ -16,17 +16,21 @@ services:
   postgres:
     image: postgres:17
     container_name: go_boilerplate_vs_db
+    # .env.db, not .env: the superuser and the role passwords stay out of the app container (decision 0025).
+    env_file:
+      - .env.db
     environment:
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
       POSTGRES_DB: ${DB_NAME}
     ports:
       - "127.0.0.1:${DB_LOCAL_PORT}:${DB_PORT}"
     restart: unless-stopped
     volumes:
       - go_boilerplate_vs_db_data:/var/lib/postgresql/data
+      # Creates the migrator / service / readonly roles on a fresh volume (decision 0025); on a volume that
+      # already has data, run it by hand: `make db_roles`.
+      - ./scripts/postgres/roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d ${DB_NAME}"]
       interval: 5s
       timeout: 5s
       retries: 5

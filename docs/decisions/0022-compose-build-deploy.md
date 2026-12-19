@@ -16,7 +16,7 @@ amended 2026-11-30 (item 7) and 2026-12-19 (item 8)
    service's own containers and a shared `internal_network` (the reverse proxy, other services) that only the
    app joins. Compose doesn't override `DB_SOURCE`: on a host that runs the app in compose, `.env` points
    `DB_SOURCE` / `REDIS_URL` at the service names (`postgres`, `redis`); `DB_SOURCE_LOCAL` stays on localhost for
-   `make migrate_*`.
+   `make migrate_*` (since 0025: `DB_MIGRATE_SOURCE` in `.env.db`, the migrator).
 4. **A `redis:7-alpine` service** (password, AOF, healthcheck) for the rate limits (0003); the app waits for it.
    `REDIS_URL` stays optional — a service that never runs more than one replica may drop the container.
 5. The app port is published as `${LOCAL_ADDRESS}:${ADDRESS}` (host : container) — on `127.0.0.1` since item 8 —

@@ -11,11 +11,11 @@ domain and an admin user directory — copy a slice to start a new one.
 ## Quick start
 
 ```sh
-cp .env.example .env
+make env                                   # .env + .env.db from .env.example (never overwrites)
 make ec_private && make ec_public          # JWT signing keys (gitignored)
 docker network create go_boilerplate_vs_network && docker network create internal_network  # once per host
-docker compose up -d postgres              # Postgres on localhost:5433
-make migrate_up
+docker compose up -d postgres              # Postgres on localhost:5433; a new volume creates the DB roles
+make migrate_up                            # as the migrator (DB_MIGRATE_SOURCE)
 make run                                   # http://localhost:8080
 ```
 
@@ -60,6 +60,17 @@ Every published port (Postgres, Redis, the app) binds `127.0.0.1` only (decision
 proxy is public, nginx on the host proxies to `127.0.0.1:${LOCAL_ADDRESS}`, and people reach the database through an
 SSH tunnel. Behind it, set `TRUSTED_PROXIES` to the Docker gateway address the proxy's requests arrive from (the
 `client_ip` in the access log; that address only, not its network's subnet), or every client shares one IP.
+
+### Database roles
+
+Four Postgres roles (decision 0025), set up by `scripts/postgres/roles.sh`: the superuser (`postgres`, setup and
+emergencies only), `<prefix>_migrator` (owns the schema, runs `make migrate_*` through `DB_MIGRATE_SOURCE`),
+`<prefix>_service` (the app's `DB_SOURCE`: rows only, no `DROP` / `ALTER` / `TRUNCATE`) and `<prefix>_readonly`
+(people's SQL client: `SELECT` only). Their passwords and the superuser live in `.env.db`, which only the Postgres
+container and `make` read, never the app. A new volume runs the script by itself; on a database that already has
+data, run `make db_roles` (safe to repeat: it also rotates a changed password and takes back a privilege granted by
+hand). Outside `development` the app refuses to start when `DB_SOURCE` connects as a superuser, a table owner or a
+role with `BYPASSRLS`.
 
 ### Logging
 

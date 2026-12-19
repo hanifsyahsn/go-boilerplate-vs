@@ -337,6 +337,7 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			t.Setenv("TELEGRAM_CHAT_ID", "")
 			t.Setenv("REDIS_URL", "")
 			t.Setenv("API_KEYS", "")
+			t.Setenv("LOGIN_OTP_TEST_ACCOUNTS", "")
 			t.Setenv("SMTP_USERNAME", "")
 			t.Setenv("SMTP_PASSWORD", "")
 			for k, v := range tc.override {

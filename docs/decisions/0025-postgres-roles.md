@@ -1,0 +1,86 @@
+# 0025 — Postgres roles: an owner for migrations, a least-privilege app role, a read-only role
+
+Status: built (2026-12-20) — `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `docker-compose.yml`,
+`Makefile`, `.env.example`
+
+## Decision
+1. **Four roles.**
+   - `postgres` (the superuser): first setup and emergencies only — never the app, never a day-to-day SQL client.
+   - `<prefix>_migrator`: **owns** every table, sequence, function and type in schema `public`, and is the only role
+     besides the superuser with `CREATE` on it. Runs the migrations (`make migrate_*` through
+     `DB_MIGRATE_SOURCE`), later a CI job. Its DSN is never in the app's environment.
+   - `<prefix>_service`: the app (`DB_SOURCE`). Not superuser, no `BYPASSRLS`; `SELECT / INSERT / UPDATE /
+     DELETE` on the tables, `USAGE, SELECT` on the sequences, nothing on `schema_migrations`. It can't `DROP`,
+     `ALTER`, `TRUNCATE`, disable a trigger, create a table or reset a sequence.
+   - `<prefix>_readonly`: people's SQL client. `SELECT` on the tables (and `schema_migrations`), with
+     **`BYPASSRLS`** so debugging sees every row once row level security is on (0026). Reached only through
+     `127.0.0.1` / an SSH tunnel (0022 item 8). Whole tables by default; withholding secret columns (password and
+     token hashes) with column grants is an option a service may take, not the default — every new secret column
+     would have to be remembered by hand.
+2. **One idempotent script, `scripts/postgres/roles.sh`**, run by the superuser inside the Postgres container. Each
+   run creates the roles that are missing; sets their attributes and passwords (so a re-run rotates a changed
+   password); removes membership between them (a member of the migrator would own the tables too); revokes
+   `CREATE` on `public` from `PUBLIC` and from the service and read-only roles; creates golang-migrate's `schema_migrations` with its own definition when
+   missing (so the version table is the migrator's and outside the default privileges); moves ownership of every
+   object in `public` to the migrator — table by table, never `REASSIGN OWNED BY postgres`, which fails on the
+   system catalogs (sequences owned by a column move with their table, partitions move one by one, extension
+   objects stay); revokes **everything** on the tables and sequences from the service and read-only roles (a
+   hand grant, Postgres 17's `MAINTAIN`, a `GRANT OPTION`) and grants exactly the above, in one transaction; and sets
+   `ALTER DEFAULT PRIVILEGES FOR ROLE <prefix>_migrator`, so every table a later migration creates is the app's
+   to use at once. Passwords reach `psql` through the environment (`\getenv`), never a command line. A prefix
+   other than lowercase letters, digits and `_`, or a missing password, stops it before anything changes.
+3. **Compose**: the Postgres service mounts the script into `/docker-entrypoint-initdb.d` (a fresh volume runs it
+   by itself) and reads **`.env.db`** (gitignored; its template is the last block of `.env.example`, split off by
+   `make env`): `POSTGRES_USER` / `POSTGRES_PASSWORD`,
+   `DB_ROLE_PREFIX`, the three passwords, `DB_MIGRATE_SOURCE`. The app container reads only `.env`, so neither the
+   superuser nor the migrator is in its environment. `make` reads both files. `make db_roles` runs the script on
+   a database that already has data, with `--env-file .env.db` (the container keeps the `.env.db` it was
+   created with, so a changed password reaches the script only this way). `DB_USER` / `DB_PASSWORD` /
+   `DB_SOURCE_LOCAL` are gone from `.env`.
+4. **Startup guard** (`dbrole.Guard`, in `main` after the ping): the app reads its own role's powers —
+   superuser, `BYPASSRLS`, `CREATE` on `public`, owning a table in `public` or being a member of its owner
+   (inheriting or only able to `SET ROLE`). Any of
+   them **stops the app outside `development`**; in `development` it is a warning, so a local database still on
+   the superuser keeps working. A failed check stops the app everywhere.
+
+## Why
+With one owner / superuser role for everything, a SQL injection or a bug in the app can `DROP` / `ALTER` tables,
+disable the `updated_at` triggers, truncate the activity log or mark a migration done. The service role confines
+the app to rows. It is also a prerequisite of row level security (0026): a superuser, a table owner and a role with
+`BYPASSRLS` all skip it. The guard keeps a server from quietly running on the superuser after the switch was
+forgotten — the failure mode this decision exists for.
+
+## Tests
+`TestRolesScript_FreshDatabase_I` (what each role can and can't do after init + migrate, ownership, attributes),
+`TestRolesScript_ExistingDatabase_I` (adopting superuser-owned tables, sequences, a view, a function, an enum, a
+domain; hand grants taken back; a second run changes nothing; a later table is usable at once; password
+rotation), `TestRolesScript_BadInput_I`, `TestGuard_I` (each role against the guard, in and outside
+development, the warning), `TestGuard_CheckFails_U`, `TestCheck_Problems_U`. `testhelper.SetupRolesDB` starts
+Postgres with the script mounted where compose mounts it and migrates as the migrator. The other packages' tests
+keep one superuser connection (seeding and `TRUNCATE` need it).
+
+## Adopting it in a derivative (a running server)
+Rename `go_boilerplate_vs` in the script's comment, the Makefile container name and the example prefix. Then on
+each server (dev first), with the before-state and rollback written down first:
+
+1. Back up the database (`pg_dump`) and note `\du` and the table owners (`\dt`); note which logins exist besides
+   the app's — they keep working (the script doesn't revoke `CONNECT`), but lose `CREATE` on `public`.
+2. Write `.env.db` (new random passwords; `POSTGRES_USER` / `POSTGRES_PASSWORD` = the current superuser; the
+   prefix). In the Postgres service, with per-line edits: add `env_file: .env.db` and the script mount, **remove**
+   `POSTGRES_USER` / `POSTGRES_PASSWORD` from `environment:` (they would override `.env.db`, and become empty
+   once step 5 drops `DB_USER` / `DB_PASSWORD`), and change the healthcheck to `pg_isready -U $${POSTGRES_USER}`.
+   Check with `docker compose config postgres`, then recreate it (`docker compose up -d postgres`; the data volume
+   is untouched) and wait for `healthy`.
+3. Run the script once by hand (`make db_roles`, or `docker exec --env-file .env.db <db> sh
+   /docker-entrypoint-initdb.d/10-roles.sh`).
+4. Point `make migrate_*` at `DB_MIGRATE_SOURCE` and check `make migrate_up` → "no change".
+5. Switch `DB_SOURCE` in `.env` to `<prefix>_service`, remove `DB_USER` / `DB_PASSWORD` / `DB_SOURCE_LOCAL` from
+   `.env`, deploy (recreate). Verify: the app starts (the guard passes), login + one write, the logs show no
+   `permission denied`.
+6. Give people `<prefix>_readonly` (or one login each, created by the superuser `WITH LOGIN BYPASSRLS IN ROLE
+   <prefix>_readonly` — `BYPASSRLS` isn't inherited) instead of the superuser.
+
+Rollback: `DB_SOURCE` back to the old role **and the previous app image** (the new one's guard refuses the
+superuser outside `development`), recreate; ownership can stay with the migrator (the superuser still reads and
+writes everything). The compose edits of step 2 can stay. A derivative that uses another migration table name (`x-migrations-table`)
+changes the script's `schema_migrations` lines to match.
