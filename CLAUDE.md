@@ -287,7 +287,7 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
 - **Go files are LF** (`*.go text eol=lf` in `.gitattributes`): with `core.autocrlf=true` a CRLF checkout fails
   gofmt. Writing a file from Python on Windows emits CRLF — use `newline=''` or the editor tools.
 - **Go version = go.mod `toolchain` + the Dockerfile builder image + the Makefile `RACE_IMAGE`, bumped together**
-  (`go1.26.11` / `golang:1.26.11-alpine` / `golang:1.26.11`). `GOTOOLCHAIN=auto` makes the local `go` download and use the `toolchain` version for
+  (`go1.26.12` / `golang:1.26.12-alpine` / `golang:1.26.12`). `GOTOOLCHAIN=auto` makes the local `go` download and use the `toolchain` version for
   this module only; `build.sh` doesn't pull, so the image is pinned rather than a floating `1.26` tag (which
   reuses whatever is cached on the host). Most `govulncheck` hits are stdlib, fixed only by a newer patch release.
   **A minor bump (1.26 → 1.27) also moves `x/text` to newer Unicode tables** (15 → 17): password NFC and

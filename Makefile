@@ -35,7 +35,7 @@ coverage_report_view:
 # Race detector, always in Docker (decision 0017): -race needs cgo on amd64 / arm64, which a local Go may not
 # have. Debian image (it has gcc) at go.mod's toolchain patch version, bumped with it and the Dockerfile; module
 # and build caches in named volumes. Unit tests only (-short): the integration tests would need the Docker socket.
-RACE_IMAGE ?= golang:1.26.11
+RACE_IMAGE ?= golang:1.26.12
 test_race:
 	MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/src" -w /src \
 		-v go_boilerplate_vs_gomod:/go/pkg/mod -v go_boilerplate_vs_gobuild:/root/.cache/go-build \
