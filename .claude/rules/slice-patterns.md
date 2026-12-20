@@ -129,6 +129,12 @@ func FieldsFromRow(r sqlc.GetNoteByIDRow) NoteFields
 Visibility wider than "owner only" (an approver, an admin, a role) changes `EnsureOwner`, never the rule that
 "can't see it" reads as 404.
 
+**Decision 0024: every route with a resource id proves it.** A service integration case "someone else's X is a
+404, the same answer as a missing one, and untouched" (§7), and the route listed in `noAccessTests`
+(`server/router_access_unit_test.go`) with that case's file and exact name. The router guard fails the build for
+a route with a path parameter that isn't listed, or whose listed case is gone. A role-gated route (`/api/admin`)
+is listed with its router case "… refuses a user (403, the handler never runs)" instead.
+
 ## 2. Create: insert, then read back through the shared query
 
 Used by: `note/create`.
@@ -395,8 +401,21 @@ Route(r.Group("/api"), NewHandler(svc))
   service AppError passes through, plain error → 500. `require.NoError(t, validation.RegisterGinValidators())`
   first.
 - **Service integration test**: each case has an `arrange(t, db, me, other) int64` that seeds; assert both
-  the returned value **and** the stored row (`testhelper.GetX`) — e.g. "someone else's is a 404 *and
-  untouched*", "deleted is a 404 and untouched":
+  the returned value **and** the stored row (`testhelper.GetX`) — e.g. "someone else's is a 404, the same
+  answer as a missing one, *and untouched*", "deleted is a 404 and untouched". Every 404 case also compares its
+  error with the one for an id that was never seeded (decision 0024):
+
+```go
+svc := NewService(NewStore(testDB))
+got, err := svc.Update(context.Background(), id, tc.req, me)
+if !tc.wantCode.IsZero() {
+	// ... the code
+	_, missingErr := svc.Update(context.Background(), testhelper.MissingID, tc.req, me)
+	testhelper.RequireSameAnswer(t, missingErr, err) // status, headers, JSON:API body
+}
+```
+
+  The plain test below:
 
 ```go
 defer testhelper.Truncate(t, testDB)

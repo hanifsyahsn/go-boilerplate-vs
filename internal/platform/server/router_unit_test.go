@@ -114,6 +114,8 @@ func TestNewRouter_U(t *testing.T) {
 		{name: "admin route refuses a user", method: http.MethodGet, path: "/api/admin/users", role: "user", wantCode: http.StatusForbidden},
 		{name: "admin route for an admin", method: http.MethodGet, path: "/api/admin/users", role: "admin",
 			expect: func(h *mocks) { h.adminUser.EXPECT().List(gomock.Any()).Do(ok) }, wantCode: http.StatusTeapot},
+		{name: "admin update user refuses a user (403, the handler never runs)", method: http.MethodPatch, path: "/api/admin/users/2", role: "user",
+			wantCode: http.StatusForbidden},
 		{name: "admin update user", method: http.MethodPatch, path: "/api/admin/users/2", role: "admin",
 			expect: func(h *mocks) { h.adminUser.EXPECT().Update(gomock.Any()).Do(ok) }, wantCode: http.StatusTeapot},
 	}

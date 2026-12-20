@@ -84,7 +84,8 @@ back. `make check_short` (unit tests only) is for iterating; it doesn't replace 
 ### A piece: done checklist, size, review stop (decision 0016)
 
 - **Done, in this order:** `make check` green → `docs/API.md` updated if the API changed → every agreed
-  behaviour has an outcome-asserting test, reported as a behaviour → test mapping → 100% coverage of new,
+  behaviour has an outcome-asserting test, reported as a behaviour → test mapping (a new resource-by-id route:
+  its no-access test, listed in the router guard — decision 0024) → 100% coverage of new,
   non-generated code (`make test_coverage`; coverage supports, the mapping answers "is it safe?"). Only then
   `/code-review`.
 - **One piece = one endpoint, one small feature or one complete bug fix**, with its tests; it builds and passes
@@ -217,6 +218,8 @@ Rules:
    into `guarded` (the general per-IP limit), or `limited` when it touches credentials or sends email — only one
    that runs automatically per tab (like refresh) goes straight into `public` (see `auth.md`).
 5. Tests: handler unit (MockS), service unit (MockQuerier / MockStoreI), service integration (real Postgres).
+   A route with a resource id: its no-access case (404, `testhelper.RequireSameAnswer` against a missing id,
+   nothing changed) listed in `noAccessTests` (`server/router_access_unit_test.go`) — decision 0024.
 
 ### Config
 

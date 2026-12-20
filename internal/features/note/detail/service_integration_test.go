@@ -29,7 +29,7 @@ func TestService_Get_I(t *testing.T) {
 			},
 		},
 		{
-			name: "someone else's note is a 404",
+			name: "someone else's note is a 404, the same answer as a missing one",
 			arrange: func(t *testing.T, db *sql.DB, me, other int64) int64 {
 				return testhelper.SeedNote(t, db, testhelper.SeedNoteParams{CreatedBy: other})
 			},
@@ -44,7 +44,7 @@ func TestService_Get_I(t *testing.T) {
 		},
 		{
 			name:     "a missing note is a 404",
-			arrange:  func(t *testing.T, db *sql.DB, me, other int64) int64 { return 999 },
+			arrange:  func(t *testing.T, db *sql.DB, me, other int64) int64 { return testhelper.MissingID - 1 },
 			wantCode: apperror.CodeNotFound,
 		},
 	}
@@ -56,11 +56,15 @@ func TestService_Get_I(t *testing.T) {
 			other := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{})
 			id := tc.arrange(t, testDB, me, other)
 
-			got, err := NewService(notesharedsqlc.New(testDB)).Get(context.Background(), id, me)
+			svc := NewService(notesharedsqlc.New(testDB))
+			got, err := svc.Get(context.Background(), id, me)
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)
 				require.Equal(t, tc.wantCode, appErr.Code)
+				// Decision 0024: the answer can't tell the note exists.
+				_, missingErr := svc.Get(context.Background(), testhelper.MissingID, me)
+				testhelper.RequireSameAnswer(t, missingErr, err)
 				return
 			}
 			require.NoError(t, err)

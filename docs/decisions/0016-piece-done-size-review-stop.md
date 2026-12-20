@@ -11,6 +11,7 @@ Extends 0014 (`make check` after coding).
 2. **`docs/API.md`** is updated when the piece changes the API (the frontend reads it).
 3. **Every agreed behaviour** (each decision, each edge case) has a test that **asserts the outcome** — state,
    response, side effects — named after the behaviour; the author reports the behaviour → test mapping.
+   A new resource-by-id route also has its no-access test, listed in the router guard (0024, added 2026-12-20).
 4. **100% coverage of the new, non-generated code** (`make test_coverage`, then `go tool cover -func coverage.out`
    for the touched files). Coverage is supporting evidence; the mapping in 3 is the answer to "is it safe?".
 

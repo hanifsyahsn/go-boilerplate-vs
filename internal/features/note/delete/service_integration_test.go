@@ -29,7 +29,7 @@ func TestService_Delete_I(t *testing.T) {
 			wantDeleted: true,
 		},
 		{
-			name: "someone else's note is a 404 and kept",
+			name: "someone else's note is a 404, the same answer as a missing one, and kept",
 			arrange: func(t *testing.T, db *sql.DB, me, other int64) int64 {
 				return testhelper.SeedNote(t, db, testhelper.SeedNoteParams{CreatedBy: other})
 			},
@@ -52,11 +52,14 @@ func TestService_Delete_I(t *testing.T) {
 			other := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{})
 			id := tc.arrange(t, testDB, me, other)
 
-			err := NewService(NewStore(testDB)).Delete(context.Background(), id, me)
+			svc := NewService(NewStore(testDB))
+			err := svc.Delete(context.Background(), id, me)
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)
 				require.Equal(t, tc.wantCode, appErr.Code)
+				// Decision 0024: the answer can't tell the note exists.
+				testhelper.RequireSameAnswer(t, svc.Delete(context.Background(), testhelper.MissingID, me), err)
 			} else {
 				require.NoError(t, err)
 			}

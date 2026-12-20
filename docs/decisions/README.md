@@ -32,6 +32,7 @@ discussion, open points marked in the file.
 | [0021](0021-allowed-origins-required.md) | `ALLOWED_ORIGINS` required outside development; `none` for a service without browser callers | built |
 | [0022](0022-compose-build-deploy.md) | Compose, build and deploy: `APP_VERSION` / `VERSION` split, json-file log rotation, external networks, Redis service; amended: keys out of the build + owned by uid 10001, every port on `127.0.0.1` | built |
 | [0023](0023-login-otp.md) | Login OTP: a 6-digit email code after every password login, no off switch; fixed codes for test accounts from env | built |
+| [0024](0024-no-access-404.md) | Every resource-by-id route has a "no access → 404, the same answer as a missing id, nothing changed" test; a router test guards that none is missing | built |
 | [0025](0025-postgres-roles.md) | Postgres roles: the migrator owns the schema, the app runs as a rows-only service role, a read-only role for people; idempotent roles script, `.env.db`, startup guard | built |
 
 The list of derivatives, where each decision came from and the adoption tracker are kept out of this public repo,

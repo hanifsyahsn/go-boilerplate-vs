@@ -45,7 +45,7 @@ func TestService_Update_I(t *testing.T) {
 			wantBody:  "text",
 		},
 		{
-			name: "someone else's note is a 404 and untouched",
+			name: "someone else's note is a 404, the same answer as a missing one, and untouched",
 			req:  both,
 			arrange: func(t *testing.T, db *sql.DB, me, other int64) int64 {
 				return testhelper.SeedNote(t, db, testhelper.SeedNoteParams{Title: "Old", Body: "old", CreatedBy: other})
@@ -73,11 +73,15 @@ func TestService_Update_I(t *testing.T) {
 			other := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{})
 			id := tc.arrange(t, testDB, me, other)
 
-			got, err := NewService(NewStore(testDB)).Update(context.Background(), id, tc.req, me)
+			svc := NewService(NewStore(testDB))
+			got, err := svc.Update(context.Background(), id, tc.req, me)
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)
 				require.Equal(t, tc.wantCode, appErr.Code)
+				// Decision 0024: the answer can't tell the note exists.
+				_, missingErr := svc.Update(context.Background(), testhelper.MissingID, tc.req, me)
+				testhelper.RequireSameAnswer(t, missingErr, err)
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, tc.wantTitle, got.Title)

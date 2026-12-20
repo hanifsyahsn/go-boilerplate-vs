@@ -36,7 +36,7 @@ func TestService_Revoke_I(t *testing.T) {
 			wantReason: authshared.RevokeReasonSignedOutRemotely,
 		},
 		{
-			name: "another user's session is a 404 and stays live",
+			name: "another user's session is a 404, the same answer as a missing one, and stays live",
 			arrange: func(t *testing.T, _, other int64) (uuid.UUID, uuid.UUID) {
 				token := uuid.New()
 				return testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: token, UserID: other}), token
@@ -80,11 +80,14 @@ func TestService_Revoke_I(t *testing.T) {
 			mySession := testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: mine, UserID: me})
 			family, token := tc.arrange(t, me, other)
 
-			err := NewService(NewStore(testDB)).Revoke(context.Background(), me, family.String())
+			svc := NewService(NewStore(testDB))
+			err := svc.Revoke(context.Background(), me, family.String())
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)
 				require.Equal(t, tc.wantCode, appErr.Code)
+				// Decision 0024: the answer can't tell the session exists.
+				testhelper.RequireSameAnswer(t, svc.Revoke(context.Background(), me, uuid.NewString()), err)
 			} else {
 				require.NoError(t, err)
 				require.True(t, testhelper.GetRefreshToken(t, testDB, token).RevokedAt.Valid, "the session's refresh token is revoked")
@@ -93,6 +96,8 @@ func TestService_Revoke_I(t *testing.T) {
 			session := testhelper.GetSession(t, testDB, family)
 			require.Equal(t, tc.wantReason, session.RevokeReason.String)
 			require.Equal(t, tc.wantReason != "", session.RevokedAt.Valid)
+			require.Equal(t, tc.wantReason != "", testhelper.GetRefreshToken(t, testDB, token).RevokedAt.Valid,
+				"the target's refresh token is revoked only with its session")
 			require.False(t, testhelper.GetSession(t, testDB, mySession).RevokedAt.Valid, "the caller's other session is untouched")
 			require.False(t, testhelper.GetRefreshToken(t, testDB, mine).RevokedAt.Valid)
 		})
