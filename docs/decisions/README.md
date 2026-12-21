@@ -34,6 +34,7 @@ discussion, open points marked in the file.
 | [0023](0023-login-otp.md) | Login OTP: a 6-digit email code after every password login, no off switch; fixed codes for test accounts from env | built |
 | [0024](0024-no-access-404.md) | Every resource-by-id route has a "no access → 404, the same answer as a missing id, nothing changed" test; a router test guards that none is missing | built |
 | [0025](0025-postgres-roles.md) | Postgres roles: the migrator owns the schema, the app runs as a rows-only service role, a read-only role for people; idempotent roles script, `.env.db`, startup guard | built |
+| [0027](0027-security-headers.md) | Security response headers on every answer (`nosniff`, no framing, CSP `default-src 'none'`, `no-referrer`, `Cache-Control: no-store`); HSTS at the reverse proxy | built |
 
 The list of derivatives, where each decision came from and the adoption tracker are kept out of this public repo,
 in a gitignored `DERIVATIVES.local.md` next to this file on the maintainer's machine.

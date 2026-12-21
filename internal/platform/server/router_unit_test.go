@@ -156,6 +156,9 @@ func TestNewRouter_U(t *testing.T) {
 
 			require.Equal(t, tc.wantCode, w.Code, w.Body.String())
 			require.NotEmpty(t, w.Header().Get("X-Request-ID"), "every response carries a request id")
+			for name, want := range wantSecurityHeaders {
+				require.Equal(t, want, w.Header().Get(name), "every response carries %s (decision 0027)", name)
+			}
 			if tc.wantCode != http.StatusTeapot {
 				require.Equal(t, jsonapi.MediaType, w.Header().Get("Content-Type"))
 			}
@@ -164,6 +167,16 @@ func TestNewRouter_U(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wantSecurityHeaders is decision 0027: every answer of the router, public,
+// authenticated, error or panic, carries these.
+var wantSecurityHeaders = map[string]string{
+	"X-Content-Type-Options":  "nosniff",
+	"X-Frame-Options":         "DENY",
+	"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+	"Referrer-Policy":         "no-referrer",
+	"Cache-Control":           "no-store",
 }
 
 // TestNewRouter_Security_U pins the base protection: register and login share
@@ -394,6 +407,9 @@ func TestNewRouter_CORS_U(t *testing.T) {
 			}
 			require.Equal(t, tc.wantOrigin, w.Header().Get("Access-Control-Allow-Origin"))
 			require.NotEmpty(t, w.Header().Get("X-Request-ID"), "CORS runs after RequestID")
+			for name, want := range wantSecurityHeaders {
+				require.Equal(t, want, w.Header().Get(name), "a CORS answer, a preflight included, carries %s (decision 0027)", name)
+			}
 		})
 	}
 }

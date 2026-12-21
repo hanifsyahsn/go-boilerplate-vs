@@ -19,11 +19,15 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
 
 ### Request flow
 
-0. Every route (404 / 405 / panic included) runs `RequestID` → `AccessLog` → `ActivityLog` (see logging.md) →
-   recovery → `CORS`; the engine trusts only
+0. Every route (404 / 405 / panic included) runs `RequestID` → `SecurityHeaders` → `AccessLog` → `ActivityLog`
+   (see logging.md) → recovery → `CORS`; the engine trusts only
    `TRUSTED_PROXIES` for the client IP (see auth.md *Rate limits and the client IP*). `RequestID` keeps an
    incoming `X-Request-ID` matching `^[A-Za-z0-9._:-]{1,128}$`, else makes a UUID, and sets it on the response
-   header (before the handlers), in the gin context (`requestid.Key`) and in the request context. `AccessLog`
+   header (before the handlers), in the gin context (`requestid.Key`) and in the request context.
+   `SecurityHeaders` (decision 0027) sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+   `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Referrer-Policy: no-referrer` and
+   `Cache-Control: no-store` before the handlers, on every answer; a handler that must differ (a cacheable public
+   file) sets its own value on purpose. HSTS is the reverse proxy's. `AccessLog`
    writes one `request` record (method, path, status, latency_ms, client_ip, bytes; `user_id` comes from the
    handler once auth has put the caller on the request context): warn with `cancelled=true` when the client went away (request context cancelled), else error
    for a 5xx, info for the rest.

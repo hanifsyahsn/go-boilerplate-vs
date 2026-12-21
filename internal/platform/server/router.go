@@ -119,10 +119,11 @@ func GinMode(environment string) string {
 //	authed   AccessTokenMiddleware (any active user)
 //	/admin   AccessTokenMiddleware + RequireRole(admin)
 //
-// Every route (404 / 405 / panic included) runs RequestID → AccessLog →
-// ActivityLog (when Security.ActivityRecorder is set) → recovery → CORS first, so every response carries X-Request-ID and gets one
-// access log record, and a browser preflight (an OPTIONS no route declares)
-// is answered by CORS instead of a 405.
+// Every route (404 / 405 / panic included) runs RequestID → SecurityHeaders →
+// AccessLog → ActivityLog (when Security.ActivityRecorder is set) → recovery →
+// CORS first, so every response carries X-Request-ID and the security headers
+// (decision 0027) and gets one access log record, and a browser preflight (an
+// OPTIONS no route declares) is answered by CORS instead of a 405.
 //
 // There's also an unauthenticated GET /healthz liveness probe that reports the build
 // version. Unknown routes (404), a wrong method (405) and a panic (500) answer
@@ -148,7 +149,7 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 	if err := r.SetTrustedProxies(trusted); err != nil {
 		return nil, fmt.Errorf("server.NewRouter(): trusted proxies: %w", err)
 	}
-	r.Use(middleware.RequestID(), middleware.AccessLog())
+	r.Use(middleware.RequestID(), middleware.SecurityHeaders(), middleware.AccessLog())
 	if !isNil(sec.ActivityRecorder) {
 		// Outside recovery, so a panic is recorded as the 500 it became.
 		r.Use(middleware.ActivityLog(sec.ActivityRecorder))

@@ -9,6 +9,8 @@ tokens), a personal **notes** CRUD, and a small admin user directory. The whole 
 - **Media type:** `application/vnd.api+json` for every request body and every response — see
   [Content negotiation](#content-negotiation).
 - **Request id:** every response carries an `X-Request-ID` header — see [Request ids](#request-ids).
+- **Security headers:** every response is `Cache-Control: no-store` and carries the browser security
+  headers — see [Security headers](#security-headers).
 
 ---
 
@@ -774,6 +776,23 @@ curl -i "$BASE/api/notes/999" -H "Authorization: Bearer $TOKEN"
 # HTTP/1.1 404 Not Found
 # X-Request-ID: 3f2a9c1e-7b4d-4e0a-9f1b-2c3d4e5f6a7b
 ```
+
+### Security headers
+
+**Every response** — success, error, `404` / `405`, a crash, a CORS preflight, `/healthz` — carries:
+
+| Header | Value |
+| --- | --- |
+| `Cache-Control` | `no-store` |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `DENY` |
+| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` |
+| `Referrer-Policy` | `no-referrer` |
+
+- **Nothing is cached**, by the browser or a proxy: every `GET` reaches the server. A client that wants to
+  avoid repeat calls keeps the data in its own state (or a query cache), not the HTTP cache.
+- The API's answers can't be framed, and one opened in a tab runs nothing.
+- `Strict-Transport-Security` (HSTS) is sent by the reverse proxy in front of the API, where TLS ends.
 
 ### Validation error
 
