@@ -126,8 +126,8 @@ func GinMode(environment string) string {
 // OPTIONS no route declares) is answered by CORS instead of a 405.
 //
 // There's also an unauthenticated GET /healthz liveness probe that reports the build
-// version. Unknown routes (404), a wrong method (405) and a panic (500) answer
-// with JSON:API errors too.
+// version. Unknown routes (404, a trailing "/" included: never redirected), a
+// wrong method (405) and a panic (500) answer with JSON:API errors too.
 //
 // It fails on a Security it can't apply: a TrustedProxies entry gin rejects,
 // or no AuthIPLimit / PublicIPLimit.
@@ -161,6 +161,11 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 		c.Abort()
 	}), middleware.CORS(sec.AllowedOrigins))
 	r.HandleMethodNotAllowed = true
+	// gin answers a path with an extra or missing "/" with a bare 301 / 307
+	// written before any middleware runs: no security headers, no request id,
+	// no log record. Off, it is the JSON:API 404 of an unknown route (decision
+	// 0027).
+	r.RedirectTrailingSlash = false
 	r.NoRoute(func(c *gin.Context) {
 		jsonapi.WriteError(c.Writer, apperror.CodeNotFound, "That resource doesn't exist.", nil)
 	})

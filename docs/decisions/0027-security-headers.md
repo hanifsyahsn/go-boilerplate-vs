@@ -1,6 +1,7 @@
 # 0027 — Security response headers on every answer
 
-Status: built (2026-12-20) — `middleware.SecurityHeaders`, mounted in `server.NewRouter`
+Status: built (2026-12-20) — `middleware.SecurityHeaders`, mounted in `server.NewRouter`; amended 2026-12-21
+(item 6, no trailing-slash redirect)
 
 ## Decision
 1. **Every answer of the API** — `/api` and `/healthz`, success or error, 404 / 405, a panic's 500, a CORS
@@ -32,6 +33,12 @@ Status: built (2026-12-20) — `middleware.SecurityHeaders`, mounted in `server.
    to undo).
 5. **Out of scope:** a web front end's own CSP (its inline SSR scripts, service worker, fonts) is decided in the
    front end, not here. These headers cover the API's answers only.
+6. **No trailing-slash redirect** (amended 2026-12-21): `server.NewRouter` sets `RedirectTrailingSlash = false`.
+   gin's default answers a path with an extra or missing `/` (`GET /api/notes/`) with a bare 301 (307 for other
+   methods), written before any middleware runs: no security headers, no `X-Request-ID`, no access or activity log
+   record, no JSON:API body, and a 301 is cacheable by default. Off, such a path is the JSON:API 404 of an unknown
+   route, with everything an answer carries. A client calling a path with a stray `/` now sees the 404 instead of
+   being redirected silently. `RedirectFixedPath` stays off (gin's default).
 
 ## Why
 The API had no security response headers. Its answers are JSON for scripts, but a browser can still be pointed at
@@ -44,10 +51,13 @@ route can forget them.
 `TestSecurityHeaders_U` (each header with its exact value, once: on a success, an aborted error, an unknown route,
 a panic; a handler's own `Cache-Control` replaces `no-store`), `TestNewRouter_U` (every case — public,
 authenticated, admin, 404, 405, 415, panic, `/healthz` — asserts all five), `TestNewRouter_CORS_U` (a preflight
-carries them).
+carries them); the trailing-slash cases of `TestNewRouter_U` (`GET /api/notes/`, `POST /api/auth/login/`,
+`GET /healthz/` → JSON:API 404 with every header, item 6).
 
 ## Adopting it in a derivative
 Copy `middleware/security_headers.go` (+ its unit test) and mount it right after `RequestID` on the engine. Check
 first for an endpoint that relies on caching (a public file, an image proxy) or is meant to be framed, and give it
 its own value in its handler. Add the HSTS line to the server's nginx if it isn't there yet (step 2 of the deploy
-order).
+order). For item 6, check first that no client (a front end, a mobile app, a partner, an nginx `proxy_pass` with a
+trailing `/`) calls a path with a stray `/` and relies on the redirect: grep the **reverse proxy's** (nginx) access log for
+`301` / `307` from the API — the API's own access log never saw them (gin answers before `AccessLog` runs).

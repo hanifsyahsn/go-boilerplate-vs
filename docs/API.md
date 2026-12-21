@@ -905,7 +905,7 @@ The links keep the request's other parameters (filters, sort, fields) — follow
 | `invalid_challenge` | 422 | Login step 2 / resend: the challenge can't take a code any more (expired, used, ended by a newer login or a password reset / change, 5 wrong codes) → back to the password step |
 | `resend_limit_reached` | 422 | Login code resend: the 3 resends of this login are used; the last code still works until it expires |
 | `forbidden` | 403 | Not an admin on `/api/admin`; a client-generated id, a relationship or a read-only attribute in the body |
-| `not_found` | 404 | Unknown route; a missing / deleted / **someone else's** note; a non-numeric path id |
+| `not_found` | 404 | Unknown route — a path with an extra or missing trailing `/` included (`/api/notes/`): never redirected; a missing / deleted / **someone else's** note; a non-numeric path id |
 | `method_not_allowed` | 405 | e.g. `PUT /api/notes/1` (updates are `PATCH`) |
 | `not_acceptable` | 406 | See [Content negotiation](#content-negotiation) |
 | `conflict` | 409 | Email already registered; wrong resource `type`; body `id` ≠ URL id; an admin deactivating themselves |
