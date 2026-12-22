@@ -54,7 +54,9 @@ Bump `VERSION` before building. Two variables: `APP_VERSION` is baked into the b
 shown by `GET /healthz`; `dev` when the image wasn't built by `build.sh`), `VERSION` is only the image tag (a dev
 server may use `latest`). On the host running the app in compose, `DB_SOURCE` / `REDIS_URL` in `.env` point at
 `postgres` / `redis` (see `.env.example`). Every container logs to `json-file`, 50 MB × 15 files. Run the migrations
-(`make migrate_up`) before deploying a release that adds one.
+(`make migrate_up`) before deploying a release that adds one. Before building a production release, `make sec
+SEC_PASSWORD=imsureitislocal` on that commit must be green (decision 0002: also at least monthly and after a
+dependency or toolchain bump).
 
 Every published port (Postgres, Redis, the app) binds `127.0.0.1` only (decision 0022 item 8): only the reverse
 proxy is public, nginx on the host proxies to `127.0.0.1:${LOCAL_ADDRESS}`, and people reach the database through an

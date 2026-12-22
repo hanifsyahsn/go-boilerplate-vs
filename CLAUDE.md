@@ -275,7 +275,9 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   `ENVIRONMENT` can't be the switch: laptops and the dev server both run `development`. A server gains nothing
   from the scan (same source) and would pay CPU, outbound calls and `.env` secrets exported to the tools. Never
   put `SEC_PASSWORD` in `.env` / `.env.example`.
-- **Security scan (`make sec`) stays green.** A finding is fixed, or — when it's a false positive — silenced on
+- **Security scan (`make sec`) stays green**, and runs before every production release (on that commit, before the
+  build), at least monthly on `master` and after a dependency / toolchain bump (decision 0002, amended 2026-12-22); a
+  govulncheck hit with no fixed version blocks the release unless the maintainer accepts it in the release ticket. A finding is fixed, or — when it's a false positive — silenced on
   its own line with the reason: `// #nosec G101 -- a cookie name, not a credential`,
   `// nosemgrep: <rule-id>` on the line before; a gitleaks finding in history → its exact fingerprint in
   `.gitleaksignore` with the reason. Never a blanket exclude. Current ones: the cookie names, the login, API-key and

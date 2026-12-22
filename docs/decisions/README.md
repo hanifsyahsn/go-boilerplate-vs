@@ -10,7 +10,7 @@ discussion, open points marked in the file.
 | # | Decision | Status here |
 |---|---|---|
 | [0001](0001-decision-log-and-propagation.md) | Decision log + propagation to derivatives | built |
-| [0002](0002-baseline.md) | Baseline: what every derivative follows from the boilerplate today | built |
+| [0002](0002-baseline.md) | Baseline: what every derivative follows from the boilerplate today; amended: `make sec` before every production release, at least monthly and after a bump | built |
 | [0003](0003-rate-limit.md) | Rate limit: `Limiter` interface, token bucket, optional Redis | built |
 | [0004](0004-csrf-origin-guard.md) | CSRF `OriginGuard` | built |
 | [0005](0005-cleanup-worker.md) | Worker that deletes expired rows | built |

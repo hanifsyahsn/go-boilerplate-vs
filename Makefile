@@ -88,7 +88,8 @@ migrate_down1:
 migrate_dirty:
 	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" force $(SEQ)
 
-# Security scans (base security; run before a release). LOCAL ONLY: it runs only
+# Security scans (base security). When (decision 0002): before every production release, on the
+# commit being released; at least monthly on master; after a dependency or toolchain bump. LOCAL ONLY: it runs only
 # with the confirmation typed on the command line —
 #     make sec SEC_PASSWORD=imsureitislocal
 # A value from .env or the environment is refused (origin must be "command line"),
