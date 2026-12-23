@@ -6,11 +6,13 @@
 //	go run ./cmd/testaccount -email qa@app.test -name "QA" < password.txt
 //
 // The password is the first line of standard input (never a flag: flags land
-// in the shell history), with the same rules as registration.
+// in the shell history), with the same rules as registration. At a terminal
+// it is asked for twice and never echoed, so it stays out of the scrollback.
 package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -27,6 +29,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/lib/pq"
+	"golang.org/x/term"
 )
 
 const (
@@ -40,10 +43,46 @@ func main() {
 	name := flag.String("name", "Test account", "the account's display name")
 	flag.Parse()
 
-	if err := start(*email, *name, os.Stdin, os.Stdout); err != nil {
+	fd := int(os.Stdin.Fd()) // #nosec G115 -- a file descriptor, small on every platform term supports
+	in, err := passwordInput(os.Stdin, fd, term.IsTerminal, term.ReadPassword, os.Stderr)
+	if err == nil {
+		err = start(*email, *name, in, os.Stdout)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "testaccount:", err)
 		os.Exit(1)
 	}
+}
+
+// passwordInput is where run reads the password: piped standard input as it
+// is, or, at a terminal, a hidden prompt (term.ReadPassword: nothing echoed)
+// asked twice, since a typo nobody saw would make an account nobody can sign
+// in to. The prompts go to prompt (stderr), never to the entry's output.
+func passwordInput(stdin io.Reader, fd int, isTerminal func(int) bool, readPassword func(int) ([]byte, error), prompt io.Writer) (io.Reader, error) {
+	if !isTerminal(fd) {
+		return stdin, nil
+	}
+	ask := func(label string) ([]byte, error) {
+		_, _ = fmt.Fprint(prompt, label)
+		pw, err := readPassword(fd)
+		_, _ = fmt.Fprintln(prompt) // the Enter typed wasn't echoed either
+		if err != nil {
+			return nil, fmt.Errorf("read the password: %w", err)
+		}
+		return pw, nil
+	}
+	first, err := ask("Password: ")
+	if err != nil {
+		return nil, err
+	}
+	again, err := ask("Password again: ")
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(first, again) {
+		return nil, errors.New("the two passwords don't match")
+	}
+	return bytes.NewReader(append(first, '\n')), nil
 }
 
 // start loads the config (.env, then the environment), opens the database and

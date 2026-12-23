@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,6 +54,7 @@ import (
 	sessionrevoke "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/revoke"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	middlewaresqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
@@ -203,21 +205,78 @@ var codeIn = regexp.MustCompile(`code is (\d{6})\.`)
 func (c apiClient) loginWith(email, password string) (access, refresh string) {
 	c.t.Helper()
 
+	challengeToken, code := c.startLoginWith(email, password)
+	res := c.do(http.MethodPost, "/api/auth/login-otp-verifications", verifyBody(challengeToken, code), "")
+	require.Equal(c.t, http.StatusOK, res.Code, "verify: %v", res.Body)
+	meta := res.Body["meta"].(map[string]any)
+	return meta["access_token"].(string), meta["refresh_token"].(string)
+}
+
+// startLogin is login step 1 with the seeded default password: the challenge
+// token (202) and the code from the email.
+func (c apiClient) startLogin(email string) (challengeToken, code string) {
+	c.t.Helper()
+	return c.startLoginWith(email, testhelper.DefaultPassword)
+}
+
+func (c apiClient) startLoginWith(email, password string) (challengeToken, code string) {
+	c.t.Helper()
+
 	res := c.do(http.MethodPost, "/api/auth/login",
 		`{"data":{"type":"sessions","attributes":{"email":"`+email+`","password":"`+password+`"}}}`, "")
 	require.Equal(c.t, http.StatusAccepted, res.Code, "login: %v", res.Body)
-	challengeToken := dataAttr(c.t, res, "challenge_token").(string)
+	return dataAttr(c.t, res, "challenge_token").(string), c.lastCode()
+}
+
+// lastCode is the code of the last email sent, which must be a sign-in code.
+func (c apiClient) lastCode() string {
+	c.t.Helper()
 	sent := c.mail.Sent()
 	last := sent[len(sent)-1]
 	require.Equal(c.t, "Your sign-in code", last.Subject)
 	code := codeIn.FindStringSubmatch(last.Text)
 	require.Len(c.t, code, 2, "the email carries the code")
+	return code[1]
+}
 
-	res = c.do(http.MethodPost, "/api/auth/login-otp-verifications",
-		`{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"`+challengeToken+`","code":"`+code[1]+`"}}}`, "")
-	require.Equal(c.t, http.StatusOK, res.Code, "verify: %v", res.Body)
-	meta := res.Body["meta"].(map[string]any)
-	return meta["access_token"].(string), meta["refresh_token"].(string)
+func verifyBody(challengeToken, code string) string {
+	return `{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"` + challengeToken + `","code":"` + code + `"}}}`
+}
+
+func resendBody(challengeToken string) string {
+	return `{"data":{"type":"login-otp-resends","attributes":{"challenge_token":"` + challengeToken + `"}}}`
+}
+
+// send is do without require: safe from a goroutine other than the test's.
+func (c apiClient) send(path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Accept", "application/vnd.api+json")
+	req.Header.Set("Content-Type", "application/vnd.api+json")
+	rec := httptest.NewRecorder()
+	c.router.ServeHTTP(rec, req)
+	return rec
+}
+
+// errorCode reads errors[0].code.
+func errorCode(t *testing.T, res apiResponse) string {
+	t.Helper()
+	return res.Body["errors"].([]any)[0].(map[string]any)["code"].(string)
+}
+
+// drainActivity writes what the shared recorder has queued and empties the
+// activity table, so a case starts from no rows.
+func drainActivity(t *testing.T, activity *activitylog.Recorder) {
+	t.Helper()
+	flushActivity(activity)
+	_, err := testDB.Exec(`TRUNCATE TABLE api_activity_logs`)
+	require.NoError(t, err)
+}
+
+// flushActivity writes what the recorder has queued, then returns.
+func flushActivity(activity *activitylog.Recorder) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	activity.Run(ctx)
 }
 
 // errorDetail reads errors[0].detail.
@@ -523,20 +582,14 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 			run: func(t *testing.T, c apiClient) {
 				// The recorder is shared by every case: write what earlier cases
 				// queued, then start from an empty table.
-				drained, cancelDrain := context.WithCancel(context.Background())
-				cancelDrain()
-				activity.Run(drained)
-				_, err := testDB.Exec(`TRUNCATE TABLE api_activity_logs`)
-				require.NoError(t, err)
+				drainActivity(t, activity)
 
 				userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
 				token := c.login("jane@example.com")
 				require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/api/me", "", token).Code)
 				require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, "/api/nope?secret=1", "", "").Code)
 
-				ctx, cancel := context.WithCancel(context.Background())
-				cancel()
-				activity.Run(ctx) // drains and writes what was recorded, then returns
+				flushActivity(activity) // drains and writes what was recorded, then returns
 
 				rows, err := testDB.Query(`SELECT method, route, path, status, user_id, session_id IS NOT NULL FROM api_activity_logs ORDER BY id`)
 				require.NoError(t, err)
@@ -664,6 +717,144 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 				res = c.do(http.MethodPost, "/api/auth/login-otp-verifications",
 					`{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"`+challengeToken+`","code":"`+code+`"}}}`, "")
 				require.Equal(t, http.StatusOK, res.Code)
+			},
+		},
+		{
+			name: "a login challenge opened before a password reset is dead: its code and its resend are a 422 invalid_challenge",
+			run: func(t *testing.T, c apiClient) {
+				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
+				challengeToken, code := c.startLogin("jane@example.com")
+
+				res := c.do(http.MethodPost, "/api/auth/password-reset-requests",
+					`{"data":{"type":"password-reset-requests","attributes":{"email":"jane@example.com"}}}`, "")
+				require.Equal(t, http.StatusAccepted, res.Code, "request: %v", res.Body)
+				sent := mail.Sent()
+				_, afterToken, _ := strings.Cut(sent[len(sent)-1].Text, "token=")
+				token, _, _ := strings.Cut(afterToken, "\n")
+				res = c.do(http.MethodPost, "/api/auth/password-resets",
+					`{"data":{"type":"password-resets","attributes":{"token":"`+token+`","password":"N3w-Passw0rd"}}}`, "")
+				require.Equal(t, http.StatusNoContent, res.Code, "reset: %v", res.Body)
+				mailsAfterReset := len(mail.Sent())
+
+				res = c.do(http.MethodPost, "/api/auth/login-otp-verifications", verifyBody(challengeToken, code), "")
+				require.Equal(t, http.StatusUnprocessableEntity, res.Code, "verify: %v", res.Body)
+				require.Equal(t, "invalid_challenge", errorCode(t, res), "the old password's code no longer signs in")
+				res = c.do(http.MethodPost, "/api/auth/login-otp-resends", resendBody(challengeToken), "")
+				require.Equal(t, http.StatusUnprocessableEntity, res.Code, "resend: %v", res.Body)
+				require.Equal(t, "invalid_challenge", errorCode(t, res), "nor can it ask for a new one")
+				require.Len(t, mail.Sent(), mailsAfterReset, "no code sent")
+				require.Equal(t, 0, testhelper.CountRows(t, testDB, "auth_sessions"), "nobody signed in")
+			},
+		},
+		{
+			name: "a password change ends the login challenge open on another device: its code and its resend are a 422 invalid_challenge",
+			run: func(t *testing.T, c apiClient) {
+				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
+				laptop := c.login("jane@example.com")
+				challengeToken, code := c.startLogin("jane@example.com") // a second device, mid-login
+
+				res := c.do(http.MethodPost, "/api/auth/password-changes",
+					`{"data":{"type":"password-changes","attributes":{"current_password":"`+testhelper.DefaultPassword+`","password":"N3w-Passw0rd"}}}`, laptop)
+				require.Equal(t, http.StatusNoContent, res.Code, "change: %v", res.Body)
+
+				res = c.do(http.MethodPost, "/api/auth/login-otp-verifications", verifyBody(challengeToken, code), "")
+				require.Equal(t, http.StatusUnprocessableEntity, res.Code, "verify: %v", res.Body)
+				require.Equal(t, "invalid_challenge", errorCode(t, res))
+				res = c.do(http.MethodPost, "/api/auth/login-otp-resends", resendBody(challengeToken), "")
+				require.Equal(t, http.StatusUnprocessableEntity, res.Code, "resend: %v", res.Body)
+				require.Equal(t, "invalid_challenge", errorCode(t, res))
+				require.Equal(t, 1, testhelper.CountRows(t, testDB, "auth_sessions"), "only the laptop is signed in")
+			},
+		},
+		{
+			name: "a verification and a resend of one challenge at once: exactly one wins, and only the code stored last signs in",
+			run: func(t *testing.T, c apiClient) {
+				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
+				wins := map[string]int{}
+				for range 10 {
+					challengeToken, oldCode := c.startLogin("jane@example.com") // supersedes the last round's
+					// Past the 60 s resend wait, so the resend can win.
+					_, err := testDB.Exec(`UPDATE login_otps SET last_sent_at = now() - interval '2 minutes' WHERE ended_at IS NULL`)
+					require.NoError(t, err)
+					mailsBefore := len(mail.Sent())
+					sessionsBefore := testhelper.CountRows(t, testDB, "auth_sessions")
+
+					var verify, resend *httptest.ResponseRecorder
+					start := make(chan struct{})
+					var wg sync.WaitGroup
+					wg.Go(func() {
+						<-start
+						verify = c.send("/api/auth/login-otp-verifications", verifyBody(challengeToken, oldCode))
+					})
+					wg.Go(func() {
+						<-start
+						resend = c.send("/api/auth/login-otp-resends", resendBody(challengeToken))
+					})
+					close(start)
+					wg.Wait()
+
+					switch {
+					case resend.Code == http.StatusOK:
+						wins["resend"]++
+						newCode := c.lastCode()
+						require.Len(t, mail.Sent(), mailsBefore+1, "the resend sent one code")
+						if newCode != oldCode { // a one-in-a-million repeat of the same code would verify
+							require.Equal(t, http.StatusUnprocessableEntity, verify.Code, "the replaced code lost: %s", verify.Body)
+							require.Contains(t, verify.Body.String(), `"code":"wrong_code"`)
+							require.Equal(t, sessionsBefore, testhelper.CountRows(t, testDB, "auth_sessions"))
+							res := c.do(http.MethodPost, "/api/auth/login-otp-verifications", verifyBody(challengeToken, newCode), "")
+							require.Equal(t, http.StatusOK, res.Code, "the stored code signs in: %v", res.Body)
+						}
+					case verify.Code == http.StatusOK:
+						wins["verify"]++
+						require.Equal(t, http.StatusUnprocessableEntity, resend.Code, "a verified challenge takes no resend: %s", resend.Body)
+						require.Contains(t, resend.Body.String(), `"code":"invalid_challenge"`)
+						require.Len(t, mail.Sent(), mailsBefore, "no code sent after the sign-in")
+					default:
+						t.Fatalf("neither won: verify %d %s, resend %d %s", verify.Code, verify.Body, resend.Code, resend.Body)
+					}
+					require.Equal(t, sessionsBefore+1, testhelper.CountRows(t, testDB, "auth_sessions"), "one sign-in per round")
+				}
+				t.Logf("wins: %v", wins)
+			},
+		},
+		{
+			name: "every login attempt's activity row carries the account's login key (never the email), through the real middleware and handler",
+			run: func(t *testing.T, c apiClient) {
+				drainActivity(t, activity)
+				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
+				login := func(email, password string) int {
+					return c.do(http.MethodPost, "/api/auth/login",
+						`{"data":{"type":"sessions","attributes":{"email":"`+email+`","password":"`+password+`"}}}`, "").Code
+				}
+				require.Equal(t, http.StatusUnauthorized, login("JANE@example.com", "wrong-password"))
+				require.Equal(t, http.StatusUnauthorized, login("nobody@example.com", "wrong-password"))
+				challengeToken, code := c.startLogin("jane@example.com")
+				require.Equal(t, http.StatusOK, c.do(http.MethodPost, "/api/auth/login-otp-verifications", verifyBody(challengeToken, code), "").Code)
+				flushActivity(activity)
+
+				rows, err := testDB.Query(`SELECT route, status, login_key FROM api_activity_logs ORDER BY id`)
+				require.NoError(t, err)
+				defer func() { _ = rows.Close() }()
+				type row struct {
+					route    string
+					status   int
+					loginKey string
+				}
+				var got []row
+				for rows.Next() {
+					var r row
+					require.NoError(t, rows.Scan(&r.route, &r.status, &r.loginKey))
+					got = append(got, r)
+				}
+				require.NoError(t, rows.Err())
+				jane := middleware.LoginKey("jane@example.com")
+				require.Equal(t, []row{
+					{route: "/api/auth/login", status: 401, loginKey: jane}, // the case folded like the lookup
+					{route: "/api/auth/login", status: 401, loginKey: middleware.LoginKey("nobody@example.com")},
+					{route: "/api/auth/login", status: 202, loginKey: jane},
+					{route: "/api/auth/login-otp-verifications", status: 200, loginKey: ""},
+				}, got)
 			},
 		},
 		{

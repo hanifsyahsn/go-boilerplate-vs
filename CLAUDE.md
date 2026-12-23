@@ -117,7 +117,7 @@ make migrate_create NAME=add_something
 make sqlc                      # regenerate every */sqlc package
 make mock SOURCE=path/file.go DESTINATION=path/mock_file.go PKG_NAME=pkg
 make ec_private && make ec_public
-make test_account EMAIL=qa@app.test NAME=QA  # login-OTP test account (password on stdin) → prints its env entry
+make test_account EMAIL=qa@app.test NAME=QA  # login-OTP test account (password on stdin, hidden at a terminal) → prints its env entry
 ./build.sh && ./deploy.sh      # image go_boilerplate_vs_api:$(cat VERSION); deploy = graceful SIGTERM swap
                                # (APP_VERSION = /healthz version via compose build args, VERSION = image tag;
                                # decision 0022)

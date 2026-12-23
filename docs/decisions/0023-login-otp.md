@@ -104,7 +104,8 @@ Status: built (2026-11-30; accepted 2026-11-29). Built in four pieces, see *As b
 ## As built (piece 2, 2026-11-29: test accounts)
 - Agreed 2026-11-29 on top of item 2: a test account's email must be under the reserved `.test` domain (RFC 6761),
   **hardcoded** (`internal/shared/testaccount`), ASCII only; registration refuses `.test` (422 on the email); the
-  accounts are made by `cmd/testaccount` (`make test_account`: email, name, password on stdin; prints the
+  accounts are made by `cmd/testaccount` (`make test_account`: email, name, password on stdin — asked twice and hidden at a terminal with `golang.org/x/term`
+  since 2026-12-23, so it stays out of the scrollback; prints the
   `email:code` entry with a fresh random code). Putting a real user on the list now needs env access **and** DB
   access to rename their email **and** their password — and the rename shows.
 - `LOGIN_OTP_TEST_ACCOUNTS` parsed in config (`testaccount.Parse`): an error names the entry number and the rule,

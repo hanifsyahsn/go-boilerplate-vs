@@ -75,7 +75,7 @@ func TestCookies_U(t *testing.T) {
 }
 
 func TestSetTokenCookies_U(t *testing.T) {
-	cfg := CookieConfig{Secure: true}
+	cfg := CookieConfig{Secure: true, Domain: "example.com"}
 
 	testCases := []struct {
 		name          string
@@ -112,10 +112,17 @@ func TestSetTokenCookies_U(t *testing.T) {
 			require.NotNil(t, refresh)
 			require.Equal(t, "acc", access.Value)
 			require.Equal(t, "ref", refresh.Value)
+			require.Equal(t, "/", access.Path, "the access cookie goes with every API call")
+			require.Equal(t, "/api/auth", refresh.Path, "the refresh cookie goes only to the auth endpoints")
 			require.Equal(t, refresh.MaxAge, access.MaxAge, "both cookies share one MaxAge")
+			require.True(t, access.Expires.Equal(refresh.Expires), "both cookies share one Expires")
 			for _, ck := range []*http.Cookie{access, refresh} {
 				require.InDelta(t, tc.wantCookieTTL.Seconds(), float64(ck.MaxAge), 2, ck.Name)
 				require.WithinDuration(t, now.Add(tc.wantCookieTTL), ck.Expires, 2*time.Second, ck.Name)
+				require.Equal(t, "example.com", ck.Domain, ck.Name)
+				require.True(t, ck.HttpOnly, ck.Name)
+				require.True(t, ck.Secure, ck.Name)
+				require.Equal(t, http.SameSiteLaxMode, ck.SameSite, ck.Name)
 			}
 		})
 	}

@@ -148,6 +148,18 @@ func TestWorker_Rules_I(t *testing.T) {
 				seed(t, testDB, now, 29, row{ago: time.Minute, method: "PATCH", route: "/api/admin/users/:userId", path: "/api/admin/users/5", status: 200, userID: 1})
 				seed(t, testDB, now, 50, row{ago: time.Minute, route: "/api/admin/users", status: 200, userID: 1})
 			}},
+		{name: "HEAD and OPTIONS on admin routes don't count as admin writes",
+			thresholds: Thresholds{AdminWritesPerUser: Threshold{Count: 30, Window: 10 * time.Minute}},
+			arrange: func(t *testing.T) {
+				seed(t, testDB, now, 29, row{ago: time.Minute, method: "PATCH", route: "/api/admin/users/:userId", path: "/api/admin/users/5", status: 200, userID: 1})
+				seed(t, testDB, now, 50, row{ago: time.Minute, method: "HEAD", route: "/api/admin/users", status: 200, userID: 1})
+				seed(t, testDB, now, 50, row{ago: time.Minute, method: "OPTIONS", route: "/api/admin/users/:userId", path: "/api/admin/users/5", status: 204, userID: 1})
+			}},
+		{name: "admin writes from anonymous callers (refused before the role check) don't alert for anyone",
+			thresholds: Thresholds{AdminWritesPerUser: Threshold{Count: 30, Window: 10 * time.Minute}},
+			arrange: func(t *testing.T) {
+				seed(t, testDB, now, 60, row{ago: time.Minute, method: "PATCH", route: "/api/admin/users/:userId", path: "/api/admin/users/5", status: 401})
+			}},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
