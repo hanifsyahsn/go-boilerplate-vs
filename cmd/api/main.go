@@ -45,6 +45,8 @@ import (
 	listnotesqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/list/sqlc"
 	notesharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/shared/sqlc"
 	updatenotesvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/update"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/securityalert"
+	securityalertsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/securityalert/sqlc"
 	sessionlistsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/list"
 	sessionlistsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/list/sqlc"
 	sessionrevokesvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/revoke"
@@ -174,6 +176,12 @@ func main() {
 	cleaner.SetNotifier(alerts)
 	bg.Go(bgCtx, cleaner.Run)
 
+	// Security alerts from the activity log (decision 0029): every replica
+	// runs it; security_alerts keeps one alert per rule + subject per window.
+	watcher := securityalert.NewWorker(securityalertsqlc.New(conn), securityThresholds(conf.SecurityAlerts))
+	watcher.SetNotifier(alerts)
+	bg.Go(bgCtx, watcher.Run)
+
 	if err = validation.RegisterGinValidators(); err != nil {
 		logging.Fatal("register validators failed", "err", err)
 	}
@@ -285,10 +293,19 @@ func main() {
 	}
 }
 
-// logAllowedOrigins says at start when CORS and the origin guard aren't
-// guarding browser origins (decision 0021): empty (config allows it in
-// development only) turns both off — a warning; none keeps both on with no
-// origin allowed — info. A list of origins logs nothing.
+// securityThresholds maps the SECURITY_ALERT_* config onto the worker's rules.
+func securityThresholds(c config.SecurityAlerts) securityalert.Thresholds {
+	th := func(a config.AlertThreshold) securityalert.Threshold {
+		return securityalert.Threshold{Count: a.Count, Window: a.Window}
+	}
+	return securityalert.Thresholds{
+		UnauthorizedPerIP:          th(c.UnauthorizedPerIP),
+		LoginFailuresPerIdentifier: th(c.LoginFailuresPerIdentifier),
+		NotFoundPerUser:            th(c.NotFoundPerUser),
+		AdminWritesPerUser:         th(c.AdminWritesPerUser),
+	}
+}
+
 // testAccountNotifier is what the login-code verification alerts a test
 // account's sign-in to: the ops alerts in every environment but development
 // (decision 0021's split — ENVIRONMENT is free text, so "production only"
@@ -308,6 +325,10 @@ func logTestAccounts(ctx context.Context, n int) {
 	}
 }
 
+// logAllowedOrigins says at start when CORS and the origin guard aren't
+// guarding browser origins (decision 0021): empty (config allows it in
+// development only) turns both off — a warning; none keeps both on with no
+// origin allowed — info. A list of origins logs nothing.
 func logAllowedOrigins(ctx context.Context, origins []string) {
 	switch {
 	case len(origins) == 0:

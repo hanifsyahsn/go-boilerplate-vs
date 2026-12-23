@@ -4,6 +4,7 @@ paths:
   - "internal/platform/logging/**"
   - "internal/features/activitylog/**"
   - "internal/features/cleanup/**"
+  - "internal/features/securityalert/**"
   - "internal/platform/notifier/**"
   - "internal/platform/middleware/**"
   - "internal/platform/server/**"
@@ -62,7 +63,10 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   `internal/features/activitylog`): one row per request — when, `request_id`, user and session (NULL = not
   signed in; no FK on purpose), method, the matched **route** pattern (`c.FullPath()`, empty for 404 / 405),
   path **without** the query string, status, latency, response size, client IP, User-Agent, `api_client` (migration 000009: `middleware.APIKey`'s
-  client name, `''` = not a machine call, never the key). **No body or query
+  client name, `''` = not a machine call, never the key), `login_key` (migration 000011, decision 0029: a login
+  attempt's `middleware.LoginKey` — 16 hex characters of the SHA-256 of the email as Postgres folds it — set by
+  the login service through `middleware.NoteLoginIdentifier(ctx, folded)` on the `*ActivityNote` that `ActivityLog`
+  leaves under `ActivityNoteKey`; `''` = none, never the email). **No body or query
   string** (they can hold passwords and tokens). `middleware.ActivityLog` runs on the engine right after
   `AccessLog`, outside recovery (404 / 405 / panics recorded too), skips `/healthz`, cuts values to the column
   sizes in runes.
@@ -93,3 +97,19 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   the address in its error text with `[recipient]` (decision 0007, amended 2026-11-30), so `send email failed`
   can log `err` as it is. A `Title` is short
   and stable (it is the dedupe key); a `Text` never holds a body, token, password or email address.
+
+### Security alerts
+
+- **`securityalert.Worker`** (decision 0029, in main's background group, every replica): every minute it reads
+  `api_activity_logs` per rule — 401s per client IP, failed logins (401 / 429) per `login_key`, 404s on a matched
+  route with a `:param` per signed-in user, writes (not GET / HEAD / OPTIONS) on `/api/admin/*` per user — over
+  the rule's window (`SECURITY_ALERT_*` = `count/window`, `0` = off, see CLAUDE.md *Config*). A subject at or over
+  the count is **claimed** in `security_alerts` (upsert on `rule, subject` that only wins when the last alert is a
+  window old: one alert per window across replicas), then logged (`security alert`, `rule`, `subject`, `hits`,
+  `window`) and sent as `Alert{warn, "security: <rule> <subject>", …}`. At most `MaxAlertsPerRule` (5) per rule and
+  run, then one `security: <rule> more` summary. A failed query → `worker run failed` (`worker=securityalert`,
+  `rule`) + an error alert `security alert failed: <rule>`; the other rules run; a done ctx is quiet.
+- A new rule: one query in `securityalert/query` (subject, hits, spread, `HAVING count(*) >= min_hits`, a range on
+  `occurred_at`), one `check` in `NewWorker`, one `SECURITY_ALERT_*` key in config with its default, `.env.example`,
+  and its unit + integration cases. A value only the handler knows (like the login identifier) goes onto the row
+  through `ActivityNote`, a hash or an id, never personal data in clear.

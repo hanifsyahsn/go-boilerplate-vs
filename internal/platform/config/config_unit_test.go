@@ -54,6 +54,33 @@ func TestLoadConfig_Env_U(t *testing.T) {
 				require.Equal(t, 587, c.SMTPPort, "SMTP submission port by default")
 				require.Equal(t, "https://app.example.com", c.AppBaseURL)
 				require.Equal(t, 17520*time.Hour, c.ActivityLogRetention, "the activity log is kept 2 years by default")
+				require.Equal(t, SecurityAlerts{
+					UnauthorizedPerIP:          AlertThreshold{Count: 20, Window: 10 * time.Minute},
+					LoginFailuresPerIdentifier: AlertThreshold{Count: 10, Window: 15 * time.Minute},
+					NotFoundPerUser:            AlertThreshold{Count: 50, Window: 10 * time.Minute},
+					AdminWritesPerUser:         AlertThreshold{Count: 30, Window: 10 * time.Minute},
+				}, c.SecurityAlerts, "every security alert rule is on by default with the decision's thresholds")
+			},
+		},
+		{
+			name: "every security alert threshold read as count/window",
+			override: map[string]string{"SECURITY_ALERT_UNAUTHORIZED_PER_IP": "100/5m", "SECURITY_ALERT_LOGIN_FAILURES_PER_IDENTIFIER": "3/1h",
+				"SECURITY_ALERT_NOT_FOUND_PER_USER": "7/1m", "SECURITY_ALERT_ADMIN_WRITES_PER_USER": "1/24h"},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Equal(t, SecurityAlerts{
+					UnauthorizedPerIP:          AlertThreshold{Count: 100, Window: 5 * time.Minute},
+					LoginFailuresPerIdentifier: AlertThreshold{Count: 3, Window: time.Hour},
+					NotFoundPerUser:            AlertThreshold{Count: 7, Window: time.Minute},
+					AdminWritesPerUser:         AlertThreshold{Count: 1, Window: 24 * time.Hour},
+				}, c.SecurityAlerts)
+			},
+		},
+		{
+			name:     "a security alert rule set to 0 is off, the others keep their defaults",
+			override: map[string]string{"SECURITY_ALERT_ADMIN_WRITES_PER_USER": "0"},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Zero(t, c.SecurityAlerts.AdminWritesPerUser)
+				require.Equal(t, AlertThreshold{Count: 20, Window: 10 * time.Minute}, c.SecurityAlerts.UnauthorizedPerIP)
 			},
 		},
 		{
@@ -145,6 +172,20 @@ func TestLoadConfig_Env_U(t *testing.T) {
 		{name: "the same key written before two names: the error doesn't echo the key",
 			override: map[string]string{"API_KEYS": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk:billing-client-name-of-32-chars-x,kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk:reporting-client-name-of-32-chars"},
 			wantErr:  "config: API_KEYS entry 2 repeats the name of entry 1", wantNot: "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"},
+		{name: "a security alert threshold without a window is refused", override: map[string]string{"SECURITY_ALERT_UNAUTHORIZED_PER_IP": "20"},
+			wantErr: `config: SECURITY_ALERT_UNAUTHORIZED_PER_IP "20" is not count/window (20/10m) or 0`},
+		{name: "a security alert count that isn't a number is refused", override: map[string]string{"SECURITY_ALERT_NOT_FOUND_PER_USER": "many/10m"},
+			wantErr: `config: SECURITY_ALERT_NOT_FOUND_PER_USER "many/10m": the count is not a number`},
+		{name: "a security alert window that isn't a duration is refused", override: map[string]string{"SECURITY_ALERT_LOGIN_FAILURES_PER_IDENTIFIER": "10/soon"},
+			wantErr: `config: SECURITY_ALERT_LOGIN_FAILURES_PER_IDENTIFIER "10/soon": the window is not a duration (10m)`},
+		{name: "a security alert count of 0 with a window is refused (0 alone turns it off)", override: map[string]string{"SECURITY_ALERT_ADMIN_WRITES_PER_USER": "0/10m"},
+			wantErr: "config: SECURITY_ALERT_ADMIN_WRITES_PER_USER count 0 must be positive (0 alone turns the rule off)"},
+		{name: "a negative security alert count is refused", override: map[string]string{"SECURITY_ALERT_ADMIN_WRITES_PER_USER": "-1/10m"},
+			wantErr: "config: SECURITY_ALERT_ADMIN_WRITES_PER_USER count -1 must be positive"},
+		{name: "a security alert window shorter than the worker's 1-minute run is refused", override: map[string]string{"SECURITY_ALERT_UNAUTHORIZED_PER_IP": "20/30s"},
+			wantErr: "config: SECURITY_ALERT_UNAUTHORIZED_PER_IP window 30s must be between 1m0s and 24h0m0s"},
+		{name: "a security alert window longer than a claim is kept (24 h) is refused", override: map[string]string{"SECURITY_ALERT_UNAUTHORIZED_PER_IP": "20/25h"},
+			wantErr: "config: SECURITY_ALERT_UNAUTHORIZED_PER_IP window 25h0m0s must be between 1m0s and 24h0m0s"},
 		{name: "a negative activity log retention", override: map[string]string{"ACTIVITY_LOG_RETENTION": "-1h"}, wantErr: "ACTIVITY_LOG_RETENTION -1h0m0s is negative"},
 		{name: "an activity log retention that isn't a duration", override: map[string]string{"ACTIVITY_LOG_RETENTION": "forever"}, wantErr: "ACTIVITY_LOG_RETENTION"},
 		{
@@ -333,6 +374,10 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			t.Setenv("TRUSTED_PROXIES", "")
 			t.Setenv("SMTP_PORT", "")
 			t.Setenv("ACTIVITY_LOG_RETENTION", "")
+			t.Setenv("SECURITY_ALERT_UNAUTHORIZED_PER_IP", "")
+			t.Setenv("SECURITY_ALERT_LOGIN_FAILURES_PER_IDENTIFIER", "")
+			t.Setenv("SECURITY_ALERT_NOT_FOUND_PER_USER", "")
+			t.Setenv("SECURITY_ALERT_ADMIN_WRITES_PER_USER", "")
 			t.Setenv("TELEGRAM_BOT_TOKEN", "")
 			t.Setenv("TELEGRAM_CHAT_ID", "")
 			t.Setenv("REDIS_URL", "")

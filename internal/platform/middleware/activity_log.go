@@ -1,6 +1,9 @@
 package middleware
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"math"
 	"time"
 
@@ -27,6 +30,45 @@ type Activity struct {
 	ClientIP      string
 	UserAgent     string
 	APIClient     string // APIKey's client name, "" = not a machine call (never the key)
+	LoginKey      string // LoginKey of a login attempt's email, "" = none (never the email)
+}
+
+// ActivityNoteKey is the gin key under which ActivityLog leaves an
+// *ActivityNote for the handler and the service to fill (a value only the
+// request's own code knows, such as the login identifier). A service reads it
+// off its ctx (a *gin.Context, or a ctx derived from one).
+const ActivityNoteKey = "activity_note"
+
+// ActivityNote holds what the request's code adds to its activity row. One
+// request is handled by one goroutine, so it needs no lock.
+type ActivityNote struct {
+	loginKey string
+}
+
+// LoginKey returns the login key noted on n, "" when none.
+func (n *ActivityNote) LoginKey() string { return n.loginKey }
+
+// loginKeyHexLen is how many hex characters of the SHA-256 the login key keeps
+// (the api_activity_logs.login_key column size): 64 bits, enough to tell the
+// accounts of one service apart.
+const loginKeyHexLen = 16
+
+// LoginKey is a login identifier as the activity log keeps it (decision 0029):
+// the first 16 hex characters of the SHA-256 of the email folded the way the
+// account lookup folds it, so every spelling of one account shares one key
+// and the email itself is never stored.
+func LoginKey(folded string) string {
+	sum := sha256.Sum256([]byte(folded))
+	return hex.EncodeToString(sum[:])[:loginKeyHexLen]
+}
+
+// NoteLoginIdentifier records on the request's activity row which account a
+// login attempt was for (LoginKey of the folded email). Without ActivityLog
+// in front (a unit test, a background job) it does nothing.
+func NoteLoginIdentifier(ctx context.Context, folded string) {
+	if n, ok := ctx.Value(ActivityNoteKey).(*ActivityNote); ok {
+		n.loginKey = LoginKey(folded)
+	}
 }
 
 // ActivityRecorder takes an Activity off the request path. Record must never
@@ -52,7 +94,8 @@ const healthzPath = "/healthz"
 // comes from the gin keys AccessTokenMiddleware sets, a machine caller from
 // the one APIKey sets. Values longer than
 // their column are cut to that many runes; latency and size clamp to int32.
-// /healthz isn't recorded.
+// /healthz isn't recorded. The request's code adds to its row through the
+// ActivityNote left under ActivityNoteKey (NoteLoginIdentifier).
 func ActivityLog(rec ActivityRecorder) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -62,6 +105,8 @@ func ActivityLog(rec ActivityRecorder) gin.HandlerFunc {
 			return
 		}
 
+		note := &ActivityNote{}
+		c.Set(ActivityNoteKey, note)
 		c.Next()
 
 		userID := c.GetInt64(internalsharedconstant.UserIDKey)
@@ -80,6 +125,7 @@ func ActivityLog(rec ActivityRecorder) gin.HandlerFunc {
 			ClientIP:      utility.TruncateRunes(c.ClientIP(), clientIPMaxRunes),
 			UserAgent:     utility.TruncateRunes(c.Request.UserAgent(), userAgentMaxRunes),
 			APIClient:     utility.TruncateRunes(c.GetString(APIClientKey), apiClientMaxRunes),
+			LoginKey:      note.loginKey,
 		})
 	}
 }

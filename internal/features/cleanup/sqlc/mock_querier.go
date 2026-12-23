@@ -94,6 +94,21 @@ func (mr *MockQuerierMockRecorder) DeleteOldActivityLogs(ctx, arg interface{}) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteOldActivityLogs", reflect.TypeOf((*MockQuerier)(nil).DeleteOldActivityLogs), ctx, arg)
 }
 
+// DeleteOldSecurityAlerts mocks base method.
+func (m *MockQuerier) DeleteOldSecurityAlerts(ctx context.Context, arg DeleteOldSecurityAlertsParams) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteOldSecurityAlerts", ctx, arg)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteOldSecurityAlerts indicates an expected call of DeleteOldSecurityAlerts.
+func (mr *MockQuerierMockRecorder) DeleteOldSecurityAlerts(ctx, arg interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteOldSecurityAlerts", reflect.TypeOf((*MockQuerier)(nil).DeleteOldSecurityAlerts), ctx, arg)
+}
+
 // DeleteOrphanSessions mocks base method.
 func (m *MockQuerier) DeleteOrphanSessions(ctx context.Context, batchSize int32) (int64, error) {
 	m.ctrl.T.Helper()

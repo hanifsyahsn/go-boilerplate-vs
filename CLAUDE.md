@@ -46,8 +46,9 @@ Cross-topic map (touching the left → also read the right):
   `middleware/rate_limit.go`, `server.Security`) → `auth.md` (*Rate limits and the client IP*) + `jsonapi.md`
   (*Request flow*).
 - **An error shape / status code** → `jsonapi.md` (*Errors*, *Request flow* step 4) + `logging.md`.
-- **A goroutine / background worker, the activity log, an ops alert** → `logging.md`.
-- **A migration** → *Gotchas* here + the rule of the table's feature (`users` / `refresh_tokens` → `auth.md`)
+- **A goroutine / background worker, the activity log, an ops alert, a security alert (`securityalert`)** → `logging.md`.
+- **A migration** → *Gotchas* here + the rule of the table's feature (`users` / `refresh_tokens` → `auth.md`,
+  `api_activity_logs` / `security_alerts` → `logging.md`)
   + `slice-patterns.md` §1 for an owned, soft-deleted table. `login_otps` → `auth.md`.
 - **Database roles, grants, `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `.env.db`** → *Gotchas*
   here (*Database roles*) + `docs/decisions/0025-postgres-roles.md`.
@@ -175,7 +176,7 @@ Windows".
   background work main waits for at shutdown, …), `testhelper`.
 - `internal/features/<domain>/<action>` — the vertical slices:
   `auth/{register,login,loginotpverification,loginotpresend,refresh,logout,passwordresetrequest,passwordreset,
-  passwordchange,emailverification,emailverificationrequest}`, `me`, `activitylog` (the recorder, no endpoint), `cleanup` (the worker, no endpoint),
+  passwordchange,emailverification,emailverificationrequest}`, `me`, `activitylog` (the recorder, no endpoint), `cleanup` (the worker, no endpoint), `securityalert` (the security alert worker over the activity log, no endpoint, decision 0029),
   `note/{create,list,detail,update,delete}`, `session/{list,revoke}` (signed-in devices), `admin/user`. `<domain>/shared` holds what more than one slice of
   that domain needs (`note/shared`: the `NoteResource`, the include policy, the ownership helpers
   `GetOwnedNote` / `LockOwnedNote`, and the shared sqlc querier; `auth/shared`: cookies, reading the refresh
@@ -240,6 +241,9 @@ empty (development only) = both off with a startup warning. `APP_BASE_URL` (the 
 needs `SMTP_FROM` too), `SMTP_PORT` defaults to `587`
 (465 = implicit TLS, any other port must offer STARTTLS), `SMTP_USERNAME` / `SMTP_PASSWORD` optional.
 `ACTIVITY_LOG_RETENTION` (optional, default `17520h` = 2 years, `0` = keep forever; the cleanup worker applies it).
+`SECURITY_ALERT_UNAUTHORIZED_PER_IP` (`20/10m`), `SECURITY_ALERT_LOGIN_FAILURES_PER_IDENTIFIER` (`10/15m`),
+`SECURITY_ALERT_NOT_FOUND_PER_USER` (`50/10m`), `SECURITY_ALERT_ADMIN_WRITES_PER_USER` (`30/10m`) — optional,
+`count/window`, `0` = off, window 1m–24h (`config.SecurityAlerts`, decision 0029; see logging.md *Security alerts*).
 `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (optional, both or neither: ops alerts, see logging.md *Ops alerts*).
 `REDIS_URL` (optional, `redis://` / `rediss://`, checked with `redis.ParseURL` without echoing it: the rate limits
 in Redis, see *Gotchas*). `LOGIN_OTP_TEST_ACCOUNTS` (optional, `email:code,…`: every email an ASCII address under `.test` — `testaccount.CheckEmail`,
@@ -341,6 +345,6 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   start, then every 24 h, on every replica (idempotent deletes, 10,000 rows per batch): refresh tokens past
   their expiry or session cap (a revoked but unexpired one is **kept** — reuse detection needs it), sessions
   with no token left, expired one-time tokens, expired login challenges (`login_otps`), activity rows past
-  `ACTIVITY_LOG_RETENTION`. One table's error is
+  `ACTIVITY_LOG_RETENTION`, security alert claims (`security_alerts`, decision 0029) older than 24 h. One table's error is
   logged (`cleanup failed`, `table`) and the others still run; a run ends with `cleanup done` and the counts. A
   new table that grows → one more step there (one log field).

@@ -22,6 +22,11 @@ type Querier interface {
 	DeleteExpiredRefreshTokens(ctx context.Context, batchSize int32) (int64, error)
 	// Activity rows older than the retention.
 	DeleteOldActivityLogs(ctx context.Context, arg DeleteOldActivityLogsParams) (int64, error)
+	// Security alert claims (decision 0029) older than the longest window: they no longer hold anything back.
+	// The age is checked again outside the subquery: the securityalert worker renews a stale claim in place, and
+	// when that happens while this DELETE waits on the row, Postgres re-checks only the outer WHERE on the renewed
+	// row — without it the live claim would be deleted and its subject could alert twice in one window.
+	DeleteOldSecurityAlerts(ctx context.Context, arg DeleteOldSecurityAlertsParams) (int64, error)
 	// Sessions whose family has no refresh token left (all expired and deleted).
 	// Login inserts a session with its first token in one statement, so a live
 	// login is never caught between the two.

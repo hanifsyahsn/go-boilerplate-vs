@@ -72,9 +72,12 @@ func TestWorker_RunOnce_U(t *testing.T) {
 					q.EXPECT().DeleteExpiredLoginChallenges(gomock.Any(), int32(2)).Return(int64(1), nil),
 					q.EXPECT().DeleteOldActivityLogs(gomock.Any(), sqlc.DeleteOldActivityLogsParams{Before: now.Add(-time.Hour), BatchSize: 2}).
 						Return(int64(1), nil),
+					q.EXPECT().DeleteOldSecurityAlerts(gomock.Any(), sqlc.DeleteOldSecurityAlertsParams{Before: now.Add(-24 * time.Hour), BatchSize: 2}).
+						Return(int64(2), nil),
+					q.EXPECT().DeleteOldSecurityAlerts(gomock.Any(), gomock.Any()).Return(int64(1), nil),
 				)
 			},
-			want:     Result{RefreshTokens: 3, AuthTokens: 2, LoginOTPs: 1, ActivityLogs: 1},
+			want:     Result{RefreshTokens: 3, AuthTokens: 2, LoginOTPs: 1, ActivityLogs: 1, SecurityAlerts: 3},
 			wantLogs: []string{"cleanup done"},
 		},
 		{
@@ -84,6 +87,7 @@ func TestWorker_RunOnce_U(t *testing.T) {
 				q.EXPECT().DeleteOrphanSessions(gomock.Any(), gomock.Any()).Return(int64(0), nil)
 				q.EXPECT().DeleteExpiredAuthTokens(gomock.Any(), gomock.Any()).Return(int64(0), nil)
 				q.EXPECT().DeleteExpiredLoginChallenges(gomock.Any(), gomock.Any()).Return(int64(0), nil)
+				q.EXPECT().DeleteOldSecurityAlerts(gomock.Any(), gomock.Any()).Return(int64(0), nil)
 			},
 			wantLogs: []string{"cleanup done"},
 		},
@@ -95,6 +99,7 @@ func TestWorker_RunOnce_U(t *testing.T) {
 				q.EXPECT().DeleteExpiredAuthTokens(gomock.Any(), gomock.Any()).Return(int64(0), nil)
 				q.EXPECT().DeleteExpiredLoginChallenges(gomock.Any(), gomock.Any()).Return(int64(0), nil)
 				q.EXPECT().DeleteOldActivityLogs(gomock.Any(), gomock.Any()).Return(int64(0), nil)
+				q.EXPECT().DeleteOldSecurityAlerts(gomock.Any(), gomock.Any()).Return(int64(0), nil)
 			},
 			want:     Result{AuthSessions: 1},
 			wantLogs: []string{"cleanup failed", "cleanup done"},
@@ -130,6 +135,7 @@ func TestWorker_RunOnce_U(t *testing.T) {
 			require.InDelta(t, tc.want.AuthTokens, done["auth_tokens"], 0)
 			require.InDelta(t, tc.want.LoginOTPs, done["login_otps"], 0)
 			require.InDelta(t, tc.want.ActivityLogs, done["api_activity_logs"], 0)
+			require.InDelta(t, tc.want.SecurityAlerts, done["security_alerts"], 0)
 			require.Contains(t, done, "duration_ms")
 			if len(recs) > 1 {
 				require.Equal(t, "refresh_tokens", recs[0]["table"])
@@ -161,6 +167,7 @@ func TestWorker_Run_U(t *testing.T) {
 			q.EXPECT().DeleteOrphanSessions(gomock.Any(), gomock.Any()).Return(int64(0), nil).AnyTimes()
 			q.EXPECT().DeleteExpiredAuthTokens(gomock.Any(), gomock.Any()).Return(int64(0), nil).AnyTimes()
 			q.EXPECT().DeleteExpiredLoginChallenges(gomock.Any(), gomock.Any()).Return(int64(0), nil).AnyTimes()
+			q.EXPECT().DeleteOldSecurityAlerts(gomock.Any(), gomock.Any()).Return(int64(0), nil).AnyTimes()
 			done := make(chan struct{})
 			go func() { w.Run(ctx); close(done) }()
 			<-runs
@@ -223,6 +230,7 @@ func TestWorker_Alerts_U(t *testing.T) {
 			q.EXPECT().DeleteOrphanSessions(gomock.Any(), gomock.Any()).Return(int64(0), nil)
 			q.EXPECT().DeleteExpiredAuthTokens(gomock.Any(), gomock.Any()).Return(int64(0), sql.ErrConnDone)
 			q.EXPECT().DeleteExpiredLoginChallenges(gomock.Any(), gomock.Any()).Return(int64(0), nil)
+			q.EXPECT().DeleteOldSecurityAlerts(gomock.Any(), gomock.Any()).Return(int64(0), nil)
 			alerts := &recordingNotifier{}
 			w := NewWorker(q, 0)
 			w.SetNotifier(alerts)

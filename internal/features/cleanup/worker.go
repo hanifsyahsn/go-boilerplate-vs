@@ -1,6 +1,7 @@
 // Package cleanup deletes rows of no further use (decision 0005): expired
 // refresh tokens, sessions left without tokens, expired one-time email
-// tokens, expired login challenges and activity-log rows past their retention. No endpoint; main runs
+// tokens, expired login challenges, activity-log rows past their retention and security alert claims
+// older than the longest alert window. No endpoint; main runs
 // the Worker in its background group.
 package cleanup
 
@@ -20,11 +21,15 @@ const (
 	firstRunDelay = time.Minute
 	// batchSize rows at most per DELETE, so no run holds a long lock.
 	batchSize = 10_000
+	// securityAlertKeep is how long a security alert claim is kept: the
+	// longest window a rule may have (config.MaxSecurityAlertWindow, decision
+	// 0029); an older claim holds no alert back.
+	securityAlertKeep = 24 * time.Hour
 )
 
 // Result is how many rows a run deleted, per table.
 type Result struct {
-	RefreshTokens, AuthSessions, AuthTokens, LoginOTPs, ActivityLogs int64
+	RefreshTokens, AuthSessions, AuthTokens, LoginOTPs, ActivityLogs, SecurityAlerts int64
 }
 
 // Worker deletes expired rows. Every replica runs it; the deletes are
@@ -91,8 +96,14 @@ func (w *Worker) RunOnce(ctx context.Context) Result {
 		})
 	}
 
+	securityBefore := w.now().Add(-securityAlertKeep)
+	res.SecurityAlerts = w.deleteAll(ctx, "security_alerts", func(ctx context.Context, n int32) (int64, error) {
+		return w.querier.DeleteOldSecurityAlerts(ctx, sqlc.DeleteOldSecurityAlertsParams{Before: securityBefore, BatchSize: n})
+	})
+
 	slog.InfoContext(ctx, "cleanup done", "refresh_tokens", res.RefreshTokens, "auth_sessions", res.AuthSessions,
-		"auth_tokens", res.AuthTokens, "login_otps", res.LoginOTPs, "api_activity_logs", res.ActivityLogs, "duration_ms", w.now().Sub(start).Milliseconds())
+		"auth_tokens", res.AuthTokens, "login_otps", res.LoginOTPs, "api_activity_logs", res.ActivityLogs,
+		"security_alerts", res.SecurityAlerts, "duration_ms", w.now().Sub(start).Milliseconds())
 	return res
 }
 

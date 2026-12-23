@@ -90,6 +90,32 @@ func (q *Queries) DeleteOldActivityLogs(ctx context.Context, arg DeleteOldActivi
 	return result.RowsAffected()
 }
 
+const deleteOldSecurityAlerts = `-- name: DeleteOldSecurityAlerts :execrows
+DELETE FROM security_alerts
+WHERE alerted_at < $1::timestamptz
+  AND (rule, subject) IN (SELECT s.rule, s.subject
+                          FROM security_alerts s
+                          WHERE s.alerted_at < $1::timestamptz
+                          LIMIT $2::int)
+`
+
+type DeleteOldSecurityAlertsParams struct {
+	Before    time.Time `json:"before"`
+	BatchSize int32     `json:"batch_size"`
+}
+
+// Security alert claims (decision 0029) older than the longest window: they no longer hold anything back.
+// The age is checked again outside the subquery: the securityalert worker renews a stale claim in place, and
+// when that happens while this DELETE waits on the row, Postgres re-checks only the outer WHERE on the renewed
+// row — without it the live claim would be deleted and its subject could alert twice in one window.
+func (q *Queries) DeleteOldSecurityAlerts(ctx context.Context, arg DeleteOldSecurityAlertsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOldSecurityAlerts, arg.Before, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteOrphanSessions = `-- name: DeleteOrphanSessions :execrows
 DELETE FROM auth_sessions
 WHERE family_id IN (SELECT s.family_id

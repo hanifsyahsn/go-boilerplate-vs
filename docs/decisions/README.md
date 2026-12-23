@@ -36,6 +36,7 @@ discussion, open points marked in the file.
 | [0025](0025-postgres-roles.md) | Postgres roles: the migrator owns the schema, the app runs as a rows-only service role, a read-only role for people; idempotent roles script, `.env.db`, startup guard | built |
 | [0027](0027-security-headers.md) | Security response headers on every answer (`nosniff`, no framing, CSP `default-src 'none'`, `no-referrer`, `Cache-Control: no-store`); HSTS at the reverse proxy; amended: no trailing-slash redirect (a JSON:API 404) | built |
 | [0028](0028-ssrf-netguard.md) | A server-side fetch or render of user input: host allowlist, only public addresses after DNS and every redirect, no environment proxy (`netguard`); a renderer on an isolated network | built (not used by a slice) |
+| [0029](0029-security-alerts.md) | Security alerts from the activity log: 401s per IP, failed logins per account (a hashed `login_key`, never the email), 404 enumeration and admin writes per user; one alert per rule + subject per window across replicas, through the ops notifier | built |
 
 The list of derivatives, where each decision came from and the adoption tracker are kept out of this public repo,
 in a gitignored `DERIVATIVES.local.md` next to this file on the maintainer's machine.

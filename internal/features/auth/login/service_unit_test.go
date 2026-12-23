@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/authsharedtest"
 
+	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	"github.com/google/uuid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
@@ -943,6 +945,61 @@ func TestService_Login_TestAccount_U(t *testing.T) {
 			require.Equal(t, token, got.ChallengeToken)
 			require.Len(t, mail.Sent(), tc.wantMails)
 			require.Equal(t, []string{"Take otpsend:4"}, send.calls, "the send is counted for a test account too")
+		})
+	}
+}
+
+// TestService_Login_NotesLoginKey_U: every attempt that read the email notes
+// the account's login key on its activity row (decision 0029), a failure the
+// email's limit refuses included, so a burst on one account can alert; one
+// refused before the email was read notes nothing.
+func TestService_Login_NotesLoginKey_U(t *testing.T) {
+	hash, err := password.Hash("Passw0rd!")
+	require.NoError(t, err)
+	active := sqlc.GetUserForLoginRow{ID: 1, Name: "Jane", Email: "jane@example.com", PasswordHash: hash, Role: "user", IsActive: true}
+	testCases := []struct {
+		name         string
+		ipRefuses    bool
+		emailRefuses bool
+		foldErr      error
+		user         *sqlc.GetUserForLoginRow // nil = unknown email
+		password     string
+		wantKey      string
+	}{
+		{name: "a wrong password notes the folded email's login key", user: &active, password: "wrong",
+			wantKey: middleware.LoginKey("jane@example.com")},
+		{name: "an unknown email notes its login key too", password: "Passw0rd!",
+			wantKey: middleware.LoginKey("jane@example.com")},
+		{name: "an attempt the email's limit refuses notes its login key", emailRefuses: true, password: "Passw0rd!",
+			wantKey: middleware.LoginKey("jane@example.com")},
+		{name: "an attempt the IP cap refuses notes nothing (the email was never read)", ipRefuses: true, password: "Passw0rd!"},
+		{name: "a failed fold notes nothing", foldErr: sql.ErrConnDone, password: "Passw0rd!"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			q := sqlc.NewMockQuerier(ctrl)
+			sq := authsharedsqlc.NewMockQuerier(ctrl)
+			if !tc.ipRefuses {
+				sq.EXPECT().FoldEmail(gomock.Any(), "Jane@Example.com").Return("jane@example.com", tc.foldErr)
+			}
+			if !tc.ipRefuses && !tc.emailRefuses && tc.foldErr == nil {
+				if tc.user != nil {
+					q.EXPECT().GetUserForLogin(gomock.Any(), gomock.Any()).Return(*tc.user, nil)
+				} else {
+					q.EXPECT().GetUserForLogin(gomock.Any(), gomock.Any()).Return(sqlc.GetUserForLoginRow{}, sql.ErrNoRows)
+				}
+			}
+			svc := NewService(q, sq, testEmailer(), Limiters{Send: wideSend(), Email: &stubLimiter{refuse: tc.emailRefuses},
+				IP: &stubLimiter{refuse: tc.ipRefuses}}, testaccount.Accounts{})
+
+			gin.SetMode(gin.TestMode)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			note := &middleware.ActivityNote{}
+			c.Set(middleware.ActivityNoteKey, note) // as middleware.ActivityLog leaves it
+			_, err := svc.Login(c, Request{Email: "Jane@Example.com", Password: tc.password}, testClient)
+			require.Error(t, err)
+			require.Equal(t, tc.wantKey, note.LoginKey())
 		})
 	}
 }

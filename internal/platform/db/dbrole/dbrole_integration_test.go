@@ -39,23 +39,23 @@ func TestGuard_I(t *testing.T) {
 		{name: "the service role starts in development, no warning", db: func() *sql.DB { return r.Service }, development: true},
 		{
 			name: "the superuser is refused outside development", db: func() *sql.DB { return r.Super },
-			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", "owns 8 table(s) in schema public"},
-			wantErr:      []string{`db role "test"`, "superuser", "owns 8 table(s)", "<prefix>_service"},
+			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", "owns 9 table(s) in schema public"},
+			wantErr:      []string{`db role "test"`, "superuser", "owns 9 table(s)", "<prefix>_service"},
 		},
 		{
 			name: "the superuser starts in development with a warning", db: func() *sql.DB { return r.Super }, development: true,
-			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", "owns 8 table(s) in schema public"},
+			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", "owns 9 table(s) in schema public"},
 			wantWarn:     true,
 		},
 		{
 			name: "the migrator (owner) is refused", db: func() *sql.DB { return r.Migrator },
-			wantProblems: []string{"CREATE on schema public", "owns 8 table(s) in schema public"},
-			wantErr:      []string{`db role "app_migrator"`, "owns 8 table(s)"},
+			wantProblems: []string{"CREATE on schema public", "owns 9 table(s) in schema public"},
+			wantErr:      []string{`db role "app_migrator"`, "owns 9 table(s)"},
 		},
 		{
 			name: "a member of the migrator that can only SET ROLE to it is refused", db: func() *sql.DB { return member },
-			wantProblems: []string{"owns 8 table(s) in schema public"},
-			wantErr:      []string{`db role "app_member"`, "owns 8 table(s)"},
+			wantProblems: []string{"owns 9 table(s) in schema public"},
+			wantErr:      []string{`db role "app_member"`, "owns 9 table(s)"},
 		},
 		{
 			name: "the read-only role is refused (it bypasses RLS)", db: func() *sql.DB { return r.Readonly },

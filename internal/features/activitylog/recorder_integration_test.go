@@ -79,6 +79,10 @@ func TestRecorder_Columns_I(t *testing.T) {
 		{name: "an anonymous request stores NULL user and session",
 			a:        middleware.Activity{OccurredAt: at, Method: "POST", Path: "/api/auth/login", Status: 401},
 			wantUser: nil, wantSesID: nil},
+		{name: "a login attempt keeps its login key",
+			a: middleware.Activity{OccurredAt: at, Method: "POST", Route: "/api/auth/login", Path: "/api/auth/login", Status: 401,
+				LoginKey: middleware.LoginKey("jane@example.com")},
+			wantUser: nil, wantSesID: nil},
 	}
 
 	for _, tc := range testCases {
@@ -90,14 +94,15 @@ func TestRecorder_Columns_I(t *testing.T) {
 			var (
 				occurredAt                                        time.Time
 				requestID, method, route, path, ip, ua, apiClient string
+				loginKey                                          string
 				userID, sessionID                                 any
 				status, latencyMs, responseBytes                  int
 			)
 			require.NoError(t, testDB.QueryRow(`
 				SELECT occurred_at, request_id, user_id, session_id::text, method, route, path, status, latency_ms,
-				       response_bytes, client_ip, user_agent, api_client
+				       response_bytes, client_ip, user_agent, api_client, login_key
 				FROM api_activity_logs`).Scan(&occurredAt, &requestID, &userID, &sessionID, &method, &route, &path, &status,
-				&latencyMs, &responseBytes, &ip, &ua, &apiClient))
+				&latencyMs, &responseBytes, &ip, &ua, &apiClient, &loginKey))
 			require.True(t, occurredAt.Equal(tc.a.OccurredAt))
 			require.Equal(t, tc.a.RequestID, requestID)
 			require.Equal(t, tc.wantUser, userID)
@@ -111,6 +116,7 @@ func TestRecorder_Columns_I(t *testing.T) {
 			require.Equal(t, tc.a.ClientIP, ip)
 			require.Equal(t, tc.a.UserAgent, ua)
 			require.Equal(t, tc.a.APIClient, apiClient, "\"\" = not a machine call")
+			require.Equal(t, tc.a.LoginKey, loginKey, "\"\" = not a login attempt")
 		})
 	}
 }
@@ -126,7 +132,21 @@ func TestMigration_LockTimeout_I(t *testing.T) {
 		t.Skip("skipping integration test in short mode")
 	}
 	const dir = "../../platform/db/migration/"
-	up, down := dir+"000009_activity_log_api_client.up.sql", dir+"000009_activity_log_api_client.down.sql"
+	// every migration that ALTERs api_activity_logs, with the statement that
+	// takes it back to before that migration
+	migrations := []struct{ name, undo string }{
+		{name: "000009_activity_log_api_client", undo: `ALTER TABLE api_activity_logs DROP COLUMN IF EXISTS api_client`},
+		{name: "000011_activity_log_login_key", undo: `ALTER TABLE api_activity_logs DROP COLUMN IF EXISTS login_key`},
+	}
+	for _, m := range migrations {
+		t.Run(m.name, func(t *testing.T) { runLockTimeoutCases(t, dir+m.name+".up.sql", dir+m.name+".down.sql", m.undo) })
+	}
+}
+
+// runLockTimeoutCases runs the lock_timeout cases against one migration's
+// up / down files; undo takes the table back to before the up file.
+func runLockTimeoutCases(t *testing.T, up, down, undo string) {
+	t.Helper()
 	testCases := []struct {
 		name string
 		run  func(t *testing.T, ctx context.Context, conn *sql.Conn)
@@ -138,7 +158,7 @@ func TestMigration_LockTimeout_I(t *testing.T) {
 			requireLockTimeout(t, ctx, conn, down)
 		}},
 		{name: "the timeout ends with the migration: the connection's later statements don't inherit it", run: func(t *testing.T, ctx context.Context, conn *sql.Conn) {
-			_, err := conn.ExecContext(ctx, `ALTER TABLE api_activity_logs DROP COLUMN IF EXISTS api_client`) // back to before 000009
+			_, err := conn.ExecContext(ctx, undo) // back to before the migration
 			require.NoError(t, err)
 			sqlText, err := os.ReadFile(up)
 			require.NoError(t, err)

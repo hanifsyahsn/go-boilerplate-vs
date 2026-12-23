@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/securityalert"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/config"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
@@ -319,6 +321,34 @@ func TestWaitFor_U(t *testing.T) {
 				require.GreaterOrEqual(t, elapsed, max(tc.d, minWait), "waited less than d / minWait")
 			}
 			require.Less(t, elapsed, max(tc.d, minWait)+3*time.Second)
+		})
+	}
+}
+
+func TestSecurityThresholds_U(t *testing.T) {
+	testCases := []struct {
+		name string
+		in   config.SecurityAlerts
+		want securityalert.Thresholds
+	}{
+		{name: "each SECURITY_ALERT_* rule reaches the worker's rule of the same name",
+			in: config.SecurityAlerts{
+				UnauthorizedPerIP:          config.AlertThreshold{Count: 1, Window: time.Minute},
+				LoginFailuresPerIdentifier: config.AlertThreshold{Count: 2, Window: 2 * time.Minute},
+				NotFoundPerUser:            config.AlertThreshold{Count: 3, Window: 3 * time.Minute},
+				AdminWritesPerUser:         config.AlertThreshold{Count: 4, Window: 4 * time.Minute},
+			},
+			want: securityalert.Thresholds{
+				UnauthorizedPerIP:          securityalert.Threshold{Count: 1, Window: time.Minute},
+				LoginFailuresPerIdentifier: securityalert.Threshold{Count: 2, Window: 2 * time.Minute},
+				NotFoundPerUser:            securityalert.Threshold{Count: 3, Window: 3 * time.Minute},
+				AdminWritesPerUser:         securityalert.Threshold{Count: 4, Window: 4 * time.Minute},
+			}},
+		{name: "a rule that is off stays off", in: config.SecurityAlerts{}, want: securityalert.Thresholds{}},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, securityThresholds(tc.in))
 		})
 	}
 }

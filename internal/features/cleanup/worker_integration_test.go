@@ -110,6 +110,19 @@ func TestWorker_RunOnce_I(t *testing.T) {
 				require.Zero(t, res.ActivityLogs)
 				require.Equal(t, 3, countRows(t, "api_activity_logs"))
 			}},
+		{name: "security alert claims older than the longest window (24 h) deleted, newer kept",
+			retention: 0, batchSize: 10_000, run: func(t *testing.T, w *Worker, _ int64) {
+				_, err := testDB.Exec(`INSERT INTO security_alerts (rule, subject, alerted_at) VALUES
+					('unauthorized_per_ip', 'old', now() - interval '25 hours'),
+					('unauthorized_per_ip', 'fresh', now() - interval '23 hours')`)
+				require.NoError(t, err)
+
+				res := w.RunOnce(context.Background())
+				require.Equal(t, int64(1), res.SecurityAlerts)
+				const q = `SELECT 1 FROM security_alerts WHERE subject = $1`
+				require.False(t, exists(t, q, "old"))
+				require.True(t, exists(t, q, "fresh"), "a claim inside the longest window still holds its alert back")
+			}},
 		{name: "more than one batch is deleted fully",
 			retention: time.Hour, batchSize: 2, run: func(t *testing.T, w *Worker, _ int64) {
 				seedActivity(t, time.Now().Add(-48*time.Hour), 5)
@@ -138,5 +151,59 @@ func seedActivity(t *testing.T, occurredAt time.Time, n int) {
 		_, err := testDB.Exec(`INSERT INTO api_activity_logs (occurred_at, method, path, status, latency_ms, response_bytes)
 			VALUES ($1, 'GET', '/api/x', 200, 1, 0)`, occurredAt)
 		require.NoError(t, err)
+	}
+}
+
+// TestWorker_SecurityAlertClaimRace_I: a stale claim the securityalert worker
+// takes again (the upsert moves its alerted_at to now) while the cleanup
+// DELETE is waiting on that row must survive: the DELETE re-checks the age on
+// the updated row (Postgres re-evaluates only the outer WHERE on a row changed
+// under it), so a live claim is never deleted and its subject can't alert
+// twice in one window.
+func TestWorker_SecurityAlertClaimRace_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	testCases := []struct {
+		name string
+	}{
+		{name: "a claim renewed while the cleanup waits on its row is kept"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer testhelper.Truncate(t, testDB)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_, err := testDB.ExecContext(ctx, `INSERT INTO security_alerts (rule, subject, alerted_at)
+				VALUES ('unauthorized_per_ip', '203.0.113.7', now() - interval '25 hours')`)
+			require.NoError(t, err)
+
+			// the securityalert worker renews the stale claim, not yet committed
+			claim, err := testDB.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { _ = claim.Rollback() }()
+			_, err = claim.ExecContext(ctx, `UPDATE security_alerts SET alerted_at = now()
+				WHERE rule = 'unauthorized_per_ip' AND subject = '203.0.113.7'`)
+			require.NoError(t, err)
+
+			// the cleanup starts meanwhile: its snapshot still sees the old row, so it waits on the row lock
+			w := NewWorker(sqlc.New(testDB), 0)
+			deleted := make(chan int64, 1)
+			go func() {
+				n, _ := sqlc.New(testDB).DeleteOldSecurityAlerts(ctx, sqlc.DeleteOldSecurityAlertsParams{
+					Before: w.now().Add(-securityAlertKeep), BatchSize: 10})
+				deleted <- n
+			}()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				require.NoError(t, testDB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+					WHERE wait_event_type = 'Lock' AND query LIKE '%DELETE FROM security_alerts%')`).Scan(&waiting))
+				return waiting
+			}, 10*time.Second, 20*time.Millisecond, "the cleanup DELETE never waited on the claimed row")
+
+			require.NoError(t, claim.Commit())
+			require.Zero(t, <-deleted, "the renewed claim was deleted")
+			require.True(t, exists(t, `SELECT 1 FROM security_alerts WHERE subject = $1`, "203.0.113.7"))
+		})
 	}
 }

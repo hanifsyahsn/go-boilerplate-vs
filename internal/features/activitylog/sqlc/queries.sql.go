@@ -15,7 +15,7 @@ import (
 
 const insertActivityLogs = `-- name: InsertActivityLogs :exec
 INSERT INTO api_activity_logs (occurred_at, request_id, user_id, session_id, method, route, path, status,
-                               latency_ms, response_bytes, client_ip, user_agent, api_client)
+                               latency_ms, response_bytes, client_ip, user_agent, api_client, login_key)
 SELECT r.occurred_at,
        r.request_id,
        NULLIF(r.user_id, 0),
@@ -28,7 +28,8 @@ SELECT r.occurred_at,
        r.response_bytes,
        r.client_ip,
        r.user_agent,
-       r.api_client
+       r.api_client,
+       r.login_key
 FROM (SELECT unnest($1::timestamptz[]) AS occurred_at,
              unnest($2::varchar[])      AS request_id,
              unnest($3::bigint[])          AS user_id,
@@ -41,7 +42,8 @@ FROM (SELECT unnest($1::timestamptz[]) AS occurred_at,
              unnest($10::integer[])  AS response_bytes,
              unnest($11::varchar[])       AS client_ip,
              unnest($12::varchar[])      AS user_agent,
-             unnest($13::varchar[])      AS api_client) r
+             unnest($13::varchar[])      AS api_client,
+             unnest($14::varchar[])       AS login_key) r
 `
 
 type InsertActivityLogsParams struct {
@@ -58,6 +60,7 @@ type InsertActivityLogsParams struct {
 	ClientIp      []string    `json:"client_ip"`
 	UserAgent     []string    `json:"user_agent"`
 	ApiClient     []string    `json:"api_client"`
+	LoginKey      []string    `json:"login_key"`
 }
 
 // One batch of activity rows in one statement: each argument is a column, the
@@ -78,6 +81,7 @@ func (q *Queries) InsertActivityLogs(ctx context.Context, arg InsertActivityLogs
 		pq.Array(arg.ClientIp),
 		pq.Array(arg.UserAgent),
 		pq.Array(arg.ApiClient),
+		pq.Array(arg.LoginKey),
 	)
 	return err
 }

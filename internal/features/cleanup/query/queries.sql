@@ -46,3 +46,15 @@ WHERE id IN (SELECT c.id
              FROM login_otps c
              WHERE c.expires_at < now()
              LIMIT sqlc.arg(batch_size)::int);
+
+-- name: DeleteOldSecurityAlerts :execrows
+-- Security alert claims (decision 0029) older than the longest window: they no longer hold anything back.
+-- The age is checked again outside the subquery: the securityalert worker renews a stale claim in place, and
+-- when that happens while this DELETE waits on the row, Postgres re-checks only the outer WHERE on the renewed
+-- row — without it the live claim would be deleted and its subject could alert twice in one window.
+DELETE FROM security_alerts
+WHERE alerted_at < sqlc.arg(before)::timestamptz
+  AND (rule, subject) IN (SELECT s.rule, s.subject
+                          FROM security_alerts s
+                          WHERE s.alerted_at < sqlc.arg(before)::timestamptz
+                          LIMIT sqlc.arg(batch_size)::int);

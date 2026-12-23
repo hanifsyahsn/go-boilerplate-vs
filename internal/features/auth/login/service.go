@@ -152,6 +152,9 @@ func (s *service) Login(ctx context.Context, req Request, client Client) (authsh
 			fmt.Errorf("FoldEmail() (%s): %w", feature, err))
 	}
 	emailKey := failureKey(folded)
+	// The activity row names the account by a hash of the folded email, so a
+	// burst of failures on one account raises a security alert (decision 0029).
+	middleware.NoteLoginIdentifier(ctx, folded)
 
 	d, err = s.limits.Email.Take(ctx, emailKey)
 	if err != nil || !d.Allowed {

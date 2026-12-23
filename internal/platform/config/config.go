@@ -101,6 +101,78 @@ type Config struct {
 	// be a plain ASCII address under .test (testaccount.CheckEmail), every code
 	// 6 digits, emails unique. The codes are secrets: never logged.
 	LoginOTPTestAccounts testaccount.Accounts `mapstructure:"-"`
+	// SecurityAlerts are the thresholds of the security alerts read from the
+	// activity log (decision 0029), one SECURITY_ALERT_* key per rule written
+	// "count/window" (20/10m); 0 turns a rule off. Optional, each defaults to
+	// DefaultSecurityAlerts.
+	SecurityAlerts SecurityAlerts `mapstructure:"-"`
+}
+
+// AlertThreshold is Count requests within Window; Count 0 = the rule is off.
+type AlertThreshold struct {
+	Count  int
+	Window time.Duration
+}
+
+// SecurityAlerts is one AlertThreshold per security alert rule.
+type SecurityAlerts struct {
+	UnauthorizedPerIP          AlertThreshold // SECURITY_ALERT_UNAUTHORIZED_PER_IP: 401s from one IP
+	LoginFailuresPerIdentifier AlertThreshold // SECURITY_ALERT_LOGIN_FAILURES_PER_IDENTIFIER: failed logins on one account
+	NotFoundPerUser            AlertThreshold // SECURITY_ALERT_NOT_FOUND_PER_USER: 404s on resource-by-id routes from one user
+	AdminWritesPerUser         AlertThreshold // SECURITY_ALERT_ADMIN_WRITES_PER_USER: admin writes from one user
+}
+
+// DefaultSecurityAlerts are the SECURITY_ALERT_* values when unset.
+var DefaultSecurityAlerts = SecurityAlerts{
+	UnauthorizedPerIP:          AlertThreshold{Count: 20, Window: 10 * time.Minute},
+	LoginFailuresPerIdentifier: AlertThreshold{Count: 10, Window: 15 * time.Minute},
+	NotFoundPerUser:            AlertThreshold{Count: 50, Window: 10 * time.Minute},
+	AdminWritesPerUser:         AlertThreshold{Count: 30, Window: 10 * time.Minute},
+}
+
+// MinSecurityAlertWindow / MaxSecurityAlertWindow bound a rule's window: not
+// shorter than the worker's interval (a shorter one would miss requests
+// between two runs), not longer than the cleanup worker keeps a claim
+// (securityAlertKeep), past which a subject could alert twice in a window.
+const (
+	MinSecurityAlertWindow = time.Minute
+	MaxSecurityAlertWindow = 24 * time.Hour
+)
+
+// keys maps each SECURITY_ALERT_* key to its field.
+func (a *SecurityAlerts) keys() []struct {
+	key string
+	t   *AlertThreshold
+} {
+	return []struct {
+		key string
+		t   *AlertThreshold
+	}{
+		{"SECURITY_ALERT_UNAUTHORIZED_PER_IP", &a.UnauthorizedPerIP},
+		{"SECURITY_ALERT_LOGIN_FAILURES_PER_IDENTIFIER", &a.LoginFailuresPerIdentifier},
+		{"SECURITY_ALERT_NOT_FOUND_PER_USER", &a.NotFoundPerUser},
+		{"SECURITY_ALERT_ADMIN_WRITES_PER_USER", &a.AdminWritesPerUser},
+	}
+}
+
+// parseAlertThreshold reads "count/window" (20/10m), or "0" for off.
+func parseAlertThreshold(key, val string) (AlertThreshold, error) {
+	if val == "0" {
+		return AlertThreshold{}, nil
+	}
+	count, window, ok := strings.Cut(val, "/")
+	if !ok {
+		return AlertThreshold{}, fmt.Errorf("config: %s %q is not count/window (20/10m) or 0", key, val)
+	}
+	n, err := strconv.Atoi(count)
+	if err != nil {
+		return AlertThreshold{}, fmt.Errorf("config: %s %q: the count is not a number", key, val)
+	}
+	d, err := time.ParseDuration(window)
+	if err != nil {
+		return AlertThreshold{}, fmt.Errorf("config: %s %q: the window is not a duration (10m)", key, val)
+	}
+	return AlertThreshold{Count: n, Window: d}, nil
 }
 
 // MaxAPIClientNameLength is the longest API client name accepted, in
@@ -202,6 +274,15 @@ func LoadConfig(path string) (Config, error) {
 		}
 	}
 
+	securityAlerts := DefaultSecurityAlerts
+	for _, k := range securityAlerts.keys() {
+		if val := v.GetString(k.key); val != "" {
+			if *k.t, err = parseAlertThreshold(k.key, val); err != nil {
+				return Config{}, err
+			}
+		}
+	}
+
 	config := Config{
 		Environment:              v.GetString("ENVIRONMENT"),
 		ServerAddress:            v.GetString("SERVER_ADDRESS"),
@@ -232,6 +313,7 @@ func LoadConfig(path string) (Config, error) {
 		RedisURL:                 v.GetString("REDIS_URL"),
 		APIKeys:                  apiKeys,
 		LoginOTPTestAccounts:     testAccounts,
+		SecurityAlerts:           securityAlerts,
 	}
 
 	if err = config.Validate(); err != nil {
@@ -379,7 +461,27 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("config: SMTP_PORT %d is not a port", c.SMTPPort))
 	}
 	errs = append(errs, c.checkAllowedOrigins()...)
+	errs = append(errs, c.checkSecurityAlerts()...)
 	return errors.Join(errs...)
+}
+
+// checkSecurityAlerts: a rule that is on has a positive count and a window
+// between MinSecurityAlertWindow and MaxSecurityAlertWindow; one that is off
+// (count 0) has no window.
+func (c Config) checkSecurityAlerts() []error {
+	var errs []error
+	for _, k := range c.SecurityAlerts.keys() {
+		t := *k.t
+		switch {
+		case t.Count == 0 && t.Window == 0:
+		case t.Count <= 0:
+			errs = append(errs, fmt.Errorf("config: %s count %d must be positive (0 alone turns the rule off)", k.key, t.Count))
+		case t.Window < MinSecurityAlertWindow || t.Window > MaxSecurityAlertWindow:
+			errs = append(errs, fmt.Errorf("config: %s window %s must be between %s and %s", k.key, t.Window,
+				MinSecurityAlertWindow, MaxSecurityAlertWindow))
+		}
+	}
+	return errs
 }
 
 // checkAllowedOrigins: required outside development (empty there would turn
