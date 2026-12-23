@@ -74,6 +74,9 @@ data, run `make db_roles` (safe to repeat: it also rotates a changed password an
 hand). Outside `development` the app refuses to start when `DB_SOURCE` connects as a superuser, a table owner or a
 role with `BYPASSRLS`.
 
+Row level security is not on (decision 0026): row access is checked in Go and proven by the no-access tests. The
+decision says when a service should add it and how (`.claude/rules/slice-patterns.md` §10).
+
 ### Logging
 
 Logs go to stdout through `log/slog`: `LOG_FORMAT=text` (default) for development, **`LOG_FORMAT=json` in

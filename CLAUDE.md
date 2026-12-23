@@ -32,7 +32,7 @@ Index:
   logout, rate limits and the client IP (trusted proxies). Sections: *Auth*; *Rate limits and the client IP*.
 - `.claude/rules/slice-patterns.md` — reference code for the recurring slice patterns (owned resource + 404,
   create + read-back, lock-before-write tx over two queriers, partial PATCH, list filter/sort/page, tests,
-  sqlc block, a server-side fetch of a user's URL). Kept even when no slice uses a pattern — see its *Maintenance rule*.
+  sqlc block, a server-side fetch of a user's URL, row level security on an owned table). Kept even when no slice uses a pattern — see its *Maintenance rule*.
 
 Cross-topic map (touching the left → also read the right):
 
@@ -52,6 +52,8 @@ Cross-topic map (touching the left → also read the right):
   + `slice-patterns.md` §1 for an owned, soft-deleted table. `login_otps` → `auth.md`.
 - **Database roles, grants, `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `.env.db`** → *Gotchas*
   here (*Database roles*) + `docs/decisions/0025-postgres-roles.md`.
+- **Row level security** (a policy, `set_config('app.user_id', …)`, a `BYPASSRLS` job role) → `slice-patterns.md` §10
+  + `docs/decisions/0026-row-level-security.md` + *Gotchas* here (*Database roles*).
 - **A fetch of a URL from a user, a webhook, a server-side renderer** (`internal/platform/netguard`) →
   `slice-patterns.md` §9 + `docs/decisions/0028-ssrf-netguard.md`.
 

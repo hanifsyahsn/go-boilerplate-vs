@@ -516,3 +516,93 @@ a network with no route to the DB / cache / host and intercepts every request th
 6). Tests: a refused URL is never sent and a redirect to `http://169.254.169.254/` is refused before it is sent
 (a fake `RoundTripper` under the guard, like `netguard`'s own `TestNewClient_ChecksEveryRequest_U`), plus the
 feature's 4xx for each.
+
+## 10. Row level security on an owned table (when a service adopts it)
+
+Used by: — (none; decision 0026 keeps RLS off by default. This is the pattern a service follows once one of 0026's
+criteria holds — after 0024 tests and 0025 roles, which it depends on.)
+
+**Which tables:** resource tables a signed-in user owns or is scoped to (`notes`). Never `users` or the auth
+tables: login / refresh / reset read them before a user is known. A table joined to an RLS table (the read-back's
+`JOIN users`) needs no policy of its own.
+
+**Migration** (one per table; `000NNN_notes_rls.up.sql`). `FORCE` applies it to the owner (the migrator) too;
+`NULLIF(…, '')` because after a `set_config(…, true)` transaction ends the setting reads `''` on that connection,
+not NULL — without it the cast fails; no setting = no rows (fail closed):
+
+```sql
+ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notes FORCE ROW LEVEL SECURITY;
+
+-- One policy per command, so INSERT / UPDATE also check the new row (WITH CHECK): a user can't write a row for
+-- another owner or move a row to another owner.
+CREATE POLICY notes_select ON notes FOR SELECT
+    USING (created_by = NULLIF(current_setting('app.user_id', true), '')::bigint);
+CREATE POLICY notes_insert ON notes FOR INSERT
+    WITH CHECK (created_by = NULLIF(current_setting('app.user_id', true), '')::bigint);
+CREATE POLICY notes_update ON notes FOR UPDATE
+    USING (created_by = NULLIF(current_setting('app.user_id', true), '')::bigint)
+    WITH CHECK (created_by = NULLIF(current_setting('app.user_id', true), '')::bigint);
+CREATE POLICY notes_delete ON notes FOR DELETE
+    USING (created_by = NULLIF(current_setting('app.user_id', true), '')::bigint);
+```
+
+Down: `DROP POLICY` each, `ALTER TABLE notes NO FORCE ROW LEVEL SECURITY; … DISABLE ROW LEVEL SECURITY;`. The
+owner column keeps its index (§1's partial index on `created_by`); a scope wider than the owner (a department, an
+admin seeing all) goes into the `USING` as another setting (`app.role`, `app.department_id`), set the same way —
+and into the `WITH CHECK` of the insert / update policies too when that scope may also write.
+
+**A later migration that changes rows of the table** (a backfill, a cleanup) runs as the migrator, which `FORCE`
+also restricts: without the wrapper its `UPDATE` / `DELETE` match 0 rows with no error. Lift `FORCE` inside the
+migration's own transaction (the `ALTER` keeps the table locked until `COMMIT`, so no request sees it lifted):
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '5s'; -- only on a hot-path table (CLAUDE.md Gotchas)
+ALTER TABLE notes NO FORCE ROW LEVEL SECURITY;
+UPDATE notes SET slug = lower(title) WHERE slug IS NULL;
+ALTER TABLE notes FORCE ROW LEVEL SECURITY;
+COMMIT;
+```
+
+**Every query on the table runs in a transaction that sets the user first** — the reads too (§6's detail reads
+through the pool today: move it into the transaction, or it returns nothing once RLS is on). The store's
+`RunInTx` takes the user and runs one shared sqlc query before `fn` (`<domain>/shared/query`):
+
+```sql
+-- name: SetRequestUser :exec
+-- Decision 0026: the request's user for this transaction only (third argument true).
+SELECT set_config('app.user_id', sqlc.arg(user_id)::text, true);
+```
+
+```go
+func (s *Store) RunInTx(ctx context.Context, userID int64, fn func(q Querier) error) error {
+	return tx.Exec(ctx, s.db, func(t *sql.Tx) Querier {
+		return txQueries{Queries: s.queries.WithTx(t), sharedQuerier: s.shared.WithTx(t)}
+	}, func(q Querier) error {
+		if err := q.SetRequestUser(ctx, strconv.FormatInt(userID, 10)); err != nil {
+			return fmt.Errorf("set request user: %w", err)
+		}
+		return fn(q)
+	})
+}
+```
+
+Rules:
+- **The Go owner check stays** (`GetOwnedNote` / `LockOwnedNote`): RLS is the second line. A hidden row comes back
+  as `sql.ErrNoRows` → the same 404 as a missing id, so 0024's tests keep passing. An `UPDATE` / `DELETE` on a
+  hidden row affects 0 rows without an error — §3's lock-first already turns that into a 404; a write without a
+  lock checks `RowsAffected`.
+- **The app role never gets `BYPASSRLS`** (0025's guard refuses it). A background job that must see every row
+  connects as its own `<prefix>_jobs` role (`BYPASSRLS`, rows-only grants like `_service`, its own DSN), added to
+  `scripts/postgres/roles.sh` — never a "bypass" setting or a policy that shows everything when the user is unset.
+- **Limits** (0026 item 4): injected SQL can call `set_config` itself — parameterised queries stay the defence;
+  no help against a stolen token or a compromised host.
+
+**Tests** (integration, `testhelper.SetupRolesDB`, queries on `Service` — the superuser and the owner-without-FORCE
+would skip the policies): for user B's note, as user A: a read returns `sql.ErrNoRows`, an update and a delete
+change nothing (read back on `Super`), an insert with `created_by` = B and an update that moves A's own note to B both fail (`42501`, new row violates
+policy);
+without `SetRequestUser` a read of A's own note returns nothing; the same connection (pinned with `db.Conn(ctx)`)
+after A's transaction sees nothing (the setting did not leak). Before / after enabling: `EXPLAIN ANALYZE` the list query and keep the
+index scan.
