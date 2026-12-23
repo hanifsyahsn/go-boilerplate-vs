@@ -5,6 +5,7 @@ paths:
   - "internal/platform/db/tx/**"
   - "internal/shared/testhelper/**"
   - "sqlc.yaml"
+  - "internal/platform/netguard/**"
 ---
 # Slice patterns (reference implementations)
 
@@ -461,3 +462,57 @@ Used by: every slice with its own `query/`.
 ```
 
 Then `make sqlc` and `make mock SOURCE=<slice>/sqlc/querier.go DESTINATION=<slice>/sqlc/mock_querier.go PKG_NAME=sqlc`.
+
+## 9. Fetching a URL a user gave (webhook, image proxy, link preview): `netguard`
+
+Used by: — (none yet; `internal/platform/netguard` is reference code, decision 0028).
+
+Any outbound request whose URL — or its host, path, or a redirect it follows — comes from a request, a row a user
+wrote or an uploaded file goes through `netguard.NewClient`, never `http.DefaultClient` or a bare
+`http.Client`. Build the client once (in `main`, like the mailer) and inject it; the policy is as narrow as the
+feature allows:
+
+```go
+// main.go: the feature's own policy, https only, exact hosts (port only when not the default).
+previewClient := netguard.NewClient(netguard.Policy{
+	Schemes: []string{"https"},
+	Hosts:   []string{"images.example.com", "cdn.example.com:8443"},
+}, 10*time.Second)
+// A user's own webhook URL can't be listed: AllowAnyHost on purpose (default ports only), the address
+// check is then the only guard.
+webhookClient := netguard.NewClient(netguard.Policy{Schemes: []string{"https"}, AllowAnyHost: true}, 10*time.Second)
+```
+
+In the service:
+
+```go
+u, err := url.Parse(req.URL)
+if err != nil {
+	return apperror.New(apperror.CodeUnprocessableEntity, "URL is not valid", err).WithPointer("/data/attributes/url")
+}
+if err := s.policy.Check(u); err != nil { // fail fast with a clear 422 before any network call
+	return apperror.New(apperror.CodeUnprocessableEntity, "URL is not allowed", err).WithPointer("/data/attributes/url")
+}
+httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+// ...
+resp, err := s.client.Do(httpReq)
+if resp != nil { // also set when Do fails on a redirect (too many, refused): close it either way
+	defer func() { _ = resp.Body.Close() }()
+}
+if errors.Is(err, netguard.ErrBlocked) { // a redirect or DNS led to a refused host / address
+	slog.WarnContext(ctx, "fetch refused", "host", u.Hostname()) // never the resolved address
+	// ErrBlocked itself, not err: err is a *url.Error naming the redirect target, which the error log would print.
+	return apperror.New(apperror.CodeUnprocessableEntity, "URL is not allowed", netguard.ErrBlocked).WithPointer("/data/attributes/url")
+}
+if err != nil {
+	return fmt.Errorf("fetch: %w", err) // network failure → 502 / 500 per the feature
+}
+body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1)) // cap the size; > maxBytes → refuse
+```
+
+Rules: a refusal is the caller's 4xx and never echoes the resolved address; the client is not given an
+environment proxy (it would dial the target past the check); a **headless renderer** runs in its own container on
+a network with no route to the DB / cache / host and intercepts every request the page makes (decision 0028 item
+6). Tests: a refused URL is never sent and a redirect to `http://169.254.169.254/` is refused before it is sent
+(a fake `RoundTripper` under the guard, like `netguard`'s own `TestNewClient_ChecksEveryRequest_U`), plus the
+feature's 4xx for each.

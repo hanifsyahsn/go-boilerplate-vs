@@ -32,7 +32,7 @@ Index:
   logout, rate limits and the client IP (trusted proxies). Sections: *Auth*; *Rate limits and the client IP*.
 - `.claude/rules/slice-patterns.md` — reference code for the recurring slice patterns (owned resource + 404,
   create + read-back, lock-before-write tx over two queriers, partial PATCH, list filter/sort/page, tests,
-  sqlc block). Kept even when no slice uses a pattern — see its *Maintenance rule*.
+  sqlc block, a server-side fetch of a user's URL). Kept even when no slice uses a pattern — see its *Maintenance rule*.
 
 Cross-topic map (touching the left → also read the right):
 
@@ -51,6 +51,8 @@ Cross-topic map (touching the left → also read the right):
   + `slice-patterns.md` §1 for an owned, soft-deleted table. `login_otps` → `auth.md`.
 - **Database roles, grants, `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `.env.db`** → *Gotchas*
   here (*Database roles*) + `docs/decisions/0025-postgres-roles.md`.
+- **A fetch of a URL from a user, a webhook, a server-side renderer** (`internal/platform/netguard`) →
+  `slice-patterns.md` §9 + `docs/decisions/0028-ssrf-netguard.md`.
 
 ## Decisions and derivatives
 
@@ -158,7 +160,8 @@ Windows".
   `RateLimitByIP`, `AccessTokenMiddleware`, `RequireRole`, its own sqlc for `GetAccessStatus` — user active + session live), `ratelimit`
   (token-bucket `Limiter` interface + in-memory `NewMemory` — see *Rate limits and the client IP*), `mailer`
   (`Mailer` interface: `NewSMTP`, the development `NewLog`, `Fake` for tests), `notifier` (ops alerts: `NewTelegram`
-  / `NewNoop`), `jwttoken` (ES256), `db/tx` (generic
+  / `NewNoop`), `netguard` (SSRF guard for a server-side fetch of a user's URL: `Policy`, `Control`, `NewClient`;
+  unused until a slice needs it, decision 0028), `jwttoken` (ES256), `db/tx` (generic
   transaction helper), `db/migration`, `db/dbrole` (the startup check of the app's DB role, decision 0025),
   `constant`.
 - `internal/shared` — cross-cutting: `apperror` (typed error → HTTP status, with a JSON:API `Source`),
