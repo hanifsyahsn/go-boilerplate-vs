@@ -11,6 +11,8 @@ tokens), a personal **notes** CRUD, and a small admin user directory. The whole 
 - **Request id:** every response carries an `X-Request-ID` header — see [Request ids](#request-ids).
 - **Security headers:** every response is `Cache-Control: no-store` and carries the browser security
   headers — see [Security headers](#security-headers).
+- **Size limits:** a request body over 1 MiB (the service's `MAX_REQUEST_BODY_BYTES`) is a **413**, headers over
+  64 KiB a **431** — see [Request documents](#request-documents).
 
 ---
 
@@ -852,6 +854,7 @@ Every body is a JSON:API document with **one resource object** under `data`:
 
 | Problem | Status | `detail` / `source.pointer` |
 | --- | --- | --- |
+| a body larger than the endpoint accepts (1 MiB unless the endpoint says otherwise) | 413 | `The request body is larger than this endpoint accepts (1048576 bytes).` — no pointer (`request_too_large`) |
 | not JSON | 400 | `The request body is not valid JSON.` |
 | no `data`, or `data` isn't one object | 400 | `The request body must be a JSON:API document with a data member.` — `/data` |
 | wrong `type` | 409 | `This endpoint takes "notes" resources.` — `/data/type` |
@@ -909,6 +912,7 @@ The links keep the request's other parameters (filters, sort, fields) — follow
 | `method_not_allowed` | 405 | e.g. `PUT /api/notes/1` (updates are `PATCH`) |
 | `not_acceptable` | 406 | See [Content negotiation](#content-negotiation) |
 | `conflict` | 409 | Email already registered; wrong resource `type`; body `id` ≠ URL id; an admin deactivating themselves |
+| `request_too_large` | 413 | The request body is over the endpoint's limit (1 MiB unless the endpoint says otherwise; the `detail` names it). Headers over 64 KiB are refused by the server itself with a bare **431**, before the API runs |
 | `unsupported_media_type` | 415 | See [Content negotiation](#content-negotiation) |
 | `unprocessable_entity` | 422 | A field failed validation / has the wrong JSON type |
 | `too_many_requests` | 429 | A rate limit (per IP, failed logins per email / per IP, sign-in codes sent / wrong codes per account, wrong current passwords, verification links); always with a `Retry-After` header (seconds) |

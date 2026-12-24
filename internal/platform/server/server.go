@@ -15,6 +15,35 @@ import (
 // shutdownTimeout is how long in-flight requests get to finish on shutdown.
 const shutdownTimeout = 5 * time.Second
 
+// The HTTP server's limits (decision 0031), so a slow or idle client can't
+// hold a connection and its goroutine for ever. The reverse proxy has its own;
+// these hold when it is not in front, and cap what it lets through.
+const (
+	// readHeaderTimeout: the request line and headers.
+	readHeaderTimeout = 10 * time.Second
+	// readTimeout: the whole request, body included (MAX_REQUEST_BODY_BYTES
+	// at a slow mobile link fits well inside it). A route that takes big
+	// uploads widens its own deadlines with http.NewResponseController:
+	// SetReadDeadline and SetWriteDeadline (the write deadline below also
+	// runs while the body is read).
+	readTimeout = 30 * time.Second
+	// writeTimeout: from the end of the headers to the end of the answer —
+	// the handler's whole run. An answer that takes longer (a big export, a
+	// rendered file) widens its own deadline with http.NewResponseController's
+	// SetWriteDeadline; past it the client gets a closed connection, not an
+	// answer.
+	writeTimeout = 30 * time.Second
+	// idleTimeout: a keep-alive connection with no request. Longer than
+	// nginx's upstream keepalive_timeout (60 s), so nginx closes an idle
+	// upstream connection first and never sends on one this side has just
+	// closed.
+	idleTimeout = 120 * time.Second
+	// maxHeaderBytes: the request line and headers (Go's default is 1 MiB).
+	// The cookies and a bearer token take a few KiB; nginx's default header
+	// buffers stop at 32 KiB. Over it: 431.
+	maxHeaderBytes = 64 << 10
+)
+
 type Server struct {
 	httpServer *http.Server
 }
@@ -30,7 +59,11 @@ func NewServer(conf config.Config, version string, tokenMaker jwttoken.M, access
 		httpServer: &http.Server{
 			Addr:              conf.ServerAddress,
 			Handler:           router,
-			ReadHeaderTimeout: 10 * time.Second,
+			ReadHeaderTimeout: readHeaderTimeout,
+			ReadTimeout:       readTimeout,
+			WriteTimeout:      writeTimeout,
+			IdleTimeout:       idleTimeout,
+			MaxHeaderBytes:    maxHeaderBytes,
 		},
 	}, nil
 }

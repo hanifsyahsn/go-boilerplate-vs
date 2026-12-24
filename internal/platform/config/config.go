@@ -80,6 +80,11 @@ type Config struct {
 	// cleanup worker deletes older ones). Optional, defaults to
 	// DefaultActivityLogRetention; 0 keeps them forever.
 	ActivityLogRetention time.Duration `mapstructure:"ACTIVITY_LOG_RETENTION"`
+	// MaxRequestBodyBytes (MAX_REQUEST_BODY_BYTES) caps every request body
+	// (middleware.MaxBody, decision 0031): a bigger one is a 413. Optional,
+	// defaults to DefaultMaxRequestBodyBytes; at least MinRequestBodyBytes. A
+	// route that takes bigger bodies (a file upload) raises its own limit.
+	MaxRequestBodyBytes int64 `mapstructure:"MAX_REQUEST_BODY_BYTES"`
 	// TelegramBotToken / TelegramChatID send ops alerts (panics, failed
 	// background jobs) to a Telegram chat. Optional, both or neither; neither
 	// turns alerts off. The token is a secret: never logged.
@@ -188,6 +193,15 @@ const MinAPIKeyLength = 32
 // DefaultActivityLogRetention is ACTIVITY_LOG_RETENTION when unset: 2 years.
 const DefaultActivityLogRetention = 17520 * time.Hour
 
+// DefaultMaxRequestBodyBytes is MAX_REQUEST_BODY_BYTES when unset: 1 MiB, far
+// above any JSON:API document the API takes and the reverse proxy's usual
+// default (nginx client_max_body_size 1m).
+const DefaultMaxRequestBodyBytes int64 = 1 << 20
+
+// MinRequestBodyBytes is the smallest MAX_REQUEST_BODY_BYTES accepted: below
+// 1 KiB not even a login document fits, so a smaller value is a typo.
+const MinRequestBodyBytes int64 = 1 << 10
+
 // DefaultSMTPPort is SMTP_PORT when unset: submission with STARTTLS.
 const DefaultSMTPPort = 587
 
@@ -256,6 +270,11 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 
+	maxRequestBodyBytes, err := getInt64Env(v, "MAX_REQUEST_BODY_BYTES", DefaultMaxRequestBodyBytes)
+	if err != nil {
+		return Config{}, err
+	}
+
 	apiKeys, err := parseAPIKeys(getListEnv(v, "API_KEYS"))
 	if err != nil {
 		return Config{}, err
@@ -308,6 +327,7 @@ func LoadConfig(path string) (Config, error) {
 		SMTPFrom:                 v.GetString("SMTP_FROM"),
 		AppBaseURL:               v.GetString("APP_BASE_URL"),
 		ActivityLogRetention:     activityLogRetention,
+		MaxRequestBodyBytes:      maxRequestBodyBytes,
 		TelegramBotToken:         v.GetString("TELEGRAM_BOT_TOKEN"),
 		TelegramChatID:           v.GetString("TELEGRAM_CHAT_ID"),
 		RedisURL:                 v.GetString("REDIS_URL"),
@@ -371,6 +391,22 @@ func getIntEnv(v *viper.Viper, key string, defaultVal int) (int, error) {
 	}
 
 	n, err := strconv.Atoi(val)
+	if err != nil {
+		return 0, fmt.Errorf("config: invalid value for env %s: %q: %w", key, val, err)
+	}
+
+	return n, nil
+}
+
+// getInt64Env is getIntEnv for a value that may not fit a 32-bit int (a
+// size in bytes).
+func getInt64Env(v *viper.Viper, key string, defaultVal int64) (int64, error) {
+	val := v.GetString(key)
+	if val == "" {
+		return defaultVal, nil
+	}
+
+	n, err := strconv.ParseInt(val, 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("config: invalid value for env %s: %q: %w", key, val, err)
 	}
@@ -456,6 +492,9 @@ func (c Config) Validate() error {
 	}
 	if c.ActivityLogRetention < 0 {
 		errs = append(errs, fmt.Errorf("config: ACTIVITY_LOG_RETENTION %s is negative (0 keeps the log forever)", c.ActivityLogRetention))
+	}
+	if c.MaxRequestBodyBytes < MinRequestBodyBytes {
+		errs = append(errs, fmt.Errorf("config: MAX_REQUEST_BODY_BYTES %d is below %d bytes (1 KiB)", c.MaxRequestBodyBytes, MinRequestBodyBytes))
 	}
 	if c.SMTPPort < 1 || c.SMTPPort > 65535 {
 		errs = append(errs, fmt.Errorf("config: SMTP_PORT %d is not a port", c.SMTPPort))

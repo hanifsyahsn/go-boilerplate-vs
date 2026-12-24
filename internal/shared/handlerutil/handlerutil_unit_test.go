@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,11 @@ func TestBindResource_U(t *testing.T) {
 		wantAttrs   testAttrs
 		wantStatus  int
 		wantPointer string
+		// limit caps the body like middleware.MaxBody (0 = no cap).
+		limit int64
+		// wantCode / wantDetail: the first error's code and detail, when set.
+		wantCode   string
+		wantDetail string
 	}{
 		{
 			name:      "a create: attributes decoded",
@@ -78,6 +84,20 @@ func TestBindResource_U(t *testing.T) {
 			wantAttrs: testAttrs{Age: 1},
 		},
 		{name: "optional and no body", spec: ResourceSpec{Type: "people", Optional: true}, wantOK: true},
+		{
+			name: "a body over the route's limit is a 413 naming the limit, not a 400 for bad JSON",
+			spec: ResourceSpec{Type: "people"}, limit: 20,
+			body:       `{"data":{"type":"people","attributes":{"age":3}}}`,
+			wantStatus: http.StatusRequestEntityTooLarge, wantCode: "request_too_large",
+			wantDetail: "The request body is larger than this endpoint accepts (20 bytes).",
+		},
+		{
+			name: "a body of exactly the limit is read whole and decoded",
+			spec: ResourceSpec{Type: "people"}, limit: int64(len(`{"data":{"type":"people","attributes":{"age":3}}}`)),
+			body:      `{"data":{"type":"people","attributes":{"age":3}}}`,
+			wantOK:    true,
+			wantAttrs: testAttrs{Age: 3},
+		},
 		{name: "required body missing", spec: ResourceSpec{Type: "people"}, body: "", wantStatus: http.StatusBadRequest},
 		{name: "not JSON", spec: ResourceSpec{Type: "people"}, body: `{`, wantStatus: http.StatusBadRequest},
 		{name: "no data", spec: ResourceSpec{Type: "people"}, body: `{"meta":{}}`, wantStatus: http.StatusBadRequest, wantPointer: "/data"},
@@ -133,6 +153,9 @@ func TestBindResource_U(t *testing.T) {
 			} else {
 				c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 			}
+			if tc.limit > 0 {
+				c.Request.Body = http.MaxBytesReader(w, c.Request.Body, tc.limit)
+			}
 
 			var attrs testAttrs
 			var target any = &attrs
@@ -152,6 +175,13 @@ func TestBindResource_U(t *testing.T) {
 			require.NotEmpty(t, doc.Errors)
 			if tc.wantPointer != "" {
 				require.Equal(t, &apperror.Source{Pointer: tc.wantPointer}, doc.Errors[0].Source)
+			}
+			if tc.wantCode != "" {
+				require.Equal(t, tc.wantCode, doc.Errors[0].Code)
+				require.Nil(t, doc.Errors[0].Source, "the body as a whole: no pointer")
+			}
+			if tc.wantDetail != "" {
+				require.Equal(t, tc.wantDetail, doc.Errors[0].Detail)
 			}
 		})
 	}
@@ -270,6 +300,8 @@ func TestWriteError_U(t *testing.T) {
 		wantCode    int
 		wantInBody  string
 		wantPointer string
+		// wantDetail, when set, is the error's exact detail, and it has no source.
+		wantDetail string
 		// wantRetryAfter is the Retry-After header ("" = none).
 		wantRetryAfter string
 	}{
@@ -287,6 +319,18 @@ func TestWriteError_U(t *testing.T) {
 			wantPointer: "/data/attributes/title",
 		},
 		{name: "other error is a 500", err: errors.New("boom"), wantWrote: true, wantCode: http.StatusInternalServerError, wantInBody: "Something went wrong"},
+		{
+			name:      "a handler's own body read over the limit (wrapped) is the 413 naming the limit, not a 500",
+			err:       fmt.Errorf("read upload: %w", &http.MaxBytesError{Limit: 10}),
+			wantWrote: true, wantCode: http.StatusRequestEntityTooLarge,
+			wantInBody: `"code":"request_too_large"`,
+			wantDetail: "The request body is larger than this endpoint accepts (10 bytes).",
+		},
+		{
+			name:      "an app error that wraps a body overrun keeps its own status (the service chose it)",
+			err:       apperror.New(apperror.CodeBadRequest, "Bad upload.", &http.MaxBytesError{Limit: 10}),
+			wantWrote: true, wantCode: http.StatusBadRequest, wantInBody: "Bad upload.",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -304,6 +348,11 @@ func TestWriteError_U(t *testing.T) {
 			require.Equal(t, tc.wantRetryAfter, w.Header().Get("Retry-After"))
 			if tc.wantPointer != "" {
 				require.Equal(t, &apperror.Source{Pointer: tc.wantPointer}, errorDoc(t, w.Body.String()).Errors[0].Source)
+			}
+			if tc.wantDetail != "" {
+				got := errorDoc(t, w.Body.String()).Errors[0]
+				require.Equal(t, tc.wantDetail, got.Detail)
+				require.Nil(t, got.Source, "the body as a whole: no pointer")
 			}
 		})
 	}

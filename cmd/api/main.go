@@ -274,6 +274,7 @@ func main() {
 		AuthIPLimit:    limits.authIP,
 		PublicIPLimit:  limits.publicIP,
 		AllowedOrigins: conf.AllowedOrigins,
+		MaxBodyBytes:   conf.MaxRequestBodyBytes,
 
 		ActivityRecorder: activity,
 	})

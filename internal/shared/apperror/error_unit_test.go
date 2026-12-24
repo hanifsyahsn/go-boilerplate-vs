@@ -158,6 +158,7 @@ var genericCodes = []struct {
 	{"method not allowed", CodeMethodNotAllowed, "method_not_allowed", http.StatusMethodNotAllowed, "Method Not Allowed"},
 	{"not acceptable", CodeNotAcceptable, "not_acceptable", http.StatusNotAcceptable, "Not Acceptable"},
 	{"unsupported media type", CodeUnsupportedMedia, "unsupported_media_type", http.StatusUnsupportedMediaType, "Unsupported Media Type"},
+	{"request too large", CodeRequestTooLarge, "request_too_large", http.StatusRequestEntityTooLarge, "Request Entity Too Large"},
 }
 
 func TestGenericCodes_KeepTheirIDStatusAndTitle_U(t *testing.T) {

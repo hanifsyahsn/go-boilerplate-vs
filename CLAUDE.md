@@ -161,7 +161,7 @@ Windows".
   job's last alert still goes out; one 20 s deadline over both) → the DB pool closes (see *Logging*).
 - `internal/platform` — infrastructure: `config` (viper, `.env` optional), `logging` (`log/slog` setup: `New` /
   `Setup` / `Check` / `Fatal`, a handler adding `request_id`), `server` (`server.go` + `router.go` with the
-  `Handlers` and `Security` structs), `middleware` (`RequestID`, `SecurityHeaders`, `AccessLog`, `ActivityLog`, `CORS`, `OriginGuard`, `JSONAPIMediaType`, `APIKey`,
+  `Handlers` and `Security` structs), `middleware` (`RequestID`, `SecurityHeaders`, `MaxBody`, `AccessLog`, `ActivityLog`, `CORS`, `OriginGuard`, `JSONAPIMediaType`, `APIKey`,
   `RateLimitByIP`, `AccessTokenMiddleware`, `RequireRole`, its own sqlc for `GetAccessStatus` — user active + session live), `ratelimit`
   (token-bucket `Limiter` interface + in-memory `NewMemory` — see *Rate limits and the client IP*), `mailer`
   (`Mailer` interface: `NewSMTP`, the development `NewLog`, `Fake` for tests), `notifier` (ops alerts: `NewTelegram`
@@ -245,6 +245,8 @@ empty (development only) = both off with a startup warning. `APP_BASE_URL` (the 
 needs `SMTP_FROM` too), `SMTP_PORT` defaults to `587`
 (465 = implicit TLS, any other port must offer STARTTLS), `SMTP_USERNAME` / `SMTP_PASSWORD` optional.
 `ACTIVITY_LOG_RETENTION` (optional, default `17520h` = 2 years, `0` = keep forever; the cleanup worker applies it).
+`MAX_REQUEST_BODY_BYTES` (optional, default `1048576` = 1 MiB, at least `1024`, bytes only: every request body's
+cap, `middleware.MaxBody`, over it a JSON:API 413 — decision 0031; a route that takes uploads raises its own).
 `SECURITY_ALERT_UNAUTHORIZED_PER_IP` (`20/10m`), `SECURITY_ALERT_LOGIN_FAILURES_PER_IDENTIFIER` (`10/15m`),
 `SECURITY_ALERT_NOT_FOUND_PER_USER` (`50/10m`), `SECURITY_ALERT_ADMIN_WRITES_PER_USER` (`30/10m`) — optional,
 `count/window`, `0` = off, window 1m–24h (`config.SecurityAlerts`, decision 0029; see logging.md *Security alerts*).
@@ -341,6 +343,13 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   service and read-only roles. Outside `development` the app refuses to start (`dbrole.Guard`) when its role is a
   superuser, has `BYPASSRLS`, `CREATE` on `public` or owns a table there (or is a member of its owner); in
   development it warns.
+- **Request limits** (decision 0031): every body is capped by `middleware.MaxBody` (`MAX_REQUEST_BODY_BYTES`); a route
+  that takes bigger bodies mounts `middleware.MaxBody(n)` again on itself (it replaces the engine's) and widens its
+  read and write deadlines with `http.NewResponseController(c.Writer)` (the write deadline runs from the end of the
+  headers, so a long upload outlives it too). `http.Server` has `ReadTimeout` / `WriteTimeout` 30 s, `IdleTimeout`
+  120 s, `MaxHeaderBytes` 64 KiB (`server.go` constants): a handler that runs longer than 30 s (an export, a
+  render) widens its own write deadline, or its client gets a closed connection. nginx's `client_max_body_size`
+  must not be below the app's limit.
 - **gin runs in release mode except when `ENVIRONMENT=development`** (`server.GinMode`, set in `main`): no route
   dump or gin debug output on a deployed server.
 - **Rate limits are in memory unless `REDIS_URL` is set** (`internal/platform/ratelimit`): in memory they hold for

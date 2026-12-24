@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -42,6 +43,7 @@ type resourceObject struct {
 // apperror.ValidationErrors (one per failing field, pointers into
 // /data/attributes):
 //
+//	a body over the route's limit             413 (middleware.MaxBody)
 //	not JSON / no data / data not one object  400
 //	no type                                   400
 //	another type                              409
@@ -61,6 +63,9 @@ func DecodeResource(body io.Reader, spec ResourceSpec, attrs any) error {
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.NewDecoder(body).Decode(&doc); err != nil {
+		if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return RequestTooLarge(tooLarge)
+		}
 		return badBody("", "The request body is not valid JSON.", err)
 	}
 	if isAbsent(doc.Data) {
@@ -120,6 +125,13 @@ func DecodeResource(body io.Reader, spec ResourceSpec, attrs any) error {
 	}
 
 	return nil
+}
+
+// RequestTooLarge is the JSON:API 413 for a body over its route's limit
+// (middleware.MaxBody, decision 0031); the detail names the limit.
+func RequestTooLarge(err *http.MaxBytesError) *apperror.AppError {
+	return apperror.New(apperror.CodeRequestTooLarge,
+		fmt.Sprintf("The request body is larger than this endpoint accepts (%d bytes).", err.Limit), err)
 }
 
 func decodeAttributes(raw json.RawMessage, attrs any) error {

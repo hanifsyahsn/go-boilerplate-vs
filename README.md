@@ -123,7 +123,10 @@ location /api/ {
 | GET | `/api/admin/users` | admin | `admin/user` — `filter[q]`, `filter[is_active]`, `sort` (`name`, `email`, `created_at`), `page[...]` |
 | PATCH | `/api/admin/users/:userId` | admin | `admin/user` — `is_active` |
 
-Every request body is a JSON:API document sent as `application/vnd.api+json` (anything else is a 415):
+Every request body is a JSON:API document sent as `application/vnd.api+json` (anything else is a 415), at most
+`MAX_REQUEST_BODY_BYTES` (1 MiB by default; more is a 413, decision 0031 — keep nginx's `client_max_body_size` at
+least as high). The server closes a request that takes over 30 s to arrive or to answer, an idle keep-alive after
+120 s, and refuses headers over 64 KiB (431):
 
 ```sh
 curl -X POST localhost:8080/api/auth/login -H 'Content-Type: application/vnd.api+json' \

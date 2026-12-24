@@ -89,6 +89,9 @@ var (
 	CodeMethodNotAllowed    = NewCode("method_not_allowed", http.StatusMethodNotAllowed)
 	CodeNotAcceptable       = NewCode("not_acceptable", http.StatusNotAcceptable)
 	CodeUnsupportedMedia    = NewCode("unsupported_media_type", http.StatusUnsupportedMediaType)
+	// CodeRequestTooLarge: the request body is over the route's limit
+	// (middleware.MaxBody, decision 0031).
+	CodeRequestTooLarge = NewCode("request_too_large", http.StatusRequestEntityTooLarge)
 )
 
 type AppError struct {

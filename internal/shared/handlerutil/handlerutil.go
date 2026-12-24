@@ -74,8 +74,9 @@ func WriteMeta(c *gin.Context, status int, meta any) {
 
 // WriteError writes a service error and reports whether there was one. An
 // *apperror.AppError is written as-is, apperror.ValidationErrors as a 422
-// with one error object per field; anything else becomes a 500 whose log
-// line names where (e.g. "Create Note Handler").
+// with one error object per field, an *http.MaxBytesError (a body over the
+// route's limit, read by the handler itself) as the 413; anything else
+// becomes a 500 whose log line names where (e.g. "Create Note Handler").
 func WriteError(c *gin.Context, err error, where string) bool {
 	if err == nil {
 		return false
@@ -88,6 +89,12 @@ func WriteError(c *gin.Context, err error, where string) bool {
 	var validationErrs apperror.ValidationErrors
 	if errors.As(err, &validationErrs) {
 		jsonapi.WriteValidationErrors(c.Writer, "", validationErrs)
+		return true
+	}
+	// A handler that reads the body itself (a file upload) and passes the
+	// read error on: still the 413, not a 500.
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		jsonapi.WriteErrorsContext(RequestContext(c), c.Writer, RequestTooLarge(tooLarge))
 		return true
 	}
 	jsonapi.WriteErrorsContext(RequestContext(c), c.Writer, apperror.New(apperror.CodeInternal,

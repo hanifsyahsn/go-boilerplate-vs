@@ -54,6 +54,7 @@ func TestLoadConfig_Env_U(t *testing.T) {
 				require.Equal(t, 587, c.SMTPPort, "SMTP submission port by default")
 				require.Equal(t, "https://app.example.com", c.AppBaseURL)
 				require.Equal(t, 17520*time.Hour, c.ActivityLogRetention, "the activity log is kept 2 years by default")
+				require.Equal(t, int64(1<<20), c.MaxRequestBodyBytes, "request bodies are capped at 1 MiB by default")
 				require.Equal(t, SecurityAlerts{
 					UnauthorizedPerIP:          AlertThreshold{Count: 20, Window: 10 * time.Minute},
 					LoginFailuresPerIdentifier: AlertThreshold{Count: 10, Window: 15 * time.Minute},
@@ -186,6 +187,26 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			wantErr: "config: SECURITY_ALERT_UNAUTHORIZED_PER_IP window 30s must be between 1m0s and 24h0m0s"},
 		{name: "a security alert window longer than a claim is kept (24 h) is refused", override: map[string]string{"SECURITY_ALERT_UNAUTHORIZED_PER_IP": "20/25h"},
 			wantErr: "config: SECURITY_ALERT_UNAUTHORIZED_PER_IP window 25h0m0s must be between 1m0s and 24h0m0s"},
+		{
+			name:     "a request body limit read in bytes, past what a 32-bit int holds",
+			override: map[string]string{"MAX_REQUEST_BODY_BYTES": "5368709120"},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Equal(t, int64(5<<30), c.MaxRequestBodyBytes)
+			},
+		},
+		{
+			name:     "a request body limit of exactly 1 KiB is the smallest accepted",
+			override: map[string]string{"MAX_REQUEST_BODY_BYTES": "1024"},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Equal(t, int64(1024), c.MaxRequestBodyBytes)
+			},
+		},
+		{name: "a request body limit below 1 KiB is refused (a typo, not even a login fits)", override: map[string]string{"MAX_REQUEST_BODY_BYTES": "1023"},
+			wantErr: "config: MAX_REQUEST_BODY_BYTES 1023 is below 1024 bytes (1 KiB)"},
+		{name: "a request body limit of 0 is refused, not read as no limit", override: map[string]string{"MAX_REQUEST_BODY_BYTES": "0"},
+			wantErr: "config: MAX_REQUEST_BODY_BYTES 0 is below 1024 bytes"},
+		{name: "a request body limit written with a unit is refused (bytes only)", override: map[string]string{"MAX_REQUEST_BODY_BYTES": "1MB"},
+			wantErr: `config: invalid value for env MAX_REQUEST_BODY_BYTES: "1MB"`},
 		{name: "a negative activity log retention", override: map[string]string{"ACTIVITY_LOG_RETENTION": "-1h"}, wantErr: "ACTIVITY_LOG_RETENTION -1h0m0s is negative"},
 		{name: "an activity log retention that isn't a duration", override: map[string]string{"ACTIVITY_LOG_RETENTION": "forever"}, wantErr: "ACTIVITY_LOG_RETENTION"},
 		{
@@ -374,6 +395,7 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			t.Setenv("TRUSTED_PROXIES", "")
 			t.Setenv("SMTP_PORT", "")
 			t.Setenv("ACTIVITY_LOG_RETENTION", "")
+			t.Setenv("MAX_REQUEST_BODY_BYTES", "")
 			t.Setenv("SECURITY_ALERT_UNAUTHORIZED_PER_IP", "")
 			t.Setenv("SECURITY_ALERT_LOGIN_FAILURES_PER_IDENTIFIER", "")
 			t.Setenv("SECURITY_ALERT_NOT_FOUND_PER_USER", "")

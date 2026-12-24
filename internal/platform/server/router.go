@@ -27,6 +27,7 @@ import (
 	updatenote "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/update"
 	sessionlist "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/list"
 	sessionrevoke "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/revoke"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/config"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
@@ -84,6 +85,10 @@ type Security struct {
 	// (config allows it in development only); ["none"] keeps both on with no
 	// origin allowed (decision 0021).
 	AllowedOrigins []string
+	// MaxBodyBytes (MAX_REQUEST_BODY_BYTES) caps every request body
+	// (middleware.MaxBody, decision 0031): over it, a JSON:API 413. 0 is
+	// config.DefaultMaxRequestBodyBytes (router tests); main always sets it.
+	MaxBodyBytes int64
 	// ActivityRecorder takes one record per request (the API activity log,
 	// decision 0008). nil records nothing (router tests); main always sets it.
 	ActivityRecorder middleware.ActivityRecorder
@@ -120,23 +125,34 @@ func GinMode(environment string) string {
 //	/admin   AccessTokenMiddleware + RequireRole(admin)
 //
 // Every route (404 / 405 / panic included) runs RequestID → SecurityHeaders →
-// AccessLog → ActivityLog (when Security.ActivityRecorder is set) → recovery →
-// CORS first, so every response carries X-Request-ID and the security headers
-// (decision 0027) and gets one access log record, and a browser preflight (an
-// OPTIONS no route declares) is answered by CORS instead of a 405.
+// MaxBody → AccessLog → ActivityLog (when Security.ActivityRecorder is set) →
+// recovery → CORS first, so every response carries X-Request-ID and the
+// security headers (decision 0027) and gets one access log record, every body
+// is capped at Security.MaxBodyBytes (decision 0031; a route that takes bigger
+// bodies mounts middleware.MaxBody again with its own limit), and a browser
+// preflight (an OPTIONS no route declares) is answered by CORS instead of a
+// 405.
 //
 // There's also an unauthenticated GET /healthz liveness probe that reports the build
 // version. Unknown routes (404, a trailing "/" included: never redirected), a
 // wrong method (405) and a panic (500) answer with JSON:API errors too.
 //
 // It fails on a Security it can't apply: a TrustedProxies entry gin rejects,
-// or no AuthIPLimit / PublicIPLimit.
+// no AuthIPLimit / PublicIPLimit, or a negative MaxBodyBytes.
 func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.AccessStatusReader, h Handlers, sec Security) (*gin.Engine, error) {
 	if isNil(sec.AuthIPLimit) {
 		return nil, errors.New("server.NewRouter(): Security.AuthIPLimit is required")
 	}
 	if isNil(sec.PublicIPLimit) {
 		return nil, errors.New("server.NewRouter(): Security.PublicIPLimit is required")
+	}
+
+	maxBody := sec.MaxBodyBytes
+	switch {
+	case maxBody < 0:
+		return nil, fmt.Errorf("server.NewRouter(): Security.MaxBodyBytes %d is negative", maxBody)
+	case maxBody == 0:
+		maxBody = config.DefaultMaxRequestBodyBytes
 	}
 
 	r := gin.New()
@@ -149,7 +165,7 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 	if err := r.SetTrustedProxies(trusted); err != nil {
 		return nil, fmt.Errorf("server.NewRouter(): trusted proxies: %w", err)
 	}
-	r.Use(middleware.RequestID(), middleware.SecurityHeaders(), middleware.AccessLog())
+	r.Use(middleware.RequestID(), middleware.SecurityHeaders(), middleware.MaxBody(maxBody), middleware.AccessLog())
 	if !isNil(sec.ActivityRecorder) {
 		// Outside recovery, so a panic is recorded as the 500 it became.
 		r.Use(middleware.ActivityLog(sec.ActivityRecorder))

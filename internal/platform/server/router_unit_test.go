@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +26,7 @@ import (
 	authpasswordresetrequest "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest"
 	authrefresh "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/refresh"
 	authregister "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/register"
+	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/me"
 	createnote "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/create"
 	deletenote "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/delete"
@@ -35,9 +39,11 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	middlewaresqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
 	"github.com/stretchr/testify/require"
 )
 
@@ -436,6 +442,10 @@ func TestNewRouter_SecurityErrors_U(t *testing.T) {
 		{name: "a typed-nil general IP limit is refused like a missing one",
 			sec:     Security{AuthIPLimit: ratelimit.NewMemory(ratelimit.Rate{Burst: 1, Per: time.Minute}), PublicIPLimit: (*ratelimit.Memory)(nil)},
 			wantErr: "PublicIPLimit is required"},
+		{name: "a negative body limit is refused, not read as no limit",
+			sec: Security{AuthIPLimit: ratelimit.NewMemory(ratelimit.Rate{Burst: 1, Per: time.Minute}),
+				PublicIPLimit: ratelimit.NewMemory(ratelimit.Rate{Burst: 1, Per: time.Minute}), MaxBodyBytes: -1},
+			wantErr: "Security.MaxBodyBytes -1 is negative"},
 	}
 
 	for _, tc := range testCases {
@@ -619,6 +629,81 @@ func TestIsNil_U(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, isNil(tc.v))
+		})
+	}
+}
+
+// TestNewRouter_BodyLimit_U runs the real register handler behind the router:
+// a body over Security.MaxBodyBytes (decision 0031) is a JSON:API 413 with every
+// header the router promises, and the service never runs; 0 means the 1 MiB
+// default.
+func TestNewRouter_BodyLimit_U(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, validation.RegisterGinValidators())
+	const doc = `{"data":{"type":"users","attributes":{"name":"Ann","email":"ann@example.com","password":"password123"}}}`
+	// sized pads doc with leading whitespace (still valid JSON) to n bytes.
+	sized := func(n int) string { return strings.Repeat(" ", n-len(doc)) + doc }
+
+	testCases := []struct {
+		name     string
+		maxBody  int64
+		body     string
+		chunked  bool // no Content-Length, as a streamed body
+		wantCode int
+		// wantLimit is the limit the 413 names; 0 = the service runs.
+		wantLimit int64
+	}{
+		{name: "a declared body over the limit: 413 naming the limit, the service never runs",
+			maxBody: 2048, body: sized(4096), wantCode: http.StatusRequestEntityTooLarge, wantLimit: 2048},
+		{name: "a streamed body over the limit: the same 413, the service never runs",
+			maxBody: 2048, body: sized(4096), chunked: true, wantCode: http.StatusRequestEntityTooLarge, wantLimit: 2048},
+		{name: "a body of exactly the limit reaches the service",
+			maxBody: 2048, body: sized(2048), wantCode: http.StatusConflict},
+		{name: "no limit set: 1 MiB by default, one byte over is the 413",
+			body: sized(1<<20 + 1), wantCode: http.StatusRequestEntityTooLarge, wantLimit: 1 << 20},
+		{name: "no limit set: a body of exactly 1 MiB reaches the service",
+			body: sized(1 << 20), wantCode: http.StatusConflict},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			svc := authregister.NewMockS(ctrl)
+			if tc.wantLimit == 0 {
+				svc.EXPECT().Register(gomock.Any(), gomock.Any()).
+					Return(authshared.UserResource{}, apperror.New(apperror.CodeConflict, "taken", nil))
+			}
+			h := newMocks(ctrl).handlers()
+			h.Register = authregister.NewHandler(svc)
+			limit := ratelimit.NewMemory(ratelimit.Rate{Burst: 100, Per: time.Minute})
+			r, err := NewRouter("v", jwttoken.NewMockM(ctrl), middlewaresqlc.NewMockQuerier(ctrl), h,
+				Security{AuthIPLimit: limit, PublicIPLimit: limit, MaxBodyBytes: tc.maxBody})
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", jsonapi.MediaType)
+			if tc.chunked {
+				req.Body = io.NopCloser(req.Body) // hides the length
+				req.ContentLength = -1
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantCode, w.Code, w.Body.String())
+			require.Equal(t, jsonapi.MediaType, w.Header().Get("Content-Type"))
+			require.NotEmpty(t, w.Header().Get("X-Request-ID"))
+			for name, want := range wantSecurityHeaders {
+				require.Equal(t, want, w.Header().Get(name), "%s on the 413 too (decision 0027)", name)
+			}
+			if tc.wantLimit == 0 {
+				return
+			}
+			var errDoc jsonapi.ErrorDocument
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errDoc))
+			require.Len(t, errDoc.Errors, 1)
+			require.Equal(t, "request_too_large", errDoc.Errors[0].Code)
+			require.Equal(t, fmt.Sprintf("The request body is larger than this endpoint accepts (%d bytes).", tc.wantLimit),
+				errDoc.Errors[0].Detail)
 		})
 	}
 }
