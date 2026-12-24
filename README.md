@@ -14,10 +14,24 @@ domain and an admin user directory — copy a slice to start a new one.
 make env                                   # .env + .env.db from .env.example (never overwrites)
 make ec_private && make ec_public          # JWT signing keys (gitignored)
 docker network create go_boilerplate_vs_network && docker network create internal_network  # once per host
-docker compose up -d postgres              # Postgres on localhost:5433; a new volume creates the DB roles
+docker exec local_postgres createdb -U postgres go_boilerplate_vs_db   # this service's database (DB_ROLE_DATABASE)
+make db_roles                              # its migrator / service / readonly roles (decisions 0025, 0032)
 make migrate_up                            # as the migrator (DB_MIGRATE_SOURCE)
 make run                                   # http://localhost:8080
 ```
+
+Postgres is one container shared by every service on the machine, not part of this repo's compose (decision 0032).
+If you don't have it yet, start it once (the image the tests use; `<password>` is the superuser's, kept outside
+every service's files):
+
+```sh
+docker run -d --name local_postgres --restart unless-stopped --network internal_network \
+  -e POSTGRES_PASSWORD=<password> -p 127.0.0.1:5432:5432 \
+  -v local_postgres_data:/var/lib/postgresql/data postgres:17.9-trixie
+```
+
+Another port: change it in `DB_SOURCE` (`.env`) and `DB_MIGRATE_SOURCE` (`.env.db`). Another container name:
+`make db_roles DB_CONTAINER=<name>`.
 
 Tooling on PATH: `go`, `sqlc`, `migrate` (golang-migrate CLI), `mockgen` (`github.com/golang/mock`), `openssl`,
 `staticcheck` + `golangci-lint` (`make lint_install`), and Docker (for Postgres and the integration tests).
@@ -52,27 +66,30 @@ docker network create internal_network            # once per host: shared with t
 
 Bump `VERSION` before building. Two variables: `APP_VERSION` is baked into the binary (`-ldflags -X main.Version`,
 shown by `GET /healthz`; `dev` when the image wasn't built by `build.sh`), `VERSION` is only the image tag (a dev
-server may use `latest`). On the host running the app in compose, `DB_SOURCE` / `REDIS_URL` in `.env` point at
-`postgres` / `redis` (see `.env.example`). Every container logs to `json-file`, 50 MB × 15 files. Run the migrations
+server may use `latest`). On the host running the app in compose, `DB_SOURCE` in `.env` points at the shared
+Postgres container's name on `internal_network` (`local_postgres` locally, decision 0032) and `REDIS_URL` at `redis`
+(see `.env.example`). Every container logs to `json-file`, 50 MB × 15 files. Run the migrations
 (`make migrate_up`) before deploying a release that adds one. Before building a production release, `make sec
 SEC_PASSWORD=imsureitislocal` on that commit must be green (decision 0002: also at least monthly and after a
 dependency or toolchain bump); besides the Go code it scans the OS packages of the image (trivy, run from a pinned
 Docker image). The runtime image is pinned to an exact Alpine release (decision 0022 item 9), bumped on purpose.
 
-Every published port (Postgres, Redis, the app) binds `127.0.0.1` only (decision 0022 item 8): only the reverse
+Every published port (Redis, the app, the shared Postgres) binds `127.0.0.1` only (decision 0022 item 8): only the reverse
 proxy is public, nginx on the host proxies to `127.0.0.1:${LOCAL_ADDRESS}`, and people reach the database through an
 SSH tunnel. Behind it, set `TRUSTED_PROXIES` to the Docker gateway address the proxy's requests arrive from (the
 `client_ip` in the access log; that address only, not its network's subnet), or every client shares one IP.
 
 ### Database roles
 
-Four Postgres roles (decision 0025), set up by `scripts/postgres/roles.sh`: the superuser (`postgres`, setup and
-emergencies only), `<prefix>_migrator` (owns the schema, runs `make migrate_*` through `DB_MIGRATE_SOURCE`),
+Postgres is one instance shared by the services of a host (decision 0032): each service has its own database and
+three roles of its own. Four roles matter here (decision 0025), set up by `scripts/postgres/roles.sh`: the
+instance's superuser (`postgres`, setup and emergencies only), `<prefix>_migrator` (owns the schema, runs `make migrate_*` through `DB_MIGRATE_SOURCE`),
 `<prefix>_service` (the app's `DB_SOURCE`: rows only, no `DROP` / `ALTER` / `TRUNCATE`) and `<prefix>_readonly`
-(people's SQL client: `SELECT` only). Their passwords and the superuser live in `.env.db`, which only the Postgres
-container and `make` read, never the app. A new volume runs the script by itself; on a database that already has
-data, run `make db_roles` (safe to repeat: it also rotates a changed password and takes back a privilege granted by
-hand). Outside `development` the app refuses to start when `DB_SOURCE` connects as a superuser, a table owner or a
+(people's SQL client: `SELECT` only). Their settings and passwords live in `.env.db`, which only `make` reads,
+never the app. `make db_roles` (on a server `make db_roles DB_CONTAINER=<shared container>`) runs the script on
+`DB_ROLE_DATABASE`: only the three roles may connect to it, each with a connection limit
+(`DB_*_CONNECTION_LIMIT`), and what the superuser owns there moves to the migrator. It is safe to repeat: it also
+rotates a changed password and takes back a privilege granted by hand. Outside `development` the app refuses to start when `DB_SOURCE` connects as a superuser, a table owner or a
 role with `BYPASSRLS`.
 
 Row level security is not on (decision 0026): row access is checked in Go and proven by the no-access tests. The

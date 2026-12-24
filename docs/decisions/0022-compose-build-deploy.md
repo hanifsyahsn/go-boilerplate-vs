@@ -1,7 +1,7 @@
 # 0022 — Compose, build and deploy: version split, log rotation, external networks, Redis
 
 Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `deploy.sh`, `.dockerignore`;
-amended 2026-11-30 (item 7), 2026-12-19 (item 8) and 2026-12-23 (item 9)
+amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9) and 2026-12-24 (item 3, by 0032)
 
 ## Decision
 1. **Two version variables.** `APP_VERSION` is the app version baked into the binary (`-ldflags -X main.Version`,
@@ -14,7 +14,9 @@ amended 2026-11-30 (item 7), 2026-12-19 (item 8) and 2026-12-23 (item 9)
    host's disk.
 3. **Two external networks**, created once per host (`docker network create`): `<service>_network` for the
    service's own containers and a shared `internal_network` (the reverse proxy, other services) that only the
-   app joins. Compose doesn't override `DB_SOURCE`: on a host that runs the app in compose, `.env` points
+   app joins. *Amended 2026-12-24 (0032):* Postgres is no longer one of the service's own containers — one shared
+   instance per host, on `internal_network`, reached by container name; the service's compose has the app and
+   Redis. Compose doesn't override `DB_SOURCE`: on a host that runs the app in compose, `.env` points
    `DB_SOURCE` / `REDIS_URL` at the service names (`postgres`, `redis`); `DB_SOURCE_LOCAL` stays on localhost for
    `make migrate_*` (since 0025: `DB_MIGRATE_SOURCE` in `.env.db`, the migrator).
 4. **A `redis:7-alpine` service** (password, AOF, healthcheck) for the rate limits (0003); the app waits for it.

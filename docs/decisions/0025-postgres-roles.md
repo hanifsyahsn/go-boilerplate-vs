@@ -1,7 +1,9 @@
 # 0025 — Postgres roles: an owner for migrations, a least-privilege app role, a read-only role
 
 Status: built (2026-12-20) — `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `docker-compose.yml`,
-`Makefile`, `.env.example`
+`Makefile`, `.env.example`; amended 2026-12-24 by 0032 (one Postgres shared between services: the script works on
+`DB_ROLE_DATABASE`, closes the database to other logins, sets connection limits, runs by hand through `make
+db_roles`, never at init; the gaps in items 2 and 4 closed — see 0032 item 7)
 
 ## Decision
 1. **Four roles.**
@@ -29,7 +31,8 @@ Status: built (2026-12-20) — `scripts/postgres/roles.sh`, `internal/platform/d
    `ALTER DEFAULT PRIVILEGES FOR ROLE <prefix>_migrator`, so every table a later migration creates is the app's
    to use at once. Passwords reach `psql` through the environment (`\getenv`), never a command line. A prefix
    other than lowercase letters, digits and `_`, or a missing password, stops it before anything changes.
-3. **Compose**: the Postgres service mounts the script into `/docker-entrypoint-initdb.d` (a fresh volume runs it
+3. **Compose** (*replaced by 0032*: Postgres is no longer in the service's compose, the script runs only through
+   `make db_roles`, `.env.db` holds the superuser's name but no password): the Postgres service mounts the script into `/docker-entrypoint-initdb.d` (a fresh volume runs it
    by itself) and reads **`.env.db`** (gitignored; its template is the last block of `.env.example`, split off by
    `make env`): `POSTGRES_USER` / `POSTGRES_PASSWORD`,
    `DB_ROLE_PREFIX`, the three passwords, `DB_MIGRATE_SOURCE`. The app container reads only `.env`, so neither the
@@ -56,10 +59,13 @@ forgotten — the failure mode this decision exists for.
 domain; hand grants taken back; a second run changes nothing; a later table is usable at once; password
 rotation), `TestRolesScript_BadInput_I`, `TestGuard_I` (each role against the guard, in and outside
 development, the warning), `TestGuard_CheckFails_U`, `TestCheck_Problems_U`. `testhelper.SetupRolesDB` starts
-Postgres with the script mounted where compose mounts it and migrates as the migrator. The other packages' tests
+Postgres with the script mounted where compose mounts it and migrates as the migrator (since 0032: the script runs
+the way `make db_roles` runs it, and the tests above are replaced by 0032's). The other packages' tests
 keep one superuser connection (seeding and `TRUNCATE` need it).
 
 ## Adopting it in a derivative (a running server)
+*Since 0032 (one shared Postgres) a service adopts 0025 and 0032 together, by 0032's steps; the steps below are for
+a service that keeps its own Postgres container for now.*
 Rename `go_boilerplate_vs` in the script's comment, the Makefile container name and the example prefix. Then on
 each server (dev first), with the before-state and rollback written down first:
 

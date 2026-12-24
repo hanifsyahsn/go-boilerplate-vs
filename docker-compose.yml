@@ -1,47 +1,20 @@
 # Two external networks, created once per host before the first `docker compose up`:
-#   docker network create go_boilerplate_vs_network   # this service's own containers (app, db, redis)
-#   docker network create internal_network            # shared with the reverse proxy / other services
-# Inside them the app reaches the database at postgres:${DB_PORT} and Redis at redis:${REDIS_PORT}, so on a host
-# that runs the app here, DB_SOURCE / REDIS_URL in .env use those hosts (DB_MIGRATE_SOURCE in .env.db stays on
-# localhost for `make migrate_*`).
+#   docker network create go_boilerplate_vs_network   # this service's own containers (app, redis)
+#   docker network create internal_network            # shared with the reverse proxy, the shared Postgres and other
+#                                                     # services
+# Postgres isn't here: it is one container shared by the services of a host, each with its own database and roles
+# (decision 0032; locally `local_postgres`, see README). The app reaches it by its container name on
+# internal_network and Redis at redis:${REDIS_PORT}, so on a host that runs the app here, DB_SOURCE / REDIS_URL in
+# .env use those hosts (DB_MIGRATE_SOURCE in .env.db stays on localhost for `make migrate_*`).
 #
 # Run the migrations first (`make migrate_up`), then `./build.sh && ./deploy.sh`.
 #
-# Every published port binds 127.0.0.1 only (decision 0022 item 8): Postgres, Redis and the app are reachable from
-# this host (make run, make migrate_*, the host's nginx, an SSH tunnel) but never from another machine. Docker
-# writes its own iptables rules, so a host firewall (ufw) doesn't close a port published on 0.0.0.0. Only the
-# reverse proxy is public; it proxies to 127.0.0.1:${LOCAL_ADDRESS}.
+# Every published port binds 127.0.0.1 only (decision 0022 item 8): Redis and the app (and the shared Postgres) are
+# reachable from this host (make run, make migrate_*, the host's nginx, an SSH tunnel) but never from another
+# machine. Docker writes its own iptables rules, so a host firewall (ufw) doesn't close a port published on
+# 0.0.0.0. Only the reverse proxy is public; it proxies to 127.0.0.1:${LOCAL_ADDRESS}.
 
 services:
-  postgres:
-    image: postgres:17
-    container_name: go_boilerplate_vs_db
-    # .env.db, not .env: the superuser and the role passwords stay out of the app container (decision 0025).
-    env_file:
-      - .env.db
-    environment:
-      POSTGRES_DB: ${DB_NAME}
-    ports:
-      - "127.0.0.1:${DB_LOCAL_PORT}:${DB_PORT}"
-    restart: unless-stopped
-    volumes:
-      - go_boilerplate_vs_db_data:/var/lib/postgresql/data
-      # Creates the migrator / service / readonly roles on a fresh volume (decision 0025); on a volume that
-      # already has data, run it by hand: `make db_roles`.
-      - ./scripts/postgres/roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d ${DB_NAME}"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "15"
-    networks:
-      - go_boilerplate_vs_network
-
   # The rate limits' store (REDIS_URL, see .env.example). With REDIS_URL empty the app keeps them in memory and
   # this container sits unused; a service that never runs more than one replica can drop it (and the
   # depends_on entry below).
@@ -98,8 +71,6 @@ services:
       - ./internal/platform/config/ec-private.pem:/app/internal/platform/config/ec-private.pem:ro
       - ./internal/platform/config/ec-public.pem:/app/internal/platform/config/ec-public.pem:ro
     depends_on:
-      postgres:
-        condition: service_healthy
       redis:
         condition: service_healthy
     logging:
@@ -118,5 +89,4 @@ networks:
     external: true
 
 volumes:
-  go_boilerplate_vs_db_data:
   go_boilerplate_vs_redis_data:

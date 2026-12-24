@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"log/slog"
 	"testing"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,12 +22,21 @@ func TestGuard_I(t *testing.T) {
 	}
 	r := testhelper.SetupRolesDB(t)
 
-	// A role that doesn't inherit the migrator's rights but can SET ROLE to it:
-	// one statement away from owning the tables.
-	_, err := r.Super.Exec(`CREATE ROLE app_member LOGIN PASSWORD 'member-pw';
-		GRANT app_migrator TO app_member WITH INHERIT FALSE, SET TRUE;`)
+	// Logins that don't inherit a stronger role's rights but can SET ROLE to it:
+	// one statement away from its powers.
+	_, err := r.Super.Exec(`CREATE ROLE schema_creator; GRANT CREATE ON SCHEMA public TO schema_creator`)
 	require.NoError(t, err)
-	member := r.Open(t, "app_member", "member-pw")
+	memberOf := func(role string) func() *sql.DB {
+		login := "member_of_" + role
+		_, err := r.Super.Exec(fmt.Sprintf(`CREATE ROLE %[1]s LOGIN PASSWORD 'member-pw';
+			GRANT CONNECT ON DATABASE app_db TO %[1]s;
+			GRANT %[2]s TO %[1]s WITH INHERIT FALSE, SET TRUE;`, login, role))
+		require.NoError(t, err)
+		db := r.Open(t, login, "member-pw", testhelper.RolesDatabase)
+		return func() *sql.DB { return db }
+	}
+	tables := queryInt64(t, r.Super, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public'`)
+	ownsAll := fmt.Sprintf("owns %d table(s) in schema public", tables)
 
 	testCases := []struct {
 		name         string
@@ -39,23 +50,38 @@ func TestGuard_I(t *testing.T) {
 		{name: "the service role starts in development, no warning", db: func() *sql.DB { return r.Service }, development: true},
 		{
 			name: "the superuser is refused outside development", db: func() *sql.DB { return r.Super },
-			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", "owns 9 table(s) in schema public"},
-			wantErr:      []string{`db role "test"`, "superuser", "owns 9 table(s)", "<prefix>_service"},
+			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", ownsAll},
+			wantErr:      []string{`db role "test"`, "superuser", ownsAll, "<prefix>_service"},
 		},
 		{
 			name: "the superuser starts in development with a warning", db: func() *sql.DB { return r.Super }, development: true,
-			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", "owns 9 table(s) in schema public"},
+			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", ownsAll},
 			wantWarn:     true,
 		},
 		{
 			name: "the migrator (owner) is refused", db: func() *sql.DB { return r.Migrator },
-			wantProblems: []string{"CREATE on schema public", "owns 9 table(s) in schema public"},
-			wantErr:      []string{`db role "app_migrator"`, "owns 9 table(s)"},
+			wantProblems: []string{"CREATE on schema public", ownsAll},
+			wantErr:      []string{`db role "app_migrator"`, ownsAll},
 		},
 		{
-			name: "a member of the migrator that can only SET ROLE to it is refused", db: func() *sql.DB { return member },
-			wantProblems: []string{"owns 9 table(s) in schema public"},
-			wantErr:      []string{`db role "app_member"`, "owns 9 table(s)"},
+			name: "a member of the migrator that can only SET ROLE to it is refused", db: memberOf("app_migrator"),
+			wantProblems: []string{"CREATE on schema public", ownsAll},
+			wantErr:      []string{`db role "member_of_app_migrator"`, ownsAll},
+		},
+		{
+			name: "a member of a superuser that can only SET ROLE to it is refused", db: memberOf("test"),
+			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public"},
+			wantErr:      []string{`db role "member_of_test"`, "superuser"},
+		},
+		{
+			name: "a member of the read-only role is refused (it can bypass RLS)", db: memberOf("app_readonly"),
+			wantProblems: []string{"BYPASSRLS"},
+			wantErr:      []string{`db role "member_of_app_readonly"`, "BYPASSRLS"},
+		},
+		{
+			name: "a member of a role with CREATE on public that can only SET ROLE to it is refused", db: memberOf("schema_creator"),
+			wantProblems: []string{"CREATE on schema public"},
+			wantErr:      []string{`db role "member_of_schema_creator"`, "CREATE on schema public"},
 		},
 		{
 			name: "the read-only role is refused (it bypasses RLS)", db: func() *sql.DB { return r.Readonly },

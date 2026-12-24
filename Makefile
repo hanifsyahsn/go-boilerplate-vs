@@ -1,6 +1,6 @@
 -include .env
-# The superuser and the database roles' passwords (decision 0025): the postgres container reads .env.db, the app
-# never does. DB_MIGRATE_SOURCE (the migrator) is what `make migrate_*` runs as.
+# The database roles' settings and passwords (decisions 0025 and 0032): `make db_roles` and `make migrate_*` read
+# .env.db, the app never does. DB_MIGRATE_SOURCE (the migrator) is what `make migrate_*` runs as.
 -include .env.db
 export
 
@@ -66,27 +66,29 @@ env:
 	@if [ -e .env ]; then echo ".env exists, left as it is"; else sed '/^# ==== .env.db ====/,$$d' .env.example > .env && echo "wrote .env"; fi
 	@if [ -e .env.db ]; then echo ".env.db exists, left as it is"; else sed -n '/^# ==== .env.db ====/,$$p' .env.example > .env.db && echo "wrote .env.db"; fi
 
-# The roles script on the running local Postgres: creates / updates the migrator, service and readonly roles and
-# moves what the superuser owns to the migrator. Safe to run again (decision 0025). --env-file: the container keeps
-# the .env.db it was created with, so a password changed since then only reaches the script this way.
-# MSYS_NO_PATHCONV: Git Bash would turn the container path into a Windows one.
+# The roles script on the shared Postgres (decision 0032; locally the container local_postgres, on a server
+# DB_CONTAINER=<its container>): creates / updates the migrator, service and readonly roles, closes DB_ROLE_DATABASE
+# to every other login and moves what the superuser owns there to the migrator. Safe to run again (decision 0025).
+# The script goes in on standard input and its settings with --env-file, so neither is on a command line.
+DB_CONTAINER ?= local_postgres
 db_roles:
-	MSYS_NO_PATHCONV=1 docker exec --env-file .env.db go_boilerplate_vs_db sh /docker-entrypoint-initdb.d/10-roles.sh
+	docker exec -i --env-file .env.db $(DB_CONTAINER) sh < scripts/postgres/roles.sh
 
+# $$: the shell reads the exported value, so make's echo of the command doesn't show the migrator's password.
 migrate_up:
-	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" -verbose up
+	migrate -path internal/platform/db/migration -database "$$DB_MIGRATE_SOURCE" -verbose up
 
 migrate_up1:
-	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" -verbose up 1
+	migrate -path internal/platform/db/migration -database "$$DB_MIGRATE_SOURCE" -verbose up 1
 
 migrate_down:
-	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" -verbose down
+	migrate -path internal/platform/db/migration -database "$$DB_MIGRATE_SOURCE" -verbose down
 
 migrate_down1:
-	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" -verbose down 1
+	migrate -path internal/platform/db/migration -database "$$DB_MIGRATE_SOURCE" -verbose down 1
 
 migrate_dirty:
-	migrate -path internal/platform/db/migration -database "$(DB_MIGRATE_SOURCE)" force $(SEQ)
+	migrate -path internal/platform/db/migration -database "$$DB_MIGRATE_SOURCE" force $(SEQ)
 
 # Security scans (base security). When (decision 0002): before every production release, on the
 # commit being released; at least monthly on master; after a dependency or toolchain bump. LOCAL ONLY: it runs only

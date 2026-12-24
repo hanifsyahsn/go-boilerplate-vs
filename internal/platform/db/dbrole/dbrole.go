@@ -13,18 +13,21 @@ import (
 )
 
 // checkQuery reads the powers of the connected role that the app must not
-// have. pg_has_role(..., 'MEMBER') is true for the owner itself and for any
-// member of the owner, inheriting or not: a member that can SET ROLE to the
-// migrator counts as an owner too.
+// have, its own and those of every role it is a member of.
+// pg_has_role(..., 'MEMBER') is true for the role itself and for any
+// membership, inheriting or not: a member that can SET ROLE to the migrator
+// counts as an owner too. SUPERUSER and BYPASSRLS are never inherited, only
+// reached that way.
 const checkQuery = `
 SELECT r.rolname,
-       r.rolsuper,
-       r.rolbypassrls,
-       has_schema_privilege(r.rolname, 'public', 'CREATE'),
+       EXISTS (SELECT 1 FROM pg_roles s WHERE s.rolsuper AND pg_has_role(r.oid, s.oid, 'MEMBER')),
+       EXISTS (SELECT 1 FROM pg_roles s WHERE s.rolbypassrls AND pg_has_role(r.oid, s.oid, 'MEMBER')),
+       EXISTS (SELECT 1 FROM pg_roles s WHERE pg_has_role(r.oid, s.oid, 'MEMBER')
+                 AND has_schema_privilege(s.oid, 'public', 'CREATE')),
        (SELECT count(*) FROM pg_class c
         WHERE c.relnamespace = 'public'::regnamespace
           AND c.relkind IN ('r', 'p')
-          AND pg_has_role(r.rolname, c.relowner, 'MEMBER'))
+          AND pg_has_role(r.oid, c.relowner, 'MEMBER'))
 FROM pg_roles r
 WHERE r.rolname = current_user`
 

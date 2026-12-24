@@ -16,57 +16,91 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// The roles of a RolesDB: prefix "app" gives app_migrator, app_service and
-// app_readonly, each with its own password.
+// The database and roles of a RolesDB: prefix "app" gives app_migrator,
+// app_service and app_readonly on app_db. RolesOtherDatabase is another
+// service's database on the same Postgres (decision 0032).
 const (
 	RolesPrefix         = "app"
+	RolesDatabase       = RolesPrefix + "_db"
 	RolesMigrator       = RolesPrefix + "_migrator"
 	RolesService        = RolesPrefix + "_service"
 	RolesReadonly       = RolesPrefix + "_readonly"
+	RolesOtherDatabase  = "other_db"
 	rolesSuperuser      = "test"
-	rolesScriptInImage  = "/docker-entrypoint-initdb.d/10-roles.sh"
+	rolesScript         = "/roles.sh"
 	rolesMigratorSecret = "migrator-pw" // #nosec G101 -- a throwaway test container's password
 	rolesServiceSecret  = "service-pw"
 	rolesReadonlySecret = "readonly-pw"
 )
 
-// RolesDB is a Postgres container set up like a server under decision 0025:
-// scripts/postgres/roles.sh ran at init (mounted where docker-compose.yml
-// mounts it), then the migrations ran as the migrator. One connection per
-// role.
+// RolesDB is a Postgres container for scripts/postgres/roles.sh (decisions
+// 0025 and 0032), shared with another service. Super is the superuser on
+// RolesDatabase; the three role connections are nil until the script has run
+// (ConnectRoles).
 type RolesDB struct {
 	container testcontainers.Container
-	dsn       func(user, password string) string
-	Super     *sql.DB
-	Migrator  *sql.DB
-	Service   *sql.DB
-	Readonly  *sql.DB
+	address   string
+
+	Super    *sql.DB
+	Migrator *sql.DB
+	Service  *sql.DB
+	Readonly *sql.DB
 }
 
-// SetupRolesDB starts the container (terminated by t.Cleanup); a failure
-// stops the test.
+// SetupRolesDB is a new, empty database set up like a server: the script ran
+// first, then the migrations as the migrator. One connection per role. The
+// container is terminated by t.Cleanup; a failure stops the test.
 func SetupRolesDB(t *testing.T) *RolesDB {
 	t.Helper()
-	ctx := context.Background()
-	root := utility.ProjectRoot()
+	r := startRolesContainer(t)
+	code, out := r.RunRolesScript(t, nil)
+	require.Equal(t, 0, code, out)
+	r.migrate(t, RolesMigrator, rolesMigratorSecret)
+	r.ConnectRoles(t)
+	return r
+}
 
+// SetupSharedPostgres is a database from before decision 0025 on a Postgres
+// shared with another service: migrated and owned by the superuser. The script
+// has not run yet.
+func SetupSharedPostgres(t *testing.T) *RolesDB {
+	t.Helper()
+	r := startRolesContainer(t)
+	r.migrate(t, rolesSuperuser, rolesSuperuser)
+	return r
+}
+
+// rolesEnv is the .env.db of a RolesDB.
+func rolesEnv() map[string]string {
+	return map[string]string{
+		"POSTGRES_USER":        rolesSuperuser,
+		"DB_ROLE_DATABASE":     RolesDatabase,
+		"DB_ROLE_PREFIX":       RolesPrefix,
+		"DB_MIGRATOR_PASSWORD": rolesMigratorSecret,
+		"DB_SERVICE_PASSWORD":  rolesServiceSecret,
+		"DB_READONLY_PASSWORD": rolesReadonlySecret,
+	}
+}
+
+// startRolesContainer starts a Postgres shared between services: made for
+// another one (its POSTGRES_DB is RolesOtherDatabase, it knows none of the
+// script's settings), with an empty RolesDatabase next to it.
+func startRolesContainer(t *testing.T) *RolesDB {
+	t.Helper()
+	ctx := context.Background()
 	container, err := startContainer("postgres (roles)", func() (testcontainers.Container, error) {
 		return testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 			ContainerRequest: testcontainers.ContainerRequest{
 				Image:        postgresImage,
 				ExposedPorts: []string{"5432/tcp"},
 				Env: map[string]string{
-					"POSTGRES_USER":        rolesSuperuser,
-					"POSTGRES_PASSWORD":    rolesSuperuser,
-					"POSTGRES_DB":          "test",
-					"DB_ROLE_PREFIX":       RolesPrefix,
-					"DB_MIGRATOR_PASSWORD": rolesMigratorSecret,
-					"DB_SERVICE_PASSWORD":  rolesServiceSecret,
-					"DB_READONLY_PASSWORD": rolesReadonlySecret,
+					"POSTGRES_USER":     rolesSuperuser,
+					"POSTGRES_PASSWORD": rolesSuperuser,
+					"POSTGRES_DB":       RolesOtherDatabase,
 				},
 				Files: []testcontainers.ContainerFile{{
-					HostFilePath:      filepath.Join(root, "scripts", "postgres", "roles.sh"),
-					ContainerFilePath: rolesScriptInImage,
+					HostFilePath:      filepath.Join(utility.ProjectRoot(), "scripts", "postgres", "roles.sh"),
+					ContainerFilePath: rolesScript,
 					FileMode:          0o755,
 				}},
 				WaitingFor: wait.ForLog("database system is ready to accept connections").
@@ -83,54 +117,88 @@ func SetupRolesDB(t *testing.T) *RolesDB {
 	require.NoError(t, err)
 	port, err := container.MappedPort(ctx, "5432")
 	require.NoError(t, err)
-
-	r := &RolesDB{
-		container: container,
-		dsn: func(user, password string) string {
-			return fmt.Sprintf("postgres://%s:%s@%s:%s/test?sslmode=disable", user, password, host, port.Port())
-		},
-	}
-	r.Super = r.Open(t, rolesSuperuser, rolesSuperuser)
-	r.Migrator = r.Open(t, RolesMigrator, rolesMigratorSecret)
-	r.Service = r.Open(t, RolesService, rolesServiceSecret)
-	r.Readonly = r.Open(t, RolesReadonly, rolesReadonlySecret)
-
-	require.NoError(t, runMigrations(r.Migrator, filepath.Join(root, "internal/platform/db/migration")),
-		"migrate as the migrator")
+	r := &RolesDB{container: container, address: fmt.Sprintf("%s:%s", host, port.Port())}
+	_, err = r.OpenSuper(t, RolesOtherDatabase).Exec(`CREATE DATABASE ` + RolesDatabase)
+	require.NoError(t, err)
+	r.Super = r.OpenSuper(t, RolesDatabase)
 	return r
 }
 
-// Open opens a connection as user / password (closed by t.Cleanup) and pings it.
-func (r *RolesDB) Open(t *testing.T, user, password string) *sql.DB {
+func (r *RolesDB) dsn(user, password, database string) string {
+	return fmt.Sprintf("postgres://%s:%s@%s/%s?sslmode=disable", user, password, r.address, database)
+}
+
+// migrate runs every migration on RolesDatabase as user.
+func (r *RolesDB) migrate(t *testing.T, user, password string) {
 	t.Helper()
-	db, err := sql.Open("postgres", r.dsn(user, password))
+	db := r.Open(t, user, password, RolesDatabase)
+	require.NoError(t, runMigrations(db, filepath.Join(utility.ProjectRoot(), "internal/platform/db/migration")),
+		"migrate as %s", user)
+	_ = db.Close()
+}
+
+// ConnectRoles opens a connection as each of the three roles.
+func (r *RolesDB) ConnectRoles(t *testing.T) {
+	t.Helper()
+	r.Migrator = r.Open(t, RolesMigrator, rolesMigratorSecret, RolesDatabase)
+	r.Service = r.Open(t, RolesService, rolesServiceSecret, RolesDatabase)
+	r.Readonly = r.Open(t, RolesReadonly, rolesReadonlySecret, RolesDatabase)
+}
+
+// OpenSuper opens a connection to a database as the superuser.
+func (r *RolesDB) OpenSuper(t *testing.T, database string) *sql.DB {
+	t.Helper()
+	return r.Open(t, rolesSuperuser, rolesSuperuser, database)
+}
+
+// Open opens and pings a connection pool as user / password on database,
+// closed by t.Cleanup.
+func (r *RolesDB) Open(t *testing.T, user, password, database string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("postgres", r.dsn(user, password, database))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	require.NoError(t, db.Ping(), "connect as %s", user)
+	require.NoError(t, db.Ping(), "connect to %s as %s", database, user)
 	return db
 }
 
-// RunRolesScript runs the roles script again, the way an existing database is
-// adopted (docker exec), and returns its exit code and output.
-func (r *RolesDB) RunRolesScript(t *testing.T, env ...string) (int, string) {
+// TryConnect is the answer to a new login: nil when the database accepts it.
+func (r *RolesDB) TryConnect(t *testing.T, user, password, database string) error {
 	t.Helper()
-	opts := []tcexec.ProcessOption{tcexec.Multiplexed()}
-	if len(env) > 0 {
-		opts = append(opts, tcexec.WithEnv(env))
+	db, err := sql.Open("postgres", r.dsn(user, password, database))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	return db.Ping()
+}
+
+// Logs is everything the Postgres server has logged so far.
+func (r *RolesDB) Logs(t *testing.T) string {
+	t.Helper()
+	out, err := r.container.Logs(context.Background())
+	require.NoError(t, err)
+	defer func() { _ = out.Close() }()
+	b, err := io.ReadAll(out)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// RunRolesScript runs the script the way `make db_roles` does (read from
+// standard input, the settings of .env.db in its environment) with some
+// settings changed, and returns its exit code and output.
+func (r *RolesDB) RunRolesScript(t *testing.T, override map[string]string) (int, string) {
+	t.Helper()
+	env := rolesEnv()
+	for k, v := range override {
+		env[k] = v
 	}
-	code, out, err := r.container.Exec(context.Background(), []string{"sh", rolesScriptInImage}, opts...)
+	list := make([]string, 0, len(env))
+	for k, v := range env {
+		list = append(list, k+"="+v)
+	}
+	code, out, err := r.container.Exec(context.Background(), []string{"sh", "-c", "sh < " + rolesScript},
+		tcexec.Multiplexed(), tcexec.WithEnv(list))
 	require.NoError(t, err)
 	b, err := io.ReadAll(out)
 	require.NoError(t, err)
 	return code, string(b)
-}
-
-// ReconnectAs opens a new connection as user / password and pings it: nil
-// when the database accepts that login.
-func (r *RolesDB) ReconnectAs(t *testing.T, user, password string) error {
-	t.Helper()
-	db, err := sql.Open("postgres", r.dsn(user, password))
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	return db.Ping()
 }

@@ -51,7 +51,8 @@ Cross-topic map (touching the left → also read the right):
   `api_activity_logs` / `security_alerts` → `logging.md`)
   + `slice-patterns.md` §1 for an owned, soft-deleted table. `login_otps` → `auth.md`.
 - **Database roles, grants, `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `.env.db`** → *Gotchas*
-  here (*Database roles*) + `docs/decisions/0025-postgres-roles.md`.
+  here (*Database roles*) + `docs/decisions/0025-postgres-roles.md` + `docs/decisions/0032-shared-postgres.md`
+  (the shared instance).
 - **Row level security** (a policy, `set_config('app.user_id', …)`, a `BYPASSRLS` job role) → `slice-patterns.md` §10
   + `docs/decisions/0026-row-level-security.md` + *Gotchas* here (*Database roles*).
 - **A fetch of a URL from a user, a webhook, a server-side renderer** (`internal/platform/netguard`) →
@@ -112,10 +113,12 @@ and `semgrep` (`pipx install semgrep`, or
 
 ```sh
 make run                       # go run cmd/api/main.go
-docker compose up -d postgres  # local Postgres on DB_LOCAL_PORT (the two external networks first, see README)
+docker exec local_postgres createdb -U postgres go_boilerplate_vs_db  # once: this service's database on the shared
+                               # local Postgres (`docker run` it first, see README; decision 0032)
 make migrate_up                # as the migrator (DB_MIGRATE_SOURCE in .env.db); or migrate_up1 / migrate_down /
                                # migrate_down1 / migrate_dirty SEQ=<n>
-make db_roles                  # the roles script on the running local Postgres (decision 0025; safe to repeat)
+make db_roles                  # the roles script on DB_ROLE_DATABASE of local_postgres (DB_CONTAINER=<name> for
+                               # another; decisions 0025, 0032; safe to repeat)
 make migrate_create NAME=add_something
 make sqlc                      # regenerate every */sqlc package
 make mock SOURCE=path/file.go DESTINATION=path/mock_file.go PKG_NAME=pkg
@@ -267,7 +270,8 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
 - Integration tests use `testhelper.SeedUser` / `SeedNote`, `defer testhelper.Truncate(t, testDB)` per case,
   and read back with `testhelper.GetNote` / `GetUser`. Add new tables to `Truncate`. They connect as the
   container's superuser (seeding and `TRUNCATE` need it); a test about privileges uses `testhelper.SetupRolesDB`
-  (the roles script at init, migrated as the migrator, one connection per role).
+  (a Postgres shared with another service, the roles script run as `make db_roles` runs it, migrated as the
+  migrator, one connection per role; `SetupSharedPostgres` for a database from before the script, decision 0032).
 - Mocks are committed; regenerate after changing an interface.
 
 ## Gotchas
@@ -329,20 +333,25 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   `chown` / `chmod` again. `.dockerignore` must keep `**/*.pem` (decision 0022 item 7), or `docker
   build` itself fails once the host user can't read the keys. `docker exec -u 0 -it <app> sh` gives a root shell
   for debugging; the app process stays 10001.
-- **Compose publishes every port on `127.0.0.1` only** (decision 0022 item 8): Postgres, Redis and the app. Never
+- **Compose publishes every port on `127.0.0.1` only** (decision 0022 item 8): Redis and the app (and the shared
+  Postgres' own `docker run`). Never
   a bare `"${PORT}:${PORT}"` — Docker opens it on every interface, past ufw. Only the reverse proxy is public (nginx
   on the host → `127.0.0.1:${LOCAL_ADDRESS}`); `TRUSTED_PROXIES` = the Docker gateway address nginx's requests arrive
   from (the `client_ip` in the access log), that address only — never the shared network's subnet.
-- **Database roles** (decision 0025): the app's `DB_SOURCE` is `<prefix>_service` (rows only: no `DROP` / `ALTER`
+- **Database roles** (decisions 0025, 0032): one Postgres instance per host, **shared by the services** (locally
+  `local_postgres`, not in compose); each service has its own database (`DB_ROLE_DATABASE`, `<prefix>` or
+  `<prefix>_…`) and three roles of its own. The app's `DB_SOURCE` is `<prefix>_service` (rows only: no `DROP` / `ALTER`
   / `TRUNCATE` / `CREATE`, nothing on `schema_migrations`), migrations run as `<prefix>_migrator` (owns everything in
   `public`, `DB_MIGRATE_SOURCE`), people use `<prefix>_readonly` (`SELECT`, `BYPASSRLS`). `scripts/postgres/roles.sh`
-  sets them up — compose runs it on a fresh volume, `make db_roles` on an existing one; it is idempotent and
-  enforcing (re-run rotates passwords, takes back hand grants). The superuser, the role passwords and
-  `DB_MIGRATE_SOURCE` are in **`.env.db`**, read by the Postgres container and `make`, never by the app container
-  (`.env`). A migration needs no `GRANT`: the migrator's default privileges give every new table / sequence to the
+  sets them up, run by hand only (`make db_roles DB_CONTAINER=<shared container>`, the script on stdin); it is
+  idempotent and enforcing (re-run rotates passwords and connection limits, takes back hand grants, memberships and
+  other logins' `CONNECT`): only the three roles connect to the database, the superuser owns it, each role has a
+  `CONNECTION LIMIT` (`DB_*_CONNECTION_LIMIT`, 5 / 50 / 10), and no password reaches the server log. The
+  superuser's name, the role settings and passwords and `DB_MIGRATE_SOURCE` are in **`.env.db`**, read by `make`
+  only, never by the app container (`.env`); the superuser's password is in no service's files. A migration needs no `GRANT`: the migrator's default privileges give every new table / sequence to the
   service and read-only roles. Outside `development` the app refuses to start (`dbrole.Guard`) when its role is a
-  superuser, has `BYPASSRLS`, `CREATE` on `public` or owns a table there (or is a member of its owner); in
-  development it warns.
+  superuser, has `BYPASSRLS`, `CREATE` on `public` or owns a table there — itself or through any role it is a member of
+  (inheriting or only able to `SET ROLE`); in development it warns.
 - **Request limits** (decision 0031): every body is capped by `middleware.MaxBody` (`MAX_REQUEST_BODY_BYTES`); a route
   that takes bigger bodies mounts `middleware.MaxBody(n)` again on itself (it replaces the engine's) and widens its
   read and write deadlines with `http.NewResponseController(c.Writer)` (the write deadline runs from the end of the
