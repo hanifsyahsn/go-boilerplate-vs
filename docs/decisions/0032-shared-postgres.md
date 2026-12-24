@@ -83,16 +83,30 @@ first, with the before-state and rollback written down first:
    container. Ask who else connects to the database (a DB client, a report, another service): after step 5 only the
    three roles can.
 2. On the shared instance: `createdb -U postgres <db>`.
-3. `.env.db`: add `DB_ROLE_DATABASE` and the three `DB_*_CONNECTION_LIMIT` keys, remove `POSTGRES_PASSWORD`;
-   point `DB_MIGRATE_SOURCE` at the shared instance. Copy the script and the `db_roles` / `migrate_*` targets of
-   the Makefile (`DB_CONTAINER`, `$$DB_MIGRATE_SOURCE`).
+3. `.env.db`: every key written out with its value, also where it equals the default; remove `POSTGRES_PASSWORD`
+   (the shared superuser's password is in no service's files). Copy the script and the `db_roles` / `migrate_*`
+   targets of the Makefile (`DB_CONTAINER`, `$$DB_MIGRATE_SOURCE`).
+   ```sh
+   POSTGRES_USER=postgres
+   DB_ROLE_DATABASE=<prefix>_db
+   DB_ROLE_PREFIX=<prefix>
+   DB_MIGRATOR_PASSWORD=<new random password>
+   DB_SERVICE_PASSWORD=<new random password>
+   DB_READONLY_PASSWORD=<new random password>
+   DB_MIGRATOR_CONNECTION_LIMIT=5
+   DB_SERVICE_CONNECTION_LIMIT=50
+   DB_READONLY_CONNECTION_LIMIT=10
+   DB_MIGRATE_SOURCE=postgresql://<prefix>_migrator:<migrator password>@localhost:5432/<prefix>_db?sslmode=disable
+   ```
 4. Stop the app (`docker compose stop app`) so that no write lands after the dump, then dump again from the old
    container (`pg_dump -U <its user> -Fc <db>`) and restore that dump on the shared instance as the superuser
    (`pg_restore -U postgres --no-owner --no-acl --exit-on-error -d <db>`: ownership and grants come from the
    script, not the old server).
 5. `make db_roles DB_CONTAINER=<shared container>`, then `make migrate_up` → "no change".
-6. `.env`: `DB_SOURCE` → the shared container's name on `internal_network` (or `localhost` under `make run`);
-   remove `DB_NAME` / `DB_PORT` / `DB_LOCAL_PORT`. In compose (per-line edits on the server's own file): remove the
+6. `.env`: `DB_DRIVER=postgres` and
+   `DB_SOURCE=postgresql://<prefix>_service:<service password>@<shared container>:5432/<prefix>_db?sslmode=disable`
+   (the shared container's name on `internal_network`; `localhost` under `make run`); remove `DB_NAME` / `DB_PORT` /
+   `DB_LOCAL_PORT`. In compose (per-line edits on the server's own file): remove the
    Postgres service, its volume and the app's `depends_on` on it; the app joins `internal_network` already (0022
    item 3). `./build.sh && ./deploy.sh` (the new image carries the tightened guard), then `docker stop` the old
    Postgres container: once its service is out of compose, a deploy leaves it running as an orphan. Verify: the app
