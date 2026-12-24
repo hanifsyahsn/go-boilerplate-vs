@@ -56,7 +56,8 @@ server may use `latest`). On the host running the app in compose, `DB_SOURCE` / 
 `postgres` / `redis` (see `.env.example`). Every container logs to `json-file`, 50 MB × 15 files. Run the migrations
 (`make migrate_up`) before deploying a release that adds one. Before building a production release, `make sec
 SEC_PASSWORD=imsureitislocal` on that commit must be green (decision 0002: also at least monthly and after a
-dependency or toolchain bump).
+dependency or toolchain bump); besides the Go code it scans the OS packages of the image (trivy, run from a pinned
+Docker image). The runtime image is pinned to an exact Alpine release (decision 0022 item 9), bumped on purpose.
 
 Every published port (Postgres, Redis, the app) binds `127.0.0.1` only (decision 0022 item 8): only the reverse
 proxy is public, nginx on the host proxies to `127.0.0.1:${LOCAL_ADDRESS}`, and people reach the database through an

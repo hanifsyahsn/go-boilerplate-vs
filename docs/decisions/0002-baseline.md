@@ -1,7 +1,7 @@
 # 0002 — Baseline
 
 Status: built (everything below exists in the boilerplate as of commit 871930c); amended 2026-12-22 (when `make sec`
-runs)
+runs) and 2026-12-23 (an image scan)
 
 What a derivative follows from the boilerplate today. Details live in `CLAUDE.md` and `.claude/rules/`.
 
@@ -15,7 +15,7 @@ What a derivative follows from the boilerplate today. Details live in `CLAUDE.md
 | Security | Per-IP limits on register / login, per-email login-failure limit, `TRUSTED_PROXIES` (to be reshaped by 0003) | `rules/auth.md` |
 | Runtime | gin release mode unless `ENVIRONMENT=development`; container uid 10001; pagination `MaxPage` | `CLAUDE.md` *Gotchas* |
 | Toolchain | go.mod `toolchain` + patch-tagged Dockerfile builder, bumped together | `CLAUDE.md` *Gotchas* |
-| Scanning | `make sec` (gosec, semgrep + `.semgrep/`, govulncheck, gitleaks), local-only guard; findings fixed or `#nosec` with a reason; when it runs: see the amendment below | `Makefile`, `CLAUDE.md` |
+| Scanning | `make sec` (gosec, semgrep + `.semgrep/`, govulncheck, gitleaks, trivy on the image's OS packages), local-only guard; findings fixed or `#nosec` with a reason; when it runs and the image scan: see the amendments below | `Makefile`, `CLAUDE.md` |
 | Lint | `make lint` (staticcheck + golangci-lint), see 0013; `make check` after every change (gofmt, vet, lint, test), see 0014 | `Makefile`, `.golangci.yml`, `staticcheck.conf`, `CLAUDE.md` |
 | Tests | Table-driven, `_U` / `_I`, `RunWithDB`, container start retry, behaviour-named cases | `CLAUDE.md` *Testing conventions* |
 | Docs for Claude | `.claude/rules/` path-scoped; `slice-patterns.md` independent of any slice | `CLAUDE.md` |
@@ -47,3 +47,28 @@ changed, so a scan run only when someone remembers misses it.
 
 A derivative records where its monthly run is tracked (its own task list); the scan itself needs nothing new in the
 code.
+
+## Amended 2026-12-23: the image we ship is scanned too
+
+The four tools read the Go code and the git history. Nothing read the OS packages in the runtime image (Alpine:
+musl, busybox, `ca-certificates`), and the image was built on whatever `alpine:latest` a host had cached (0022
+item 9 pins it now).
+
+1. **`make sec` gets a fifth step, trivy:** it builds a throwaway image from the `Dockerfile` (tagged
+   `<service>_api:sec-scan`, removed afterwards), saves it as a tar and scans it with `trivy image --input`, OS
+   packages only (`--pkg-types os`), failing on a MEDIUM, HIGH or CRITICAL finding — the same bar as gosec. It
+   builds with a `VERSION` of its own, so the runtime stage's `apk upgrade` runs again (0022 item 9) and the scan
+   sees what a release built now would ship. The Go
+   code in the image stays govulncheck's: it knows which vulnerable code is actually reachable, trivy only sees
+   module versions, and one finding should have one owner.
+2. **trivy runs from a Docker image pinned by tag and digest** (`TRIVY_IMAGE` in the Makefile), so there is nothing
+   to install and a re-pushed tag can't swap the scanner: trivy's own release images were once replaced by
+   malicious ones. It gets the image as a tar on a read-only mount, **never the Docker socket** (which would give
+   the scanner root on the host). Its vulnerability database is cached in a named volume. The digest is bumped on
+   purpose, from the release's own page.
+3. **Items 1–6 of the amendment above apply unchanged:** the scan runs before every production release, monthly
+   and after a bump; a finding is handled before the release. A finding with a fixed package in the pinned Alpine
+   release's repository disappears on the next build (`apk upgrade`); one that needs a newer Alpine release is fixed
+   by bumping the pin (0022 item 9) as its own piece; one with no fixed package yet follows item 5 (the release
+   waits, or a written acceptance in the release ticket). There is no ignore file.
+4. It needs a running Docker engine, like `make check`; without one the step fails and says so.

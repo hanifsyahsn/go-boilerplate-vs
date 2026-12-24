@@ -1,7 +1,7 @@
 # 0022 — Compose, build and deploy: version split, log rotation, external networks, Redis
 
 Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `deploy.sh`, `.dockerignore`;
-amended 2026-11-30 (item 7) and 2026-12-19 (item 8)
+amended 2026-11-30 (item 7), 2026-12-19 (item 8) and 2026-12-23 (item 9)
 
 ## Decision
 1. **Two version variables.** `APP_VERSION` is the app version baked into the binary (`-ldflags -X main.Version`,
@@ -38,6 +38,22 @@ amended 2026-11-30 (item 7) and 2026-12-19 (item 8)
    request through the proxy, read `client_ip` in the access log and put that gateway address alone in
    `TRUSTED_PROXIES` (0003), or every client shares one IP. Not the network's subnet: the app is also on the
    shared `internal_network`, and trusting its subnet would let any container there set `X-Forwarded-For`.
+9. **Amended 2026-12-23: the runtime base image is pinned to an exact Alpine patch release** (`alpine:3.25.1`), not
+   `alpine:latest`. `build.sh` never pulls, so `latest` meant whatever Alpine each host cached first: the OS packages
+   in the shipped image (musl, busybox, `ca-certificates`) went stale without anyone noticing and differed from host
+   to host — one machine still built on 3.24.4 while 3.25.1 was out. A pinned tag gives every host the same base
+   and moves only on purpose: a base image bump is its own small piece, made when a new Alpine release comes out
+   (checked with the monthly scan). An Alpine minor release is supported for about two years; staying on a minor
+   past its end means no more fixes, which the scan then shows.
+   Alpine ships fixed packages days or weeks before it cuts a new image (the first scan found busybox fixes in the
+   3.25 repository while `3.25.1` was still the newest tag), so the runtime stage runs **`apk upgrade --no-cache`**
+   before `apk add`. The stage declares `ARG VERSION`, so that `RUN` misses the layer cache whenever the release
+   number changes: each release build takes the packages current that day, not a layer cached at the host's first
+   build. The price: two builds of one release on different days (or a first build on a fresh host) can carry
+   different package revisions, and every release build needs the Alpine mirror. The build arg is the release
+   number compose passes (`APP_VERSION`, from the `VERSION` file — item 1), also on a dev server that tags
+   `latest`: a rebuild of the same release reuses the cached layer, the next release number takes fresh packages.
+   `make sec`'s scan builds with a `VERSION` of its own, so it always sees what a release built now would ship.
 
 ## Why
 Every service deploys the same way on the same hosts; one layout means one runbook. The version split lets a dev
@@ -51,6 +67,16 @@ Copy the four files and `.dockerignore`, rename the containers, volumes, label a
 `DB_SOURCE` (and `REDIS_URL`, if set) at the compose service names on the server; create both networks on the host
 before the first deploy, and give the EC keys to uid 10001 (`chown 10001:10001`, private `400`, public `444`; item 7)
 before the first 10001 image runs. Keep the repo's own extra services (e.g. a headless browser).
+
+Item 9: back up the server's `Dockerfile` (`cp` to `.bak-*`), change the runtime stage's `FROM alpine:latest` to the
+exact tag the boilerplate pins, and add `ARG
+VERSION=dev` + `apk upgrade --no-cache &&` in front of its `apk add` (per-line `sed` on a server's own Dockerfile,
+then `grep -nE '^(FROM|ARG|RUN)'`); a service that still needs a package the old `latest` had (a font,
+`tzdata`) keeps its `apk add` line. Rebuild with `./build.sh && ./deploy.sh`; verify `docker exec <app> cat
+/etc/alpine-release` shows the pinned release, `/healthz` is up and a login works. Rollback: the previous image
+(`VERSION` of the last release) with `./deploy.sh`; where the rebuild overwrote that tag (a dev server on `latest`,
+or the same release rebuilt — `./build.sh` prunes the old image), put the backed-up `Dockerfile` back and run
+`./build.sh && ./deploy.sh`.
 
 Item 8 on a running server, in this order (rollback: the old `ports:` lines, then recreate the same way): back up
 the compose file; point every nginx `proxy_pass` / upstream for this app at `127.0.0.1:<port>` (`nginx -T | grep -nE

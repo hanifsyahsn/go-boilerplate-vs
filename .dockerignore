@@ -40,6 +40,9 @@ VERSION
 *.md
 docs/
 
+# make sec's temporary image tar (a build during the scan must not copy it into the context)
+.sec-scan/
+
 # Test files
 *_test.go
 testdata/

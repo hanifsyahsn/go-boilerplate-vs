@@ -76,3 +76,6 @@ desktop.ini
 # Local code-review loop: the external reviewer's workspace rules and its inbox / prompt / history
 .agent/
 docs/review/
+
+# make sec image scan (temporary image tar)
+/.sec-scan/

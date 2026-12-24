@@ -104,11 +104,20 @@ migrate_dirty:
 # Tools: `make sec_install` (gosec, govulncheck, gitleaks — pinned), plus semgrep
 # via `pipx install semgrep` (or `pip install --user semgrep`, then put its
 # Scripts / bin folder on PATH). .semgrep/ holds our own rules.
+# The fifth step scans the OS packages of the image we ship (decision 0002, amended 2026-12-23): it builds a
+# throwaway image from the Dockerfile with a VERSION of its own (so the runtime stage's `apk upgrade` runs again, as
+# a release build would), hands it to trivy as a tar (trivy never gets the Docker socket) and fails on a MEDIUM+
+# finding. The Go code in the image is govulncheck's (it knows which code is reachable), so trivy looks at
+# OS packages only. trivy runs from TRIVY_IMAGE, pinned by tag AND digest — its release images were once replaced
+# by malicious ones — so nothing to install; its vulnerability database is cached in a named volume.
 SEC_PASSWORD_EXPECTED := imsureitislocal
 
 GOSEC_VERSION ?= v2.30.0
 GOVULNCHECK_VERSION ?= v1.9.0
 GITLEAKS_VERSION ?= v8.30.1
+TRIVY_IMAGE ?= aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+SEC_SCAN_IMAGE := go_boilerplate_vs_api:sec-scan
+SEC_SCAN_DIR := .sec-scan
 
 sec:
 	@if [ "$(origin SEC_PASSWORD)" != "command line" ] || [ "$(SEC_PASSWORD)" != "$(SEC_PASSWORD_EXPECTED)" ]; then \
@@ -121,6 +130,14 @@ sec:
 	echo "== semgrep"; semgrep scan --config p/golang --config .semgrep/ --error --metrics=off || status=1; \
 	echo "== govulncheck"; govulncheck ./... || status=1; \
 	echo "== gitleaks"; gitleaks git -v --redact || status=1; \
+	echo "== trivy (image OS packages)"; \
+	if docker build -q --build-arg VERSION=sec-scan-$$(date +%s) -t $(SEC_SCAN_IMAGE) . >/dev/null \
+		&& mkdir -p $(SEC_SCAN_DIR) && docker save -o $(SEC_SCAN_DIR)/image.tar $(SEC_SCAN_IMAGE); then \
+		MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR)/$(SEC_SCAN_DIR):/scan:ro" \
+			-v go_boilerplate_vs_trivy_cache:/root/.cache $(TRIVY_IMAGE) image --input /scan/image.tar \
+			--scanners vuln --pkg-types os --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --no-progress || status=1; \
+	else echo "image build / save failed (is Docker running?)"; status=1; fi; \
+	rm -rf $(SEC_SCAN_DIR); docker rmi -f $(SEC_SCAN_IMAGE) >/dev/null 2>&1; \
 	if [ $$status -ne 0 ]; then echo "== sec: FAILED (see above)"; else echo "== sec: all clean"; fi; \
 	exit $$status
 

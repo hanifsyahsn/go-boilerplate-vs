@@ -106,7 +106,8 @@ back. `make check_short` (unit tests only) is for iterating; it doesn't replace 
 Tooling on PATH: `go`, `sqlc`, `migrate` (golang-migrate CLI), `mockgen` (github.com/golang/mock), `openssl`,
 `staticcheck` + `golangci-lint` (`make lint_install`, pinned versions in the Makefile),
 and a running Docker engine for integration tests (testcontainers). For `make sec` also `gosec`, `govulncheck`,
-`gitleaks` (`make sec_install`, pinned versions in the Makefile) and `semgrep` (`pipx install semgrep`, or
+`gitleaks` (`make sec_install`, pinned versions in the Makefile), Docker (trivy runs from the pinned `TRIVY_IMAGE`)
+and `semgrep` (`pipx install semgrep`, or
 `pip install --user semgrep` and put its Scripts / bin folder on PATH). `make` reads `.env` and `.env.db` (decision 0025) and exports them.
 
 ```sh
@@ -124,7 +125,8 @@ make test_account EMAIL=qa@app.test NAME=QA  # login-OTP test account (password 
                                # (APP_VERSION = /healthz version via compose build args, VERSION = image tag;
                                # decision 0022)
 make sec                       # gosec (medium+, no generated code), semgrep (p/golang + .semgrep/), govulncheck,
-                               # gitleaks (git history); runs all four, fails at the end if any failed.
+                               # gitleaks (git history), trivy (OS packages of a throwaway image built from the
+                               # Dockerfile, MEDIUM+); runs all five, fails at the end if any failed.
                                # Local only: `make sec SEC_PASSWORD=imsureitislocal`, typed on the command
                                # line (a value from .env / the environment is refused)
 
@@ -286,7 +288,7 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   put `SEC_PASSWORD` in `.env` / `.env.example`.
 - **Security scan (`make sec`) stays green**, and runs before every production release (on that commit, before the
   build), at least monthly on `master` and after a dependency / toolchain bump (decision 0002, amended 2026-12-22); a
-  govulncheck hit with no fixed version blocks the release unless the maintainer accepts it in the release ticket. A finding is fixed, or — when it's a false positive — silenced on
+  govulncheck or trivy hit with no fixed version blocks the release unless the maintainer accepts it in the release ticket. A finding is fixed, or — when it's a false positive — silenced on
   its own line with the reason: `// #nosec G101 -- a cookie name, not a credential`,
   `// nosemgrep: <rule-id>` on the line before; a gitleaks finding in history → its exact fingerprint in
   `.gitleaksignore` with the reason. Never a blanket exclude. Current ones: the cookie names, the login, API-key and
@@ -304,6 +306,11 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   (`go1.26.12` / `golang:1.26.12-alpine` / `golang:1.26.12`). `GOTOOLCHAIN=auto` makes the local `go` download and use the `toolchain` version for
   this module only; `build.sh` doesn't pull, so the image is pinned rather than a floating `1.26` tag (which
   reuses whatever is cached on the host). Most `govulncheck` hits are stdlib, fixed only by a newer patch release.
+  **The runtime stage is pinned the same way** (`alpine:3.25.1`, decision 0022 item 9), never `latest`; bumped as its
+  own piece when a new Alpine release is out. It runs `apk upgrade` under an `ARG VERSION`, so each new release
+  number takes the packages fixed since the image was cut (a same-`VERSION` rebuild reuses the cached layer).
+  trivy itself runs from `TRIVY_IMAGE` (tag + digest), gets the image as a tar, never the Docker socket (0002,
+  amended 2026-12-23).
   **A minor bump (1.26 → 1.27) also moves `x/text` to newer Unicode tables** (15 → 17): password NFC and
   `assignedchars` follow together (decision 0019, amended 2026-11-28); re-run the `password` and `validation` tests.
 - **The container runs as uid 10001** (non-root, `USER` in the Dockerfile): files mounted into it (the EC keys)

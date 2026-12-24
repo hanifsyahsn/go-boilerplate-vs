@@ -10,7 +10,7 @@ discussion, open points marked in the file.
 | # | Decision | Status here |
 |---|---|---|
 | [0001](0001-decision-log-and-propagation.md) | Decision log + propagation to derivatives | built |
-| [0002](0002-baseline.md) | Baseline: what every derivative follows from the boilerplate today; amended: `make sec` before every production release, at least monthly and after a bump | built |
+| [0002](0002-baseline.md) | Baseline: what every derivative follows from the boilerplate today; amended: `make sec` before every production release, at least monthly and after a bump; trivy scans the image's OS packages | built |
 | [0003](0003-rate-limit.md) | Rate limit: `Limiter` interface, token bucket, optional Redis | built |
 | [0004](0004-csrf-origin-guard.md) | CSRF `OriginGuard` | built |
 | [0005](0005-cleanup-worker.md) | Worker that deletes expired rows | built |
@@ -30,7 +30,7 @@ discussion, open points marked in the file.
 | [0019](0019-password-nfc.md) | Passwords are hashed and compared in Unicode NFC (`nfcmaxbytes=72`, legacy hashes rehashed at login) | built |
 | [0020](0020-auth-401-codes.md) | Auth 401s carry a code (`refresh_superseded`, `session_expired`, `session_ended`, `account_inactive`); the access cookie lives as long as the refresh token | built |
 | [0021](0021-allowed-origins-required.md) | `ALLOWED_ORIGINS` required outside development; `none` for a service without browser callers | built |
-| [0022](0022-compose-build-deploy.md) | Compose, build and deploy: `APP_VERSION` / `VERSION` split, json-file log rotation, external networks, Redis service; amended: keys out of the build + owned by uid 10001, every port on `127.0.0.1` | built |
+| [0022](0022-compose-build-deploy.md) | Compose, build and deploy: `APP_VERSION` / `VERSION` split, json-file log rotation, external networks, Redis service; amended: keys out of the build + owned by uid 10001, every port on `127.0.0.1`, the runtime Alpine pinned to a patch release | built |
 | [0023](0023-login-otp.md) | Login OTP: a 6-digit email code after every password login, no off switch; fixed codes for test accounts from env | built |
 | [0024](0024-no-access-404.md) | Every resource-by-id route has a "no access → 404, the same answer as a missing id, nothing changed" test; a router test guards that none is missing | built |
 | [0025](0025-postgres-roles.md) | Postgres roles: the migrator owns the schema, the app runs as a rows-only service role, a read-only role for people; idempotent roles script, `.env.db`, startup guard | built |

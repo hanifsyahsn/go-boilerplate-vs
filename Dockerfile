@@ -11,8 +11,14 @@ COPY . .
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version=$VERSION" -o main ./cmd/api/main.go
 
-FROM alpine:latest
-RUN apk add --no-cache ca-certificates     && addgroup -S -g 10001 app     && adduser -S -D -H -u 10001 -G app app
+# Pinned to an exact Alpine patch release for the same reason (decision 0022 item 9): with `latest`, each host would
+# ship the Alpine it happened to cache first. Bumped on purpose, as its own piece, when a new Alpine release comes out.
+FROM alpine:3.25.1
+# Alpine publishes fixed packages before it cuts a new image, so the stage upgrades them. Declaring VERSION here makes
+# the RUN below miss the layer cache whenever the release number changes: every release build takes the packages
+# current that day, instead of a layer cached at the first build on that host (make sec's scan builds the same way).
+ARG VERSION=dev
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates     && addgroup -S -g 10001 app     && adduser -S -D -H -u 10001 -G app app
 WORKDIR /app
 COPY --from=builder /app/main .
 # Run unprivileged: a compromised process can't write the binary or act as root
