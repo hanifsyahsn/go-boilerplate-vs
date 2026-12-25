@@ -10,18 +10,23 @@
 # Postgres is one instance shared by several services (decision 0032), each with its own database and roles. Only
 # these three roles (and the superuser) may connect to this service's database: by default every login may connect
 # to every database. Each role has a connection limit, so one service can't take every connection of the instance.
+# The service and read-only roles have a statement timeout and an idle-in-transaction timeout in this database
+# (decision 0025, amended 2026-12-25): a slow query or a transaction left open can't hold a connection and its locks
+# for ever. The migrator has neither (a migration may run long).
 #
 # Run it by hand, once the database exists and before the migrations. A database that already has data is fine: the
 # objects the superuser owns move to the migrator.
 #   make db_roles                         (local: the container local_postgres)
 #   make db_roles DB_CONTAINER=<name>     (= docker exec -i --env-file .env.db <name> sh < scripts/postgres/roles.sh)
-# Every run creates what is missing and sets the roles' attributes, passwords, connection limits and grants again,
-# so it also rotates a password and takes back a privilege someone granted by hand.
+# Every run creates what is missing and sets the roles' attributes, passwords, connection limits, timeouts and grants
+# again, so it also rotates a password and takes back a privilege or a setting someone gave by hand.
 #
 # Environment (.env.db): POSTGRES_USER, DB_ROLE_DATABASE, DB_ROLE_PREFIX, DB_MIGRATOR_PASSWORD, DB_SERVICE_PASSWORD,
 # DB_READONLY_PASSWORD, and DB_MIGRATOR_CONNECTION_LIMIT / DB_SERVICE_CONNECTION_LIMIT /
-# DB_READONLY_CONNECTION_LIMIT (optional: 5, 30 and 10 when unset or empty). The passwords reach psql through the
-# environment (\getenv), never on a command line.
+# DB_READONLY_CONNECTION_LIMIT (optional: 5, 30 and 10 when unset or empty), DB_SERVICE_STATEMENT_TIMEOUT /
+# DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT / DB_READONLY_STATEMENT_TIMEOUT / DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT
+# (optional: 20s, 30s, 5min and 5min when unset or empty). The passwords reach psql through the environment
+# (\getenv), never on a command line.
 # DB_ROLE_DATABASE is never guessed: a shared container's own POSTGRES_DB is another service's database, whose
 # tables would move to this service's migrator. For the same reason it must be <prefix> or start with <prefix>_.
 
@@ -68,6 +73,32 @@ roles_main() (
 			;;
 		esac
 	done
+	# The timeouts: a whole number and one of Postgres' units ms, s, min or h, from 1ms to 24h (0 would turn the
+	# timeout off).
+	DB_SERVICE_STATEMENT_TIMEOUT=${DB_SERVICE_STATEMENT_TIMEOUT:-20s}
+	DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT=${DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT:-30s}
+	DB_READONLY_STATEMENT_TIMEOUT=${DB_READONLY_STATEMENT_TIMEOUT:-5min}
+	DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT=${DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT:-5min}
+	export DB_SERVICE_STATEMENT_TIMEOUT DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT DB_READONLY_STATEMENT_TIMEOUT \
+		DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT
+	for name in DB_SERVICE_STATEMENT_TIMEOUT DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT DB_READONLY_STATEMENT_TIMEOUT \
+		DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT; do
+		eval "value=\${$name}"
+		case "$value" in
+		*ms) number=${value%ms} unit_ms=1 ;;
+		*min) number=${value%min} unit_ms=60000 ;;
+		*s) number=${value%s} unit_ms=1000 ;;
+		*h) number=${value%h} unit_ms=3600000 ;;
+		*) number= unit_ms=0 ;;
+		esac
+		case "$number" in
+		"" | 0* | *[!0-9]* | ?????*) number= ;;
+		esac
+		if [ -z "$number" ] || [ $((number * unit_ms)) -gt 86400000 ]; then
+			echo "roles.sh: $name must be a whole number and a unit (ms, s, min or h), from 1ms to 24h: 20s, 5min" >&2
+			exit 1
+		fi
+	done
 
 	psql -X -q -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$DB_ROLE_DATABASE" <<'SQL'
 \getenv prefix DB_ROLE_PREFIX
@@ -77,6 +108,10 @@ roles_main() (
 \getenv migrator_limit DB_MIGRATOR_CONNECTION_LIMIT
 \getenv service_limit DB_SERVICE_CONNECTION_LIMIT
 \getenv readonly_limit DB_READONLY_CONNECTION_LIMIT
+\getenv service_statement_timeout DB_SERVICE_STATEMENT_TIMEOUT
+\getenv service_idle_timeout DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT
+\getenv readonly_statement_timeout DB_READONLY_STATEMENT_TIMEOUT
+\getenv readonly_idle_timeout DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT
 \set migrator :prefix '_migrator'
 \set service :prefix '_service'
 \set readonly :prefix '_readonly'
@@ -105,6 +140,26 @@ SELECT format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NORE
 \gexec
 SELECT format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS CONNECTION LIMIT %s PASSWORD %L',
               :'readonly', :'readonly_limit'::int, :'readonly_password')
+\gexec
+-- Session settings: whatever was set for the three roles (role-wide, in this or any database) is reset, then each
+-- gets its timeouts in this database. A setting for a role in a database outranks a role-wide and a database-wide
+-- one; only a SET in the session itself (or the connection string's options) changes it again, which is how a
+-- handler that needs longer raises its own (SET LOCAL statement_timeout in its transaction). The migrator's 0 is
+-- written out, so a database-wide timeout can't cut a migration short.
+SELECT CASE WHEN s.setdatabase = 0 THEN format('ALTER ROLE %I RESET ALL', r.rolname)
+            ELSE format('ALTER ROLE %I IN DATABASE %I RESET ALL', r.rolname, d.datname) END
+FROM pg_db_role_setting s
+JOIN pg_roles r ON r.oid = s.setrole
+LEFT JOIN pg_database d ON d.oid = s.setdatabase
+WHERE r.rolname IN (:'migrator', :'service', :'readonly')
+\gexec
+SELECT format('ALTER ROLE %I IN DATABASE %I SET %s = %L', t.role, current_database(), t.setting, t.value)
+FROM (VALUES (:'migrator', 'statement_timeout', '0'),
+             (:'migrator', 'idle_in_transaction_session_timeout', '0'),
+             (:'service', 'statement_timeout', :'service_statement_timeout'),
+             (:'service', 'idle_in_transaction_session_timeout', :'service_idle_timeout'),
+             (:'readonly', 'statement_timeout', :'readonly_statement_timeout'),
+             (:'readonly', 'idle_in_transaction_session_timeout', :'readonly_idle_timeout')) AS t (role, setting, value)
 \gexec
 -- The three roles are members of no role at all: through one (the migrator, a superuser, pg_write_all_data, a group)
 -- they would have its power too. A person's login in the read-only role stays. GRANTED BY: since Postgres 16 a REVOKE

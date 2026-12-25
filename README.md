@@ -101,9 +101,13 @@ instance's superuser (`postgres`, setup and emergencies only), `<prefix>_migrato
 (people's SQL client: `SELECT` only). Their settings and passwords live in `.env.db`, which only `make` reads,
 never the app. `make db_roles` (on a server `make db_roles DB_CONTAINER=<shared container>`) runs the script on
 `DB_ROLE_DATABASE`: only the three roles may connect to it, each with a connection limit
-(`DB_*_CONNECTION_LIMIT`), and what the superuser owns there moves to the migrator. It is safe to repeat: it also
-rotates a changed password and takes back a privilege granted by hand. Outside `development` the app refuses to start when `DB_SOURCE` connects as a superuser, a table owner or a
-role with `BYPASSRLS`.
+(`DB_*_CONNECTION_LIMIT`), and what the superuser owns there moves to the migrator. The service and read-only roles
+get a statement timeout and an idle-in-transaction timeout there (`DB_SERVICE_*_TIMEOUT` 20s / 30s,
+`DB_READONLY_*_TIMEOUT` 5min / 5min): a slow query is cancelled, a transaction left open is ended with its locks; a
+handler that needs longer raises its own with `SET LOCAL statement_timeout` in its transaction. It is safe to repeat:
+it also rotates a changed password and takes back a privilege or a setting given by hand. Outside `development` the
+app refuses to start when `DB_SOURCE` connects as a superuser, a table owner or a role with `BYPASSRLS`, or without
+those timeouts.
 
 Row level security is not on (decision 0026): row access is checked in Go and proven by the no-access tests. The
 decision says when a service should add it and how (`.claude/rules/slice-patterns.md` §10).

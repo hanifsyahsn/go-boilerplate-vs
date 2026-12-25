@@ -105,7 +105,8 @@ first, with the before-state and rollback written down first:
    `ALTER SYSTEM SET max_connections = <needed>` and `docker restart <shared container>`. Check again: the setting
    must be the new value.
 3. `.env.db`: every key written out with its value, also where it equals the default; remove `POSTGRES_PASSWORD`
-   (the shared superuser's password is in no service's files). Copy the script and the `db_roles` / `migrate_*`
+   (the shared superuser's password is in no service's files). The four timeouts are 0025 item 5 (amended
+   2026-12-25): before them, look for queries that already run longer than 20 s (0025's adoption note for item 5). Copy the script and the `db_roles` / `migrate_*`
    targets of the Makefile (`DB_CONTAINER`, `$$DB_MIGRATE_SOURCE`).
    ```sh
    POSTGRES_USER=postgres
@@ -117,6 +118,10 @@ first, with the before-state and rollback written down first:
    DB_MIGRATOR_CONNECTION_LIMIT=5
    DB_SERVICE_CONNECTION_LIMIT=30
    DB_READONLY_CONNECTION_LIMIT=10
+   DB_SERVICE_STATEMENT_TIMEOUT=20s
+   DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT=30s
+   DB_READONLY_STATEMENT_TIMEOUT=5min
+   DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT=5min
    DB_MIGRATE_SOURCE=postgresql://<prefix>_migrator:<migrator password>@localhost:5432/<prefix>_db?sslmode=disable
    ```
 4. Stop the app (`docker compose stop app`) so that no write lands after the dump, then dump again from the old

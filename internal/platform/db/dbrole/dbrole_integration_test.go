@@ -15,7 +15,8 @@ import (
 )
 
 // The startup guard against real roles: only the service role passes outside
-// development; in development every role starts, with a warning for the others.
+// development (the script gave it its timeouts); in development every role
+// starts, with a warning for the others.
 func TestGuard_I(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -37,6 +38,18 @@ func TestGuard_I(t *testing.T) {
 	}
 	tables := queryInt64(t, r.Super, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public'`)
 	ownsAll := fmt.Sprintf("owns %d table(s) in schema public", tables)
+	noTimeouts := []string{"no statement_timeout", "no idle_in_transaction_session_timeout"}
+	with := func(problems ...string) []string { return append(problems, noTimeouts...) }
+	// A login the script didn't set up: no power, but none of the timeouts either.
+	_, err = r.Super.Exec(`CREATE ROLE plain_login LOGIN PASSWORD 'plain-pw'; GRANT CONNECT ON DATABASE app_db TO plain_login`)
+	require.NoError(t, err)
+	plain := r.Open(t, "plain_login", "plain-pw", testhelper.RolesDatabase)
+	// The service role with one timeout turned off by its connection string (a DB_SOURCE with options): the guard
+	// reads the session's value, not the role's setting.
+	serviceWith := func(options string) func() *sql.DB {
+		db := r.OpenWithOptions(t, testhelper.RolesService, "service-pw", testhelper.RolesDatabase, options)
+		return func() *sql.DB { return db }
+	}
 
 	testCases := []struct {
 		name         string
@@ -50,38 +63,57 @@ func TestGuard_I(t *testing.T) {
 		{name: "the service role starts in development, no warning", db: func() *sql.DB { return r.Service }, development: true},
 		{
 			name: "the superuser is refused outside development", db: func() *sql.DB { return r.Super },
-			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", ownsAll},
-			wantErr:      []string{`db role "test"`, "superuser", ownsAll, "<prefix>_service"},
+			wantProblems: with("superuser", "BYPASSRLS", "CREATE on schema public", ownsAll),
+			wantErr:      []string{`db role "test"`, "superuser", ownsAll, "no statement_timeout", "<prefix>_service", "make db_roles"},
 		},
 		{
 			name: "the superuser starts in development with a warning", db: func() *sql.DB { return r.Super }, development: true,
-			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public", ownsAll},
+			wantProblems: with("superuser", "BYPASSRLS", "CREATE on schema public", ownsAll),
 			wantWarn:     true,
 		},
 		{
-			name: "the migrator (owner) is refused", db: func() *sql.DB { return r.Migrator },
-			wantProblems: []string{"CREATE on schema public", ownsAll},
+			name: "the migrator (owner, no timeouts) is refused", db: func() *sql.DB { return r.Migrator },
+			wantProblems: with("CREATE on schema public", ownsAll),
 			wantErr:      []string{`db role "app_migrator"`, ownsAll},
 		},
 		{
 			name: "a member of the migrator that can only SET ROLE to it is refused", db: memberOf("app_migrator"),
-			wantProblems: []string{"CREATE on schema public", ownsAll},
+			wantProblems: with("CREATE on schema public", ownsAll),
 			wantErr:      []string{`db role "member_of_app_migrator"`, ownsAll},
 		},
 		{
 			name: "a member of a superuser that can only SET ROLE to it is refused", db: memberOf("test"),
-			wantProblems: []string{"superuser", "BYPASSRLS", "CREATE on schema public"},
+			wantProblems: with("superuser", "BYPASSRLS", "CREATE on schema public"),
 			wantErr:      []string{`db role "member_of_test"`, "superuser"},
 		},
 		{
 			name: "a member of the read-only role is refused (it can bypass RLS)", db: memberOf("app_readonly"),
-			wantProblems: []string{"BYPASSRLS"},
+			wantProblems: with("BYPASSRLS"),
 			wantErr:      []string{`db role "member_of_app_readonly"`, "BYPASSRLS"},
 		},
 		{
 			name: "a member of a role with CREATE on public that can only SET ROLE to it is refused", db: memberOf("schema_creator"),
-			wantProblems: []string{"CREATE on schema public"},
+			wantProblems: with("CREATE on schema public"),
 			wantErr:      []string{`db role "member_of_schema_creator"`, "CREATE on schema public"},
+		},
+		{
+			name: "the service role with statement_timeout off in its connection string is refused",
+			db:   serviceWith("-c statement_timeout=0"), wantProblems: []string{"no statement_timeout"},
+			wantErr: []string{`db role "app_service"`, "no statement_timeout"},
+		},
+		{
+			name: "the service role with the idle-in-transaction timeout off in its connection string is refused",
+			db:   serviceWith("-c idle_in_transaction_session_timeout=0"), wantProblems: []string{"no idle_in_transaction_session_timeout"},
+			wantErr: []string{`db role "app_service"`, "no idle_in_transaction_session_timeout"},
+		},
+		{
+			name: "a login without the script's timeouts is refused", db: func() *sql.DB { return plain },
+			wantProblems: noTimeouts,
+			wantErr:      []string{`db role "plain_login"`, "no statement_timeout; no idle_in_transaction_session_timeout"},
+		},
+		{
+			name: "a login without the script's timeouts starts in development with a warning", db: func() *sql.DB { return plain },
+			development: true, wantProblems: noTimeouts, wantWarn: true,
 		},
 		{
 			name: "the read-only role is refused (it bypasses RLS)", db: func() *sql.DB { return r.Readonly },
@@ -113,7 +145,7 @@ func TestGuard_I(t *testing.T) {
 			}
 			if tc.wantWarn {
 				require.Contains(t, buf.String(), `"level":"WARN"`)
-				require.Contains(t, buf.String(), "db role has more power than the app needs")
+				require.Contains(t, buf.String(), "db role is not set up the way the app needs")
 			} else {
 				require.Empty(t, buf.String())
 			}

@@ -67,12 +67,17 @@ func rowsFingerprint(t *testing.T, db *sql.DB) []string {
 	return out
 }
 
-// attributes are the app roles' attributes and connection limits.
+// attributes are the app roles' attributes, connection limits and session
+// settings (per database, * = every database, each sorted).
 func attributes(t *testing.T, r *testhelper.RolesDB) []string {
 	t.Helper()
 	return queryStrings(t, r.Super, `SELECT rolname || ' login=' || rolcanlogin || ' super=' || rolsuper || ' createdb=' || rolcreatedb
 		|| ' createrole=' || rolcreaterole || ' replication=' || rolreplication || ' bypassrls=' || rolbypassrls
-		|| ' connlimit=' || rolconnlimit
+		|| ' connlimit=' || rolconnlimit || ' settings=' || coalesce((
+		  SELECT string_agg(coalesce(d.datname::text, '*') || ':'
+		                    || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(s.setconfig) c), ' ' ORDER BY d.datname NULLS FIRST)
+		  FROM pg_db_role_setting s LEFT JOIN pg_database d ON d.oid = s.setdatabase
+		  WHERE s.setrole = pg_roles.oid), '')
 		FROM pg_roles WHERE rolname LIKE 'app\_%' ORDER BY rolname`)
 }
 
@@ -145,11 +150,11 @@ func TestRolesScript_FreshDatabase_I(t *testing.T) {
 		require.Equal(t, []string{"test"}, queryStrings(t, r.Super,
 			`SELECT datdba::regrole::text FROM pg_database WHERE datname = current_database()`))
 	})
-	t.Run("the roles: login only, BYPASSRLS for the read-only one, the default connection limits", func(t *testing.T) {
+	t.Run("the roles: login only, BYPASSRLS for the read-only one, the default connection limits and timeouts", func(t *testing.T) {
 		require.Equal(t, []string{
-			"app_migrator login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=5",
-			"app_readonly login=true super=false createdb=false createrole=false replication=false bypassrls=true connlimit=10",
-			"app_service login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=30",
+			"app_migrator login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=5 settings=app_db:idle_in_transaction_session_timeout=0,statement_timeout=0",
+			"app_readonly login=true super=false createdb=false createrole=false replication=false bypassrls=true connlimit=10 settings=app_db:idle_in_transaction_session_timeout=5min,statement_timeout=5min",
+			"app_service login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=30 settings=app_db:idle_in_transaction_session_timeout=30s,statement_timeout=20s",
 		}, attributes(t, r))
 	})
 	t.Run("a database named exactly the prefix is accepted and set up", func(t *testing.T) {
@@ -243,6 +248,18 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 		{name: "a connection limit that isn't a number", env: map[string]string{"DB_READONLY_CONNECTION_LIMIT": "10; DROP"}, wantOut: "DB_READONLY_CONNECTION_LIMIT must be a whole number from 1 to 9999"},
 		{name: "a connection limit over 9999", env: map[string]string{"DB_SERVICE_CONNECTION_LIMIT": "10000"}, wantOut: "DB_SERVICE_CONNECTION_LIMIT must be a whole number from 1 to 9999"},
 		{name: "a connection limit with a leading zero", env: map[string]string{"DB_SERVICE_CONNECTION_LIMIT": "050"}, wantOut: "DB_SERVICE_CONNECTION_LIMIT must be a whole number from 1 to 9999"},
+		{name: "a timeout of 0 (no timeout at all)", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "0"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout of 0 with a unit", env: map[string]string{"DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT": "0s"}, wantOut: "DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout without a unit", env: map[string]string{"DB_READONLY_STATEMENT_TIMEOUT": "20"}, wantOut: "DB_READONLY_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout with a unit Postgres doesn't know", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20sec"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout with a space", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20 s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a negative timeout", env: map[string]string{"DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT": "-1s"}, wantOut: "DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT must be a whole number and a unit"},
+		{name: "a fractional timeout", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "1.5s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout with a leading zero", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "020s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout that isn't only a duration", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20s'; DROP TABLE users; --s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout with a second line", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20\ns"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout over 24h", env: map[string]string{"DB_READONLY_STATEMENT_TIMEOUT": "1441min"}, wantOut: "DB_READONLY_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout with more than four digits", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "10000ms"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
 	}
 	for _, tc := range badInput {
 		t.Run("refused, nothing changed: "+tc.name, func(t *testing.T) {
@@ -353,6 +370,12 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 			GRANT pg_read_all_data TO app_readonly`},
 		{"membership given by someone other than the superuser", `
 			SET ROLE person; GRANT ops TO app_service; RESET ROLE`},
+		{"session settings of the roles: off, role-wide, in another database, another setting", `
+			ALTER ROLE app_service IN DATABASE app_db SET statement_timeout = 0;
+			ALTER ROLE app_readonly IN DATABASE app_db RESET idle_in_transaction_session_timeout;
+			ALTER ROLE app_service SET search_path = other, public;
+			ALTER ROLE app_migrator IN DATABASE other_db SET statement_timeout = '1s';
+			ALTER ROLE app_readonly IN DATABASE app_db SET work_mem = '1GB'`},
 		{"attributes and connection limits of the roles", `
 			ALTER ROLE app_service SUPERUSER CREATEDB CREATEROLE REPLICATION BYPASSRLS CONNECTION LIMIT -1;
 			ALTER ROLE app_migrator SUPERUSER CREATEDB CREATEROLE REPLICATION BYPASSRLS CONNECTION LIMIT 500;
@@ -372,11 +395,11 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 			mustDeny(t, r.TryConnect(t, "other_service", "other-pw", testhelper.RolesDatabase))
 		})
 	}
-	t.Run("the roles have no attribute beyond login, BYPASSRLS for the read-only one, the default limits", func(t *testing.T) {
+	t.Run("the roles have no attribute beyond login, BYPASSRLS for the read-only one, the default limits and timeouts", func(t *testing.T) {
 		require.Equal(t, []string{
-			"app_migrator login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=5",
-			"app_readonly login=true super=false createdb=false createrole=false replication=false bypassrls=true connlimit=10",
-			"app_service login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=30",
+			"app_migrator login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=5 settings=app_db:idle_in_transaction_session_timeout=0,statement_timeout=0",
+			"app_readonly login=true super=false createdb=false createrole=false replication=false bypassrls=true connlimit=10 settings=app_db:idle_in_transaction_session_timeout=5min,statement_timeout=5min",
+			"app_service login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=30 settings=app_db:idle_in_transaction_session_timeout=30s,statement_timeout=20s",
 		}, attributes(t, r))
 	})
 	t.Run("connection limits from .env.db take effect on the next run", func(t *testing.T) {
@@ -487,4 +510,93 @@ func hold(t *testing.T, pool *sql.DB) error {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn.PingContext(ctx)
+}
+
+// The timeouts the script gives each role in this database (decision 0025,
+// amended 2026-12-25): a slow query of the app or of a person is cancelled, a
+// transaction left open is ended and lets go of its locks, the migrator is
+// never cut short, and a database-wide default changes none of it. The app can
+// still raise its own for one transaction.
+func TestRolesScript_Timeouts_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	r := testhelper.SetupRolesDB(t)
+	code, out := r.RunRolesScript(t, map[string]string{
+		"DB_SERVICE_STATEMENT_TIMEOUT": "1s", "DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT": "1s",
+		"DB_READONLY_STATEMENT_TIMEOUT": "500ms", "DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT": "1s",
+	})
+	require.Equal(t, 0, code, out)
+	// A database-wide default that would cut every query at 200 ms: each role's own setting wins over it.
+	_, err := r.Super.Exec(`ALTER DATABASE ` + testhelper.RolesDatabase + ` SET statement_timeout = '200ms'`)
+	require.NoError(t, err)
+	// New sessions: a role's settings are read when it connects.
+	service := r.Open(t, testhelper.RolesService, "service-pw", testhelper.RolesDatabase)
+	readonly := r.Open(t, testhelper.RolesReadonly, "readonly-pw", testhelper.RolesDatabase)
+	migrator := r.Open(t, testhelper.RolesMigrator, "migrator-pw", testhelper.RolesDatabase)
+	userID := testhelper.SeedUser(t, r.Super, testhelper.SeedUserParams{})
+	show := func(t *testing.T, db *sql.DB) []string {
+		t.Helper()
+		return queryStrings(t, db, `SELECT current_setting('statement_timeout') || ' ' ||
+			current_setting('idle_in_transaction_session_timeout')`)
+	}
+
+	testCases := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{name: "each role's session has its timeouts from .env.db, the migrator none", run: func(t *testing.T) {
+			require.Equal(t, []string{"1s 1s"}, show(t, service))
+			require.Equal(t, []string{"500ms 1s"}, show(t, readonly))
+			require.Equal(t, []string{"0 0"}, show(t, migrator))
+		}},
+		{name: "an app query over its statement timeout is cancelled (57014)", run: func(t *testing.T) {
+			_, err := service.Exec(`SELECT pg_sleep(2)`)
+			requirePQCode(t, err, "57014")
+		}},
+		{name: "an app query under its own timeout runs, though over the database-wide one", run: func(t *testing.T) {
+			_, err := service.Exec(`SELECT pg_sleep(0.3)`)
+			require.NoError(t, err)
+		}},
+		{name: "the app raises its own timeout for one transaction (SET LOCAL), and only for it", run: func(t *testing.T) {
+			conn, err := service.Conn(context.Background())
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+			tx, err := conn.BeginTx(context.Background(), nil)
+			require.NoError(t, err)
+			_, err = tx.Exec(`SET LOCAL statement_timeout = '3s'`)
+			require.NoError(t, err)
+			_, err = tx.Exec(`SELECT pg_sleep(1.5)`)
+			require.NoError(t, err)
+			require.NoError(t, tx.Commit())
+			_, err = conn.ExecContext(context.Background(), `SELECT pg_sleep(2)`)
+			requirePQCode(t, err, "57014")
+		}},
+		{name: "a transaction the app leaves idle is ended and lets go of its row lock", run: func(t *testing.T) {
+			tx, err := service.Begin()
+			require.NoError(t, err)
+			_, err = tx.Exec(`SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, userID)
+			require.NoError(t, err)
+			lock := func() error {
+				_, err := r.Super.Exec(`SELECT 1 FROM users WHERE id = $1 FOR UPDATE NOWAIT`, userID)
+				return err
+			}
+			requirePQCode(t, lock(), "55P03") // held while the transaction lives
+			require.Eventually(t, func() bool { return lock() == nil }, 10*time.Second, 100*time.Millisecond)
+			_, err = tx.Exec(`SELECT 1`)
+			require.Error(t, err, "the ended transaction can't go on")
+			_ = tx.Rollback()
+		}},
+		{name: "a person's query over the read-only timeout is cancelled (57014)", run: func(t *testing.T) {
+			_, err := readonly.Exec(`SELECT pg_sleep(2)`)
+			requirePQCode(t, err, "57014")
+		}},
+		{name: "a migration runs past the database-wide timeout", run: func(t *testing.T) {
+			_, err := migrator.Exec(`SELECT pg_sleep(0.5)`)
+			require.NoError(t, err)
+		}},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, tc.run)
+	}
 }

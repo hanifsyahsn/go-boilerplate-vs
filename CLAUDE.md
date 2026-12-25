@@ -347,19 +347,23 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   idempotent and enforcing (re-run rotates passwords and connection limits, takes back hand grants, memberships and
   other logins' `CONNECT`): only the three roles connect to the database, the superuser owns it, each role has a
   `CONNECTION LIMIT` (`DB_*_CONNECTION_LIMIT`, 5 / 30 / 10: the service's = one replica's pool of 25 + slack, 50 with a
-  second replica), and no password reaches the server log. The shared instance runs with `-c max_connections=200`
+  second replica), the service and read-only roles a `statement_timeout` / `idle_in_transaction_session_timeout` in
+  the service's database (`DB_SERVICE_*_TIMEOUT` 20s / 30s, `DB_READONLY_*_TIMEOUT` 5min / 5min, the migrator `0`;
+  0025 item 5), and no password reaches the server log. The shared instance runs with `-c max_connections=200`
   (≥ services × service limit + ~20; README). The
   superuser's name, the role settings and passwords and `DB_MIGRATE_SOURCE` are in **`.env.db`**, read by `make`
   only, never by the app container (`.env`); the superuser's password is in no service's files. A migration needs no `GRANT`: the migrator's default privileges give every new table / sequence to the
   service and read-only roles. Outside `development` the app refuses to start (`dbrole.Guard`) when its role is a
   superuser, has `BYPASSRLS`, `CREATE` on `public` or owns a table there — itself or through any role it is a member of
-  (inheriting or only able to `SET ROLE`); in development it warns.
+  (inheriting or only able to `SET ROLE`) — or its session has either timeout off; in development it warns.
 - **Request limits** (decision 0031): every body is capped by `middleware.MaxBody` (`MAX_REQUEST_BODY_BYTES`); a route
   that takes bigger bodies mounts `middleware.MaxBody(n)` again on itself (it replaces the engine's) and widens its
   read and write deadlines with `http.NewResponseController(c.Writer)` (the write deadline runs from the end of the
   headers, so a long upload outlives it too). `http.Server` has `ReadTimeout` / `WriteTimeout` 30 s, `IdleTimeout`
   120 s, `MaxHeaderBytes` 64 KiB (`server.go` constants): a handler that runs longer than 30 s (an export, a
-  render) widens its own write deadline, or its client gets a closed connection. nginx's `client_max_body_size`
+  render) widens its own write deadline, or its client gets a closed connection — and a query of it longer than the
+  service role's 20 s `statement_timeout` raises that with `SET LOCAL statement_timeout` as the first statement of
+  its transaction (0025 item 5). nginx's `client_max_body_size`
   must not be below the app's limit.
 - **gin runs in release mode except when `ENVIRONMENT=development`** (`server.GinMode`, set in `main`): no route
   dump or gin debug output on a deployed server.

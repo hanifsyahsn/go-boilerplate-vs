@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
@@ -155,7 +156,19 @@ func (r *RolesDB) OpenSuper(t *testing.T, database string) *sql.DB {
 // closed by t.Cleanup.
 func (r *RolesDB) Open(t *testing.T, user, password, database string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("postgres", r.dsn(user, password, database))
+	return r.OpenWithOptions(t, user, password, database, "")
+}
+
+// OpenWithOptions is Open with server settings in the connection string, the
+// way a DB_SOURCE can carry them (libpq's options, e.g.
+// "-c statement_timeout=0"); "" adds none.
+func (r *RolesDB) OpenWithOptions(t *testing.T, user, password, database, options string) *sql.DB {
+	t.Helper()
+	dsn := r.dsn(user, password, database)
+	if options != "" {
+		dsn += "&options=" + url.QueryEscape(options)
+	}
+	db, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, db.Ping(), "connect to %s as %s", database, user)
