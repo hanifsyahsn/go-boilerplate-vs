@@ -149,7 +149,7 @@ func TestRolesScript_FreshDatabase_I(t *testing.T) {
 		require.Equal(t, []string{
 			"app_migrator login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=5",
 			"app_readonly login=true super=false createdb=false createrole=false replication=false bypassrls=true connlimit=10",
-			"app_service login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=50",
+			"app_service login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=30",
 		}, attributes(t, r))
 	})
 	t.Run("a database named exactly the prefix is accepted and set up", func(t *testing.T) {
@@ -376,7 +376,7 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 		require.Equal(t, []string{
 			"app_migrator login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=5",
 			"app_readonly login=true super=false createdb=false createrole=false replication=false bypassrls=true connlimit=10",
-			"app_service login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=50",
+			"app_service login=true super=false createdb=false createrole=false replication=false bypassrls=false connlimit=30",
 		}, attributes(t, r))
 	})
 	t.Run("connection limits from .env.db take effect on the next run", func(t *testing.T) {

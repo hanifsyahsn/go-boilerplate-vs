@@ -27,8 +27,21 @@ every service's files):
 ```sh
 docker run -d --name local_postgres --restart unless-stopped --network internal_network \
   -e POSTGRES_PASSWORD=<password> -p 127.0.0.1:5432:5432 \
-  -v local_postgres_data:/var/lib/postgresql/data postgres:17.9-trixie
+  -v local_postgres_data:/var/lib/postgresql/data postgres:17.9-trixie -c max_connections=200
 ```
+
+`max_connections` (Postgres' default is 100, 3 of them reserved) must cover every service on the instance: at least
+the number of services × each one's `DB_SERVICE_CONNECTION_LIMIT` (30) + about 20 for the migrators, the read-only
+logins and the superuser — 200 covers six services. To check it, and where it comes from:
+`docker exec local_postgres psql -U postgres -c "SELECT setting, source FROM pg_settings WHERE name =
+'max_connections'"`. To raise it (every service on the instance loses its connections for a moment):
+- source `command line` (started with `-c`, as above): the `-c` value always wins over `ALTER SYSTEM`, so recreate
+  the container with the higher `-c` — `docker stop local_postgres && docker rm local_postgres`, then the same
+  `docker run` with the new value (the data stays in the `local_postgres_data` volume);
+- source `default` or `configuration file` (started without `-c`): `docker exec local_postgres psql -U postgres -c
+  'ALTER SYSTEM SET max_connections = <needed>'`, then `docker restart local_postgres`.
+
+Check again afterwards: the setting must be the new value.
 
 Another port: change it in `DB_SOURCE` (`.env`) and `DB_MIGRATE_SOURCE` (`.env.db`). Another container name:
 `make db_roles DB_CONTAINER=<name>`.

@@ -20,7 +20,7 @@
 #
 # Environment (.env.db): POSTGRES_USER, DB_ROLE_DATABASE, DB_ROLE_PREFIX, DB_MIGRATOR_PASSWORD, DB_SERVICE_PASSWORD,
 # DB_READONLY_PASSWORD, and DB_MIGRATOR_CONNECTION_LIMIT / DB_SERVICE_CONNECTION_LIMIT /
-# DB_READONLY_CONNECTION_LIMIT (optional: 5, 50 and 10 when unset or empty). The passwords reach psql through the
+# DB_READONLY_CONNECTION_LIMIT (optional: 5, 30 and 10 when unset or empty). The passwords reach psql through the
 # environment (\getenv), never on a command line.
 # DB_ROLE_DATABASE is never guessed: a shared container's own POSTGRES_DB is another service's database, whose
 # tables would move to this service's migrator. For the same reason it must be <prefix> or start with <prefix>_.
@@ -56,7 +56,7 @@ roles_main() (
 	fi
 	# The connection limits: a whole number from 1 to 9999 (0 would lock the role out, -1 is no limit at all).
 	DB_MIGRATOR_CONNECTION_LIMIT=${DB_MIGRATOR_CONNECTION_LIMIT:-5}
-	DB_SERVICE_CONNECTION_LIMIT=${DB_SERVICE_CONNECTION_LIMIT:-50}
+	DB_SERVICE_CONNECTION_LIMIT=${DB_SERVICE_CONNECTION_LIMIT:-30}
 	DB_READONLY_CONNECTION_LIMIT=${DB_READONLY_CONNECTION_LIMIT:-10}
 	export DB_MIGRATOR_CONNECTION_LIMIT DB_SERVICE_CONNECTION_LIMIT DB_READONLY_CONNECTION_LIMIT
 	for name in DB_MIGRATOR_CONNECTION_LIMIT DB_SERVICE_CONNECTION_LIMIT DB_READONLY_CONNECTION_LIMIT; do

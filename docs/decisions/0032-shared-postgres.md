@@ -2,7 +2,8 @@
 
 Status: built (2026-12-24) — `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `docker-compose.yml`,
 `Makefile`, `.env.example`, `internal/shared/testhelper/roles.go`. Amends 0022 (item 3: Postgres leaves the
-service's compose) and 0025 (items 2–4: the script, `.env.db`, the guard).
+service's compose) and 0025 (items 2–4: the script, `.env.db`, the guard). Amended 2026-12-25 (the service role's
+default connection limit 50 → 30, the instance's `max_connections` 200).
 
 ## Decision
 1. **One Postgres instance per host, shared by its services**, not a Postgres container in each service's compose
@@ -25,11 +26,12 @@ service's compose) and 0025 (items 2–4: the script, `.env.db`, the guard).
    with `CASCADE`), and only the three roles get `CONNECT`. A person's own login that is a member of
    `<prefix>_readonly` still connects (through the membership).
 5. **A connection limit per role** (`CONNECTION LIMIT`), from `.env.db`: `DB_MIGRATOR_CONNECTION_LIMIT` (5),
-   `DB_SERVICE_CONNECTION_LIMIT` (50 = two replicas of the app's pool of 25), `DB_READONLY_CONNECTION_LIMIT` (10);
+   `DB_SERVICE_CONNECTION_LIMIT` (30 = one replica's pool of 25 + 5 slack), `DB_READONLY_CONNECTION_LIMIT` (10);
    empty means those defaults, anything but a whole number from 1 to 9999 stops the script. It keeps one service (a
    leak, a stuck worker, a runaway client) from taking every connection of the shared instance. The limit counts a
-   role's sessions on the whole instance; the superuser has none, so it still gets in. The instance's
-   `max_connections` must cover the sum over its services (a host-level setting, not in this repo).
+   role's sessions on the whole instance; the superuser has none, so it still gets in. `deploy.sh` stops the old
+   container before it starts the new one, so a deploy never holds two pools; a service that runs a second replica
+   (which needs `REDIS_URL` first, see the rate limits) raises its limit to 50.
 6. **The script is run by hand, never by the container's init**: `make db_roles DB_CONTAINER=<shared container>`
    (default `local_postgres`) pipes it into `docker exec -i --env-file .env.db <container> sh`. The script travels
    on standard input, so it needs no mount in the shared container; its settings come with `--env-file`, so no
@@ -51,6 +53,11 @@ service's compose) and 0025 (items 2–4: the script, `.env.db`, the guard).
    - **the guard** (`dbrole.Guard`) reads superuser, `BYPASSRLS` and `CREATE` on `public` **through every role the
      app's login is a member of**, inheriting or only able to `SET ROLE`, not only on the login itself — one
      statement away is the same power.
+8. **The instance runs with `max_connections` ≥ services × service limit + about 20** (the migrators, the
+   read-only logins, the superuser; Postgres' default is 100, 3 of them reserved): `-c max_connections=200` on its
+   `docker run` (README), which covers six services at 30. It is the host's setting, not this repo's: a host with
+   more services, or a service with a raised limit, raises it too — by recreating the container with the higher
+   `-c` (a command-line `-c` always wins over `ALTER SYSTEM`).
 
 ## Why
 The maintainer chose one shared instance (2026-12-24) so the services of a host use one Postgres together: one
@@ -58,6 +65,14 @@ process to size, back up, monitor and upgrade instead of one per service. Sharin
 shared instance the other services' roles are neighbours, so the database is closed to them, its owner is the
 superuser rather than any service role, one service can't exhaust the connections, and the script can't be pointed
 at a neighbour's database by mistake.
+
+## Amended 2026-12-25: the service limit is one replica's, the instance is sized for it
+Built first with `DB_SERVICE_CONNECTION_LIMIT` 50 (two replicas of the pool of 25) and no word on the instance's
+`max_connections`. The app runs one replica, and a deploy doesn't overlap two pools, so 50 reserved 20
+connections per service that nothing used, while the instance stayed at Postgres' default of 100: four services
+with a full pool already reach it. Now 30 (item 5) and `max_connections` 200 (item 8). A service that adopted the
+first version: `DB_SERVICE_CONNECTION_LIMIT=30` in `.env.db` (unless it runs two replicas), `make db_roles DB_CONTAINER=<shared
+container>`, and the instance check of adoption step 2.
 
 ## Tests
 `TestRolesScript_FreshDatabase_I` (a new database: what each role can and can't do, ownership, the database owner,
@@ -82,7 +97,13 @@ first, with the before-state and rollback written down first:
 1. Note the before-state: `\du`, `\l` and the table owners, and take a backup dump (`pg_dump -Fc`) from the current
    container. Ask who else connects to the database (a DB client, a report, another service): after step 5 only the
    three roles can.
-2. On the shared instance: `createdb -U postgres <db>`.
+2. On the shared instance: `createdb -U postgres <db>`, and check `max_connections` (item 8) with
+   `SELECT setting, source FROM pg_settings WHERE name = 'max_connections'`. Below services × service limit +
+   about 20 (counting this service) → raise it to at least that, at a quiet moment (every service on it loses its
+   connections briefly): source `command line` (started with `-c`, which always wins over `ALTER SYSTEM`) →
+   recreate the container with the higher `-c` (same `docker run`, same data volume); otherwise
+   `ALTER SYSTEM SET max_connections = <needed>` and `docker restart <shared container>`. Check again: the setting
+   must be the new value.
 3. `.env.db`: every key written out with its value, also where it equals the default; remove `POSTGRES_PASSWORD`
    (the shared superuser's password is in no service's files). Copy the script and the `db_roles` / `migrate_*`
    targets of the Makefile (`DB_CONTAINER`, `$$DB_MIGRATE_SOURCE`).
@@ -94,7 +115,7 @@ first, with the before-state and rollback written down first:
    DB_SERVICE_PASSWORD=<new random password>
    DB_READONLY_PASSWORD=<new random password>
    DB_MIGRATOR_CONNECTION_LIMIT=5
-   DB_SERVICE_CONNECTION_LIMIT=50
+   DB_SERVICE_CONNECTION_LIMIT=30
    DB_READONLY_CONNECTION_LIMIT=10
    DB_MIGRATE_SOURCE=postgresql://<prefix>_migrator:<migrator password>@localhost:5432/<prefix>_db?sslmode=disable
    ```

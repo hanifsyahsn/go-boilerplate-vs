@@ -346,7 +346,9 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   sets them up, run by hand only (`make db_roles DB_CONTAINER=<shared container>`, the script on stdin); it is
   idempotent and enforcing (re-run rotates passwords and connection limits, takes back hand grants, memberships and
   other logins' `CONNECT`): only the three roles connect to the database, the superuser owns it, each role has a
-  `CONNECTION LIMIT` (`DB_*_CONNECTION_LIMIT`, 5 / 50 / 10), and no password reaches the server log. The
+  `CONNECTION LIMIT` (`DB_*_CONNECTION_LIMIT`, 5 / 30 / 10: the service's = one replica's pool of 25 + slack, 50 with a
+  second replica), and no password reaches the server log. The shared instance runs with `-c max_connections=200`
+  (≥ services × service limit + ~20; README). The
   superuser's name, the role settings and passwords and `DB_MIGRATE_SOURCE` are in **`.env.db`**, read by `make`
   only, never by the app container (`.env`); the superuser's password is in no service's files. A migration needs no `GRANT`: the migrator's default privileges give every new table / sequence to the
   service and read-only roles. Outside `development` the app refuses to start (`dbrole.Guard`) when its role is a
@@ -363,7 +365,7 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   dump or gin debug output on a deployed server.
 - **Rate limits are in memory unless `REDIS_URL` is set** (`internal/platform/ratelimit`): in memory they hold for
   one instance, so running several replicas multiplies every limit by the replica count — set `REDIS_URL`
-  (Redis ≥ 7) first. With Redis down, the auth limits fall back to memory and the general per-IP limit fails open
+  (Redis ≥ 7) first, and raise `DB_SERVICE_CONNECTION_LIMIT` (30 = one pool of 25) to cover every replica's pool. With Redis down, the auth limits fall back to memory and the general per-IP limit fails open
   (one warning per limiter per 30 s); an unreachable Redis at start is only a warning.
   Behind a reverse proxy, `TRUSTED_PROXIES` must list it, or every client shares the proxy's IP.
 - `.semgrep/` is `make sec`'s project ruleset; `semgrep --config .semgrep/` errors if the folder is missing, so
