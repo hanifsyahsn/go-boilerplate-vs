@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/handlerutil"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
 )
 
 type H interface {
@@ -20,11 +21,11 @@ func NewHandler(service S) H {
 	return &handler{service: service}
 }
 
-// Register answers 201 with the new account. There's no Location header:
-// the API has no per-user URL for a plain user (GET /api/me is the caller).
+// Register answers 202 with a meta-only document, the same for a new and a
+// taken email (decision 0033): no account resource, so no query parameter
+// applies.
 func (h *handler) Register(c *gin.Context) {
-	q, ok := handlerutil.ParseQuery(c, authshared.UsersRT, authshared.UserQuery)
-	if !ok {
+	if _, ok := handlerutil.ParseQuery(c, authshared.UsersRT, jsonapi.QuerySpec{}); !ok {
 		return
 	}
 
@@ -33,10 +34,8 @@ func (h *handler) Register(c *gin.Context) {
 		return
 	}
 
-	user, err := h.service.Register(c, req)
-	if handlerutil.WriteError(c, err, "Register Handler") {
+	if handlerutil.WriteError(c, h.service.Register(c, req), "Register Handler") {
 		return
 	}
-
-	handlerutil.WriteData(c, http.StatusCreated, authshared.UsersRT, user, q, nil)
+	handlerutil.WriteMeta(c, http.StatusAccepted, map[string]string{"message": AcceptedMessage})
 }

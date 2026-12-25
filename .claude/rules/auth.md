@@ -51,9 +51,18 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   unknown email too (timing). Tests: `TestVerify_NFC_U`, `TestVerifyOrWaste_Comparisons_U`,
   `TestService_Login_LegacyRehash_U`, `TestService_Login_NFC_I`, `TestNFCMaxBytes_U`, `TestCheckMaxBytes_U`,
   `TestFitsNFC_U`, `TestService_Change_I`.
-- Register takes a `users` document; role is always `user` (a `role` attribute is a 403); email unique
-  ignoring case (`users_email_lower_key`, pq `23505` → 409). 201 with the account, no `Location` (a plain user
-  has no URL of its own).
+- **Register answers the same for a new and a taken email** (decision 0033): a `users` document; role is always
+  `user` (a `role` attribute is a 403); a `.test` email is a 422; no query parameter applies (empty `QuerySpec`).
+  Then **always `202`** meta-only (`register.AcceptedMessage`), answered **before any work**: `Register` hands the
+  rest to main's background group (`emailer.Go`, `requestid.Detach`) and returns — no bcrypt, insert or lookup
+  before the answer (the reset request's Q16 rule). In the background: hash (both paths), then one tx `CreateUser`
+  + `VERIFY_EMAIL` token → the link; a taken email (`users_email_lower_key`, pq `23505`, any case) → the shared
+  `GetUserByEmail` → an **active** owner gets `authshared.AccountExistsEmail` at the stored address (log label
+  `ACCOUNT_EXISTS`, no token), at most 3 / h per account (`registerRecipientRate`, key `register:` + id; refused or
+  failing → nothing sent); inactive / gone → nothing; the account is never touched. Every failure only logged
+  (`register: …`, `recipient_id`, never the address), never a 500. Tests: `TestService_Register_U`,
+  `TestService_Register_AnswersBeforeWork_U`, `TestService_Register_I`, `TestHandler_Register_U`,
+  `TestRouter_EndToEnd_I` (taken = new, status and body).
 - **Every login is two steps** (decision 0023, no switch to turn it off: no env, no per-user DB flag — a bypass
   one `UPDATE` or one env value can create is invisible). Login takes a `sessions` document (`email`, `password`,
   `trust_device`). One 401 message for unknown email and wrong password; "no longer active" only after the
@@ -208,7 +217,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   background group (`emailer.Go`, `requestid.Detach`) and returns nothing, so a known and an unknown email take
   the same time (a lookup or token write before answering told them apart). In the background: the
   per-recipient limit (3 / h, key `reset:` + the trimmed email folded by Postgres (`FoldEmail`), taken **before** the lookup; refused or
-  failing → nothing sent), the lookup, a `RESET_PASSWORD` token (1 h) for an active account, the email. Every
+  failing → nothing sent), the lookup (`authshared` `GetUserByEmail`, register's too), a `RESET_PASSWORD` token (1 h) for an active account, the email. Every
   failure (`password reset: recipient limit failed` / `lookup failed` / `issue token failed`) is only logged,
   never with the address; there is no 500. Tests: `TestService_Request_AnswersBeforeWork_U`,
   `TestService_Request_BackgroundGroup_I`.
@@ -228,7 +237,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   against a verification in flight: `TestService_Reset_VerifyInFlight_I`, `TestService_Change_VerifyInFlight_I`
   (`testhelper.BeginVerification`).
 - **Email verification** (boilerplate shape): register issues a `VERIFY_EMAIL` token (24 h) in its insert tx
-  and emails the link after commit; login is **not** blocked for an unverified email, and a verified login
+  (in the background, decision 0033) and emails the link after commit; login is **not** blocked for an unverified email, and a verified login
   code marks it verified (decision 0023), so a signed-in user's email is always verified; `GET /api/me` carries
   `email_verified`. `POST /api/auth/email-verifications` (`auth/emailverification`, `limited` group,
   `email-verifications`, `token`): consume → `email_verified_at = COALESCE(…, now())` → 204, else the same 422

@@ -26,6 +26,10 @@ const (
 // carries no token, so it's no auth_tokens purpose).
 const EmailPasswordChanged = "PASSWORD_CHANGED"
 
+// EmailAccountExists labels the register notice to an email that already has
+// an account (decision 0033) in the logs; it carries no token either.
+const EmailAccountExists = "ACCOUNT_EXISTS"
+
 // How long a link works.
 const (
 	ResetTokenTTL  = time.Hour
@@ -59,6 +63,9 @@ const (
 
 	verifySubject = "Verify your email"
 	verifyText    = "Open this link within 24 hours to verify your email:\n\n%s"
+
+	accountExistsSubject = "You already have an account"
+	accountExistsText    = "Someone tried to create an account with this email, but it already has one. Sign in here:\n\n%s\n\nIf you've forgotten your password, choose \"Forgot password\" there to set a new one. If it wasn't you, ignore this email; your account stays as it is."
 )
 
 // ResetEmail is the forgot-password email with its link.
@@ -79,9 +86,16 @@ func VerifyEmail(appBaseURL, to, plainToken string) mailer.Message {
 		Text: fmt.Sprintf(verifyText, appBaseURL+"/verify-email?token="+plainToken)}
 }
 
+// AccountExistsEmail answers a register with an email that already has an
+// account (decision 0033): it points the owner at the front end to sign in or
+// reset the password, and carries no token.
+func AccountExistsEmail(appBaseURL, to string) mailer.Message {
+	return mailer.Message{To: to, Subject: accountExistsSubject, Text: fmt.Sprintf(accountExistsText, appBaseURL)}
+}
+
 // Emailer sends the auth emails off the request path: the response never
-// waits for SMTP, and forgot-password answers in the same time whether the
-// email exists or not.
+// waits for SMTP, and forgot-password and register answer in the same time
+// whether the email has an account or not (their Go runs all their work).
 type Emailer struct {
 	Mailer mailer.Mailer
 	// Go starts the send in main's background group (utility.Group.Go), so a

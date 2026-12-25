@@ -21,7 +21,7 @@ tokens), a personal **notes** CRUD, and a small admin user directory. The whole 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | — | Liveness probe + build version |
-| `POST` | `/api/auth/register` | — | [Create an account](#post-apiauthregister) (role `user`) |
+| `POST` | `/api/auth/register` | — | [Create an account](#post-apiauthregister) (role `user`); the same `202` for a taken email |
 | `POST` | `/api/auth/login` | — | [Log in, step 1](#post-apiauthlogin): the password; emails a 6-digit code |
 | `POST` | `/api/auth/login-otp-verifications` | — | [Log in, step 2](#post-apiauthlogin-otp-verifications): the code; sets the auth cookies, returns the tokens |
 | `POST` | `/api/auth/login-otp-resends` | — | [Send the login code again](#post-apiauthlogin-otp-resends) |
@@ -223,7 +223,8 @@ period; counted across every server instance when the deployment shares them thr
 | 10 **wrong codes** / 1 h **per account**, across every login (then one more every 6 min) | login step 2: a wrong code counts; the right code resets it | `429` `too_many_requests` — `Too many wrong codes. Please wait a few minutes and try again.` — with a `Retry-After` header (seconds) — the right code too, until a try comes back |
 
 Forgot password also sends at most **3 emails / 1 h per address**; past it the answer is the same `202` and
-nothing is sent (so the endpoint can't flood an inbox).
+nothing is sent (so the endpoint can't flood an inbox). Register's "you already have an account" email has the
+same cap: **3 / 1 h per account**.
 
 The client IP is the connection's address; `X-Forwarded-For` / `X-Real-IP` count only from a proxy listed in
 `TRUSTED_PROXIES`. On a 429, show the message (and, if you like, the wait from `Retry-After`) and don't retry
@@ -231,18 +232,34 @@ automatically before that wait is over.
 
 ### `POST /api/auth/register`
 
-Creates an account. The role is always `user` — there is no way to register an admin.
-**No `Location`** header: a plain user has no URL of its own (use [`GET /api/me`](#get-apime)).
+Starts creating an account. The role is always `user` — there is no way to register an admin.
+**Always `202`** with the same body for every request that passes the checks below, and in the same time: a new
+email and one that already has an account (any case: `JANE@example.com` = `jane@example.com`) look exactly alike,
+so the endpoint never tells which emails have an account (decision 0033). The answer comes before anything is
+hashed or written; the rest happens in the background afterwards:
+
+- **a new email**: the account is created and a link to `APP_BASE_URL/verify-email?token=…` (valid **24 hours**)
+  is emailed. Signing in isn't blocked until it is opened ([`GET /api/me`](#get-apime) has `email_verified`).
+- **an email that already has an account**: nothing changes on that account (name and password stay); if it is
+  active, its owner gets a "You already have an account" email pointing to `APP_BASE_URL` to sign in or use
+  "Forgot password" (at most **3 / 1 h per account**). A deactivated account gets nothing.
+- a server-side failure (the database down while the account is created) also answers `202`; no email arrives,
+  and the user registers again.
+
+> **Changed by decision 0033** (breaking): this used to answer `201 Created` with the account, and `409 conflict`
+> "That email is already registered." for a taken email. A client shows "check your email" after this `202` and
+> never reads an account from it; there is no `409` any more.
 
 **Request document** — `type` `users`, no `id`:
 
 | Attribute | Type | Required | Rules |
 | --- | --- | --- | --- |
 | `name` | string | yes | not blank, ≤ 255; trimmed |
-| `email` | string | yes | valid email, ≤ 255; trimmed; **unique ignoring case** |
+| `email` | string | yes | valid email, ≤ 255; trimmed; one account per email ignoring case |
 | `password` | string | yes | at least 8 characters and at most **72 bytes** (bcrypt's input limit — see below); no character Unicode hasn't assigned yet |
 
-Any other attribute (`role`, `is_active`, …) is a **403**.
+Any other attribute (`role`, `is_active`, …) is a **403**. No query parameter applies (the answer has no
+resource): `fields[users]`, `include` and the like are a **400**.
 
 ```bash
 curl -X POST "$BASE/api/auth/register" -H "$CT" -d '{
@@ -253,31 +270,25 @@ curl -X POST "$BASE/api/auth/register" -H "$CT" -d '{
 }'
 ```
 
-**Response — `201 Created`**
+**Response — `202 Accepted`**
 
 ```json
 {
   "jsonapi": { "version": "1.1" },
-  "data": {
-    "type": "users", "id": "1",
-    "attributes": { "email": "jane@example.com", "name": "Jane Doe", "role": "user" }
-  },
+  "meta": { "message": "Check your email: we've sent the next step to that address." },
   "links": { "self": "/api/auth/register" }
 }
 ```
-
-Supports `fields[users]`.
 
 **Errors**
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 409 | `conflict` | `That email is already registered.` (any case: `JANE@example.com` = `jane@example.com`) |
+| 400 | `bad_request` | a query parameter (`fields[users]`, `include`, …) — `source.parameter` names it |
 | 422 | `unprocessable_entity` | `This email can't be used to register.` — `source.pointer` `/data/attributes/email`: an address under the reserved `.test` domain (kept for test accounts) |
 | 403 | `forbidden` | an attribute that isn't writable — `"role" can't be set on this endpoint.` |
 | 422 | `unprocessable_entity` | a field failed validation — one error per field (see [Validation error](#validation-error)) |
 | 429 | `too_many_requests` | the IP used up its register + login budget (see *Rate limits* above) |
-| 500 | `internal_error` | hashing / DB failure |
 
 ### `POST /api/auth/login`
 
@@ -911,7 +922,7 @@ The links keep the request's other parameters (filters, sort, fields) — follow
 | `not_found` | 404 | Unknown route — a path with an extra or missing trailing `/` included (`/api/notes/`): never redirected; a missing / deleted / **someone else's** note; a non-numeric path id |
 | `method_not_allowed` | 405 | e.g. `PUT /api/notes/1` (updates are `PATCH`) |
 | `not_acceptable` | 406 | See [Content negotiation](#content-negotiation) |
-| `conflict` | 409 | Email already registered; wrong resource `type`; body `id` ≠ URL id; an admin deactivating themselves |
+| `conflict` | 409 | Wrong resource `type`; body `id` ≠ URL id; an admin deactivating themselves |
 | `request_too_large` | 413 | The request body is over the endpoint's limit (1 MiB unless the endpoint says otherwise; the `detail` names it). Headers over 64 KiB are refused by the server itself with a bare **431**, before the API runs |
 | `unsupported_media_type` | 415 | See [Content negotiation](#content-negotiation) |
 | `unprocessable_entity` | 422 | A field failed validation / has the wrong JSON type |

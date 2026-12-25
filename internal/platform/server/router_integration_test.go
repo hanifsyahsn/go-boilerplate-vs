@@ -34,7 +34,6 @@ import (
 	authpasswordchangesqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordchange/sqlc"
 	authpasswordreset "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordreset"
 	authpasswordresetrequest "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest"
-	authpasswordresetrequestsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest/sqlc"
 	authrefresh "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/refresh"
 	authregister "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/register"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
@@ -90,7 +89,8 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 		Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
 
 	handlers := Handlers{
-		Register: authregister.NewHandler(authregister.NewService(authregister.NewStore(db), emailer)),
+		Register: authregister.NewHandler(authregister.NewService(authregister.NewStore(db), authSharedQuerier,
+			ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}), emailer)),
 		Login: authlogin.NewHandler(authlogin.NewService(authloginsqlc.New(db), authSharedQuerier, emailer,
 			authlogin.Limiters{
 				Email: ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}),
@@ -109,7 +109,7 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 			cookies,
 		),
 		PasswordResetRequest: authpasswordresetrequest.NewHandler(authpasswordresetrequest.NewService(
-			authpasswordresetrequestsqlc.New(db), authSharedQuerier, authpasswordresetrequest.NewStore(db),
+			authSharedQuerier, authpasswordresetrequest.NewStore(db),
 			ratelimit.NewMemory(ratelimit.Rate{Burst: testLimit, Per: time.Minute}), emailer)),
 		EmailVerification: authemailverification.NewHandler(authemailverification.NewService(authemailverification.NewStore(db))),
 		EmailVerificationRequest: authemailverificationrequest.NewHandler(authemailverificationrequest.NewService(
@@ -310,8 +310,8 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 			run: func(t *testing.T, c apiClient) {
 				res := c.do(http.MethodPost, "/api/auth/register",
 					`{"data":{"type":"users","attributes":{"name":"Jane","email":"jane@example.com","password":"`+testhelper.DefaultPassword+`"}}}`, "")
-				require.Equal(t, http.StatusCreated, res.Code, "register: %v", res.Body)
-				require.Equal(t, "user", dataAttr(t, res, "role"))
+				require.Equal(t, http.StatusAccepted, res.Code, "register: %v", res.Body)
+				require.Nil(t, res.Body["data"], "no account resource (decision 0033)")
 
 				token := c.login("jane@example.com")
 
@@ -550,12 +550,34 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 			},
 		},
 		{
+			name: "register answers a taken email exactly as a new one (decision 0033): the same 202 and body; the owner gets the \"account already exists\" email instead of a link",
+			run: func(t *testing.T, c apiClient) {
+				before := len(mail.Sent()) // the mailer is shared by every case
+				register := func(email string) apiResponse {
+					return c.do(http.MethodPost, "/api/auth/register",
+						`{"data":{"type":"users","attributes":{"name":"Jane","email":"`+email+`","password":"`+testhelper.DefaultPassword+`"}}}`, "")
+				}
+				first := register("twice@example.com")
+				second := register("TWICE@example.com")
+				require.Equal(t, http.StatusAccepted, first.Code, "register: %v", first.Body)
+				require.Equal(t, first.Code, second.Code)
+				require.Equal(t, first.Body, second.Body)
+				require.Equal(t, map[string]any{"message": authregister.AcceptedMessage}, first.Body["meta"])
+
+				sent := mail.Sent()[before:]
+				require.Len(t, sent, 2)
+				require.Equal(t, "Verify your email", sent[0].Subject)
+				require.Equal(t, "You already have an account", sent[1].Subject)
+				require.Equal(t, "twice@example.com", sent[1].To, "to the stored address")
+			},
+		},
+		{
 			name: "email verification: register emails a link, opening it verifies the email (once); signing in keeps it verified, and asking for another link is a 409",
 			run: func(t *testing.T, c apiClient) {
 				before := len(mail.Sent()) // the mailer is shared by every case
 				res := c.do(http.MethodPost, "/api/auth/register",
 					`{"data":{"type":"users","attributes":{"name":"Jane","email":"verify@example.com","password":"`+testhelper.DefaultPassword+`"}}}`, "")
-				require.Equal(t, http.StatusCreated, res.Code, "register: %v", res.Body)
+				require.Equal(t, http.StatusAccepted, res.Code, "register: %v", res.Body)
 				sent := mail.Sent()[before:]
 				require.Len(t, sent, 1)
 				require.Equal(t, "Verify your email", sent[0].Subject)

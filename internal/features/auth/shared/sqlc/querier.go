@@ -24,6 +24,9 @@ type Querier interface {
 	// can differ from the database's (U+A7DC lowers to U+019B in glibc's, not in
 	// Go's), which would split one account's count across two keys.
 	FoldEmail(ctx context.Context, email string) (string, error)
+	// The account an email notice goes to (a reset link, the register notice),
+	// matched on email ignoring case the way users_email_lower_key keeps it unique.
+	GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error)
 	// Records an issued one-time token (its hash only).
 	InsertAuthToken(ctx context.Context, arg InsertAuthTokenParams) error
 	// Records a refresh token of an existing family (refresh continues it).

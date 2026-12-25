@@ -359,7 +359,8 @@ Handler: `ParseQuery(c, shared.NotesRT, querySpec)` → `service.List(c, request
 
 ## 6. Detail: a slice with no sqlc of its own
 
-Used by: `note/detail`.
+Used by: `note/detail`. Also `auth/passwordresetrequest` (every query in `auth/shared`; its store binds only the
+shared querier to the tx).
 
 Everything it reads is domain-shared, so it has no `query/` / `sqlc/` and no `sqlc.yaml` block:
 `NewService(noteSharedQuerier)` → `shared.GetOwnedNote` → `NewNoteResource`. Handler: `ParamID` →

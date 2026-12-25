@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
@@ -71,7 +70,7 @@ func TestService_Request_I(t *testing.T) {
 			fake := &mailer.Fake{}
 			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
 				Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
-			svc := NewService(sqlc.New(testDB), authsharedsqlc.New(testDB), NewStore(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}), emailer)
+			svc := NewService(authsharedsqlc.New(testDB), NewStore(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}), emailer)
 			tc.run(t, svc, fake, userID)
 		})
 	}
@@ -98,7 +97,7 @@ func TestService_Request_BackgroundGroup_I(t *testing.T) {
 			fake := &mailer.Fake{}
 			var bg utility.Group
 			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Go: bg.Go}
-			svc := NewService(sqlc.New(testDB), authsharedsqlc.New(testDB), NewStore(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}), emailer)
+			svc := NewService(authsharedsqlc.New(testDB), NewStore(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}), emailer)
 
 			svc.Request(context.Background(), Request{Email: "jane@example.com"})
 			bg.Wait()
@@ -131,7 +130,7 @@ func TestService_Request_FoldedLikeTheLookup_I(t *testing.T) {
 			fake := &mailer.Fake{}
 			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
 				Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
-			svc := NewService(sqlc.New(testDB), authsharedsqlc.New(testDB), NewStore(testDB),
+			svc := NewService(authsharedsqlc.New(testDB), NewStore(testDB),
 				ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}), emailer)
 
 			for i := range 4 {

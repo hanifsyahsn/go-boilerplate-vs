@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
@@ -41,7 +40,6 @@ type S interface {
 }
 
 type service struct {
-	querier   sqlc.Querier
 	shared    authsharedsqlc.Querier
 	store     StoreI
 	recipient ratelimit.Limiter
@@ -49,8 +47,8 @@ type service struct {
 	now       func() time.Time
 }
 
-func NewService(querier sqlc.Querier, shared authsharedsqlc.Querier, store StoreI, recipient ratelimit.Limiter, emailer authshared.Emailer) S {
-	return &service{querier: querier, shared: shared, store: store, recipient: recipient, emailer: emailer, now: time.Now}
+func NewService(shared authsharedsqlc.Querier, store StoreI, recipient ratelimit.Limiter, emailer authshared.Emailer) S {
+	return &service{shared: shared, store: store, recipient: recipient, emailer: emailer, now: time.Now}
 }
 
 // recipientKey is the limiter's key for an email already folded by Postgres
@@ -85,12 +83,12 @@ func (s *service) reset(ctx context.Context, email string) {
 		return
 	}
 
-	user, err := s.querier.GetUserForPasswordReset(ctx, email)
+	user, err := s.shared.GetUserByEmail(ctx, email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "password reset: lookup failed", "err", fmt.Errorf("GetUserForPasswordReset() (%s): %w", feature, err))
+		slog.ErrorContext(ctx, "password reset: lookup failed", "err", fmt.Errorf("GetUserByEmail() (%s): %w", feature, err))
 		return
 	}
 	if !user.IsActive {

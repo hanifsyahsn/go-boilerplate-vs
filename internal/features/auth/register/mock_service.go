@@ -9,7 +9,6 @@ import (
 	reflect "reflect"
 
 	gomock "github.com/golang/mock/gomock"
-	shared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 )
 
 // MockS is a mock of S interface.
@@ -36,12 +35,11 @@ func (m *MockS) EXPECT() *MockSMockRecorder {
 }
 
 // Register mocks base method.
-func (m *MockS) Register(ctx context.Context, req Request) (shared.UserResource, error) {
+func (m *MockS) Register(ctx context.Context, req Request) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Register", ctx, req)
-	ret0, _ := ret[0].(shared.UserResource)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
+	ret0, _ := ret[0].(error)
+	return ret0
 }
 
 // Register indicates an expected call of Register.

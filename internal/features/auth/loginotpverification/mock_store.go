@@ -110,6 +110,21 @@ func (mr *MockQuerierMockRecorder) FoldEmail(ctx, email interface{}) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FoldEmail", reflect.TypeOf((*MockQuerier)(nil).FoldEmail), ctx, email)
 }
 
+// GetUserByEmail mocks base method.
+func (m *MockQuerier) GetUserByEmail(ctx context.Context, email string) (sqlc0.GetUserByEmailRow, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetUserByEmail", ctx, email)
+	ret0, _ := ret[0].(sqlc0.GetUserByEmailRow)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetUserByEmail indicates an expected call of GetUserByEmail.
+func (mr *MockQuerierMockRecorder) GetUserByEmail(ctx, email interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetUserByEmail", reflect.TypeOf((*MockQuerier)(nil).GetUserByEmail), ctx, email)
+}
+
 // GetUserForSession mocks base method.
 func (m *MockQuerier) GetUserForSession(ctx context.Context, id int64) (sqlc.GetUserForSessionRow, error) {
 	m.ctrl.T.Helper()

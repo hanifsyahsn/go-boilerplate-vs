@@ -4,15 +4,14 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest/sqlc"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/db/tx"
 )
 
-// Querier is what the issuing transaction runs: the slice's queries plus the
-// auth-shared token queries, bound to the same *sql.Tx.
+// Querier is what the issuing transaction runs: the auth-shared token
+// queries, bound to one *sql.Tx. Every query of this slice is shared, so it
+// has no sqlc block of its own.
 type Querier interface {
-	sqlc.Querier
 	authsharedsqlc.Querier
 }
 
@@ -23,26 +22,14 @@ type StoreI interface {
 }
 
 type Store struct {
-	db      *sql.DB
-	queries *sqlc.Queries
-	shared  *authsharedsqlc.Queries
+	db     *sql.DB
+	shared *authsharedsqlc.Queries
 }
 
 func NewStore(db *sql.DB) StoreI {
-	return &Store{db: db, queries: sqlc.New(db), shared: authsharedsqlc.New(db)}
-}
-
-// The shared one is embedded under a local alias so the embedded field names
-// don't clash.
-type sharedQuerier = authsharedsqlc.Queries
-
-type txQueries struct {
-	*sqlc.Queries
-	*sharedQuerier
+	return &Store{db: db, shared: authsharedsqlc.New(db)}
 }
 
 func (s *Store) RunInTx(ctx context.Context, fn func(q Querier) error) error {
-	return tx.Exec(ctx, s.db, func(t *sql.Tx) Querier {
-		return txQueries{Queries: s.queries.WithTx(t), sharedQuerier: s.shared.WithTx(t)}
-	}, fn)
+	return tx.Exec(ctx, s.db, func(t *sql.Tx) Querier { return s.shared.WithTx(t) }, fn)
 }

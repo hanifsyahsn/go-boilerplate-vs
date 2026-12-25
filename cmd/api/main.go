@@ -28,7 +28,6 @@ import (
 	authpasswordchangesqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordchange/sqlc"
 	authpasswordresetsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordreset"
 	authpasswordresetrequestsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest"
-	authpasswordresetrequestsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest/sqlc"
 	authrefreshsvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/refresh"
 	authregistersvc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/register"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
@@ -98,6 +97,9 @@ var (
 	// resetRecipientRate caps forgot-password emails per address, so the
 	// endpoint can't flood an inbox through our SMTP.
 	resetRecipientRate = ratelimit.Rate{Burst: 3, Per: time.Hour}
+	// registerRecipientRate caps the "account already exists" emails per
+	// account (decision 0033), for the same reason.
+	registerRecipientRate = ratelimit.Rate{Burst: 3, Per: time.Hour}
 	// passwordChangeRate caps wrong current passwords per user (a stolen
 	// access token can't brute-force the password): 5 at once, then one every
 	// 3 minutes.
@@ -227,7 +229,8 @@ func main() {
 	// Wiring per slice: sqlc.New(conn) → NewStore(conn) (tx slices only) →
 	// NewService(...) → NewHandler(service).
 	handlers := server.Handlers{
-		Register: authregistersvc.NewHandler(authregistersvc.NewService(authregistersvc.NewStore(conn), emailer)),
+		Register: authregistersvc.NewHandler(authregistersvc.NewService(authregistersvc.NewStore(conn), authSharedQuerier,
+			limits.registerRecipient, emailer)),
 		Login: authloginsvc.NewHandler(authloginsvc.NewService(authloginsqlc.New(conn), authSharedQuerier, emailer,
 			authloginsvc.Limiters{Email: limits.loginEmail, IP: limits.loginIP, Send: limits.loginCodeSend}, conf.LoginOTPTestAccounts)),
 		LoginOTPResend: authloginotpresendsvc.NewHandler(authloginotpresendsvc.NewService(authloginotpresendsvc.NewStore(conn),
@@ -243,7 +246,7 @@ func main() {
 			cookies,
 		),
 		PasswordResetRequest: authpasswordresetrequestsvc.NewHandler(authpasswordresetrequestsvc.NewService(
-			authpasswordresetrequestsqlc.New(conn), authSharedQuerier, authpasswordresetrequestsvc.NewStore(conn),
+			authSharedQuerier, authpasswordresetrequestsvc.NewStore(conn),
 			limits.resetRecipient, emailer)),
 		EmailVerification: authemailverificationsvc.NewHandler(authemailverificationsvc.NewService(authemailverificationsvc.NewStore(conn))),
 		EmailVerificationRequest: authemailverificationrequestsvc.NewHandler(authemailverificationrequestsvc.NewService(
@@ -395,7 +398,7 @@ type limiters struct {
 	authIP, publicIP                ratelimit.Limiter
 	loginEmail, loginIP             ratelimit.Limiter
 	resetRecipient, passwordChange  ratelimit.Limiter
-	verifyResend                    ratelimit.Limiter
+	verifyResend, registerRecipient ratelimit.Limiter
 	loginCodeSend, loginCodeFailure ratelimit.Limiter
 }
 
@@ -408,7 +411,7 @@ func newLimiters(ctx context.Context, redisURL string) (limiters, *redis.Client)
 			authIP: ratelimit.NewMemory(authIPRate), publicIP: ratelimit.NewMemory(publicIPRate),
 			loginEmail: ratelimit.NewMemory(loginFailureRate), loginIP: ratelimit.NewMemory(loginIPFailureRate),
 			resetRecipient: ratelimit.NewMemory(resetRecipientRate), passwordChange: ratelimit.NewMemory(passwordChangeRate),
-			verifyResend:  ratelimit.NewMemory(verifyResendRate),
+			verifyResend: ratelimit.NewMemory(verifyResendRate), registerRecipient: ratelimit.NewMemory(registerRecipientRate),
 			loginCodeSend: ratelimit.NewMemory(loginCodeSendRate), loginCodeFailure: ratelimit.NewMemory(loginCodeFailureRate),
 		}, nil
 	}
@@ -428,14 +431,15 @@ func newLimiters(ctx context.Context, redisURL string) (limiters, *redis.Client)
 		return ratelimit.WithFallback(ratelimit.NewRedis(rdb, rate, name), ratelimit.NewMemory(rate), name)
 	}
 	return limiters{
-		authIP:           auth(authIPRate, "auth"),
-		publicIP:         ratelimit.FailOpen(ratelimit.NewRedis(rdb, publicIPRate, "public"), "public"),
-		loginEmail:       auth(loginFailureRate, "login"),
-		loginIP:          auth(loginIPFailureRate, "loginip"),
-		resetRecipient:   auth(resetRecipientRate, "reset"),
-		passwordChange:   auth(passwordChangeRate, "pwchange"),
-		verifyResend:     auth(verifyResendRate, "verify"),
-		loginCodeSend:    auth(loginCodeSendRate, "otpsend"),
-		loginCodeFailure: auth(loginCodeFailureRate, "otp"),
+		authIP:            auth(authIPRate, "auth"),
+		publicIP:          ratelimit.FailOpen(ratelimit.NewRedis(rdb, publicIPRate, "public"), "public"),
+		loginEmail:        auth(loginFailureRate, "login"),
+		loginIP:           auth(loginIPFailureRate, "loginip"),
+		resetRecipient:    auth(resetRecipientRate, "reset"),
+		passwordChange:    auth(passwordChangeRate, "pwchange"),
+		verifyResend:      auth(verifyResendRate, "verify"),
+		registerRecipient: auth(registerRecipientRate, "register"),
+		loginCodeSend:     auth(loginCodeSendRate, "otpsend"),
+		loginCodeFailure:  auth(loginCodeFailureRate, "otp"),
 	}, rdb
 }

@@ -26,7 +26,6 @@ import (
 	authpasswordresetrequest "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest"
 	authrefresh "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/refresh"
 	authregister "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/register"
-	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/me"
 	createnote "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/create"
 	deletenote "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/delete"
@@ -671,7 +670,7 @@ func TestNewRouter_BodyLimit_U(t *testing.T) {
 			svc := authregister.NewMockS(ctrl)
 			if tc.wantLimit == 0 {
 				svc.EXPECT().Register(gomock.Any(), gomock.Any()).
-					Return(authshared.UserResource{}, apperror.New(apperror.CodeConflict, "taken", nil))
+					Return(apperror.New(apperror.CodeConflict, "taken", nil))
 			}
 			h := newMocks(ctrl).handlers()
 			h.Register = authregister.NewHandler(svc)

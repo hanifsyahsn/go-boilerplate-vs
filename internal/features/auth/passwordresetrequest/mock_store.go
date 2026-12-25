@@ -10,8 +10,7 @@ import (
 
 	gomock "github.com/golang/mock/gomock"
 	uuid "github.com/google/uuid"
-	sqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest/sqlc"
-	sqlc0 "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
+	sqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 )
 
 // MockQuerier is a mock of Querier interface.
@@ -38,7 +37,7 @@ func (m *MockQuerier) EXPECT() *MockQuerierMockRecorder {
 }
 
 // ConsumeAuthToken mocks base method.
-func (m *MockQuerier) ConsumeAuthToken(ctx context.Context, arg sqlc0.ConsumeAuthTokenParams) (int64, error) {
+func (m *MockQuerier) ConsumeAuthToken(ctx context.Context, arg sqlc.ConsumeAuthTokenParams) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ConsumeAuthToken", ctx, arg)
 	ret0, _ := ret[0].(int64)
@@ -53,7 +52,7 @@ func (mr *MockQuerierMockRecorder) ConsumeAuthToken(ctx, arg interface{}) *gomoc
 }
 
 // EndUserLoginChallenges mocks base method.
-func (m *MockQuerier) EndUserLoginChallenges(ctx context.Context, arg sqlc0.EndUserLoginChallengesParams) error {
+func (m *MockQuerier) EndUserLoginChallenges(ctx context.Context, arg sqlc.EndUserLoginChallengesParams) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "EndUserLoginChallenges", ctx, arg)
 	ret0, _ := ret[0].(error)
@@ -81,23 +80,23 @@ func (mr *MockQuerierMockRecorder) FoldEmail(ctx, email interface{}) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FoldEmail", reflect.TypeOf((*MockQuerier)(nil).FoldEmail), ctx, email)
 }
 
-// GetUserForPasswordReset mocks base method.
-func (m *MockQuerier) GetUserForPasswordReset(ctx context.Context, email string) (sqlc.GetUserForPasswordResetRow, error) {
+// GetUserByEmail mocks base method.
+func (m *MockQuerier) GetUserByEmail(ctx context.Context, email string) (sqlc.GetUserByEmailRow, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetUserForPasswordReset", ctx, email)
-	ret0, _ := ret[0].(sqlc.GetUserForPasswordResetRow)
+	ret := m.ctrl.Call(m, "GetUserByEmail", ctx, email)
+	ret0, _ := ret[0].(sqlc.GetUserByEmailRow)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// GetUserForPasswordReset indicates an expected call of GetUserForPasswordReset.
-func (mr *MockQuerierMockRecorder) GetUserForPasswordReset(ctx, email interface{}) *gomock.Call {
+// GetUserByEmail indicates an expected call of GetUserByEmail.
+func (mr *MockQuerierMockRecorder) GetUserByEmail(ctx, email interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetUserForPasswordReset", reflect.TypeOf((*MockQuerier)(nil).GetUserForPasswordReset), ctx, email)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetUserByEmail", reflect.TypeOf((*MockQuerier)(nil).GetUserByEmail), ctx, email)
 }
 
 // InsertAuthToken mocks base method.
-func (m *MockQuerier) InsertAuthToken(ctx context.Context, arg sqlc0.InsertAuthTokenParams) error {
+func (m *MockQuerier) InsertAuthToken(ctx context.Context, arg sqlc.InsertAuthTokenParams) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "InsertAuthToken", ctx, arg)
 	ret0, _ := ret[0].(error)
@@ -111,7 +110,7 @@ func (mr *MockQuerierMockRecorder) InsertAuthToken(ctx, arg interface{}) *gomock
 }
 
 // InsertRefreshToken mocks base method.
-func (m *MockQuerier) InsertRefreshToken(ctx context.Context, arg sqlc0.InsertRefreshTokenParams) error {
+func (m *MockQuerier) InsertRefreshToken(ctx context.Context, arg sqlc.InsertRefreshTokenParams) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "InsertRefreshToken", ctx, arg)
 	ret0, _ := ret[0].(error)
@@ -125,10 +124,10 @@ func (mr *MockQuerierMockRecorder) InsertRefreshToken(ctx, arg interface{}) *gom
 }
 
 // LockLoginChallenge mocks base method.
-func (m *MockQuerier) LockLoginChallenge(ctx context.Context, challengeTokenHash string) (sqlc0.LockLoginChallengeRow, error) {
+func (m *MockQuerier) LockLoginChallenge(ctx context.Context, challengeTokenHash string) (sqlc.LockLoginChallengeRow, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "LockLoginChallenge", ctx, challengeTokenHash)
-	ret0, _ := ret[0].(sqlc0.LockLoginChallengeRow)
+	ret0, _ := ret[0].(sqlc.LockLoginChallengeRow)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -154,7 +153,7 @@ func (mr *MockQuerierMockRecorder) LockSession(ctx, familyID interface{}) *gomoc
 }
 
 // LockUserSessions mocks base method.
-func (m *MockQuerier) LockUserSessions(ctx context.Context, arg sqlc0.LockUserSessionsParams) error {
+func (m *MockQuerier) LockUserSessions(ctx context.Context, arg sqlc.LockUserSessionsParams) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "LockUserSessions", ctx, arg)
 	ret0, _ := ret[0].(error)
@@ -168,7 +167,7 @@ func (mr *MockQuerierMockRecorder) LockUserSessions(ctx, arg interface{}) *gomoc
 }
 
 // RevokeSession mocks base method.
-func (m *MockQuerier) RevokeSession(ctx context.Context, arg sqlc0.RevokeSessionParams) (int64, error) {
+func (m *MockQuerier) RevokeSession(ctx context.Context, arg sqlc.RevokeSessionParams) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "RevokeSession", ctx, arg)
 	ret0, _ := ret[0].(int64)
@@ -183,7 +182,7 @@ func (mr *MockQuerierMockRecorder) RevokeSession(ctx, arg interface{}) *gomock.C
 }
 
 // RevokeUserSessions mocks base method.
-func (m *MockQuerier) RevokeUserSessions(ctx context.Context, arg sqlc0.RevokeUserSessionsParams) (int64, error) {
+func (m *MockQuerier) RevokeUserSessions(ctx context.Context, arg sqlc.RevokeUserSessionsParams) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "RevokeUserSessions", ctx, arg)
 	ret0, _ := ret[0].(int64)
@@ -198,7 +197,7 @@ func (mr *MockQuerierMockRecorder) RevokeUserSessions(ctx, arg interface{}) *gom
 }
 
 // SpendUnusedAuthTokens mocks base method.
-func (m *MockQuerier) SpendUnusedAuthTokens(ctx context.Context, arg sqlc0.SpendUnusedAuthTokensParams) error {
+func (m *MockQuerier) SpendUnusedAuthTokens(ctx context.Context, arg sqlc.SpendUnusedAuthTokensParams) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SpendUnusedAuthTokens", ctx, arg)
 	ret0, _ := ret[0].(error)
@@ -212,7 +211,7 @@ func (mr *MockQuerierMockRecorder) SpendUnusedAuthTokens(ctx, arg interface{}) *
 }
 
 // StartSession mocks base method.
-func (m *MockQuerier) StartSession(ctx context.Context, arg sqlc0.StartSessionParams) error {
+func (m *MockQuerier) StartSession(ctx context.Context, arg sqlc.StartSessionParams) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "StartSession", ctx, arg)
 	ret0, _ := ret[0].(error)

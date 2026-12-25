@@ -99,6 +99,12 @@ func TestEmails_U(t *testing.T) {
 			got: VerifyEmail("https://app.example.com", "jane@example.com", "tok"),
 			want: mailer.Message{To: "jane@example.com", Subject: "Verify your email",
 				Text: "Open this link within 24 hours to verify your email:\n\nhttps://app.example.com/verify-email?token=tok"}},
+		{name: "the register notice to an email that already has an account points to the front end, with no token",
+			got: AccountExistsEmail("https://app.example.com", "jane@example.com"),
+			want: mailer.Message{To: "jane@example.com", Subject: "You already have an account",
+				Text: "Someone tried to create an account with this email, but it already has one. Sign in here:\n\n" +
+					"https://app.example.com\n\nIf you've forgotten your password, choose \"Forgot password\" there to set a new one. " +
+					"If it wasn't you, ignore this email; your account stays as it is."}},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -25,6 +25,13 @@ VALUES ($1, $2, $3, $4, $5);
 -- Go's), which would split one account's count across two keys.
 SELECT lower(sqlc.arg(email)::varchar)::varchar AS folded;
 
+-- name: GetUserByEmail :one
+-- The account an email notice goes to (a reset link, the register notice),
+-- matched on email ignoring case the way users_email_lower_key keeps it unique.
+SELECT id, email, is_active
+FROM users
+WHERE lower(email) = lower(sqlc.arg(email)::varchar);
+
 -- name: LockSession :exec
 -- Locks a session row before its tokens are revoked (EndSession). Every path
 -- that touches a session and its tokens locks the session row first, so a

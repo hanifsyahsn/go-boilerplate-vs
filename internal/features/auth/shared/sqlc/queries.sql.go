@@ -74,6 +74,27 @@ func (q *Queries) FoldEmail(ctx context.Context, email string) (string, error) {
 	return folded, err
 }
 
+const getUserByEmail = `-- name: GetUserByEmail :one
+SELECT id, email, is_active
+FROM users
+WHERE lower(email) = lower($1::varchar)
+`
+
+type GetUserByEmailRow struct {
+	ID       int64  `json:"id"`
+	Email    string `json:"email"`
+	IsActive bool   `json:"is_active"`
+}
+
+// The account an email notice goes to (a reset link, the register notice),
+// matched on email ignoring case the way users_email_lower_key keeps it unique.
+func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error) {
+	row := q.db.QueryRowContext(ctx, getUserByEmail, email)
+	var i GetUserByEmailRow
+	err := row.Scan(&i.ID, &i.Email, &i.IsActive)
+	return i, err
+}
+
 const insertAuthToken = `-- name: InsertAuthToken :exec
 INSERT INTO auth_tokens (purpose, user_id, token_hash, expires_at)
 VALUES ($1, $2, $3, $4)

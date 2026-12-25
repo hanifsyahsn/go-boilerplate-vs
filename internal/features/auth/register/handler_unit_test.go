@@ -9,7 +9,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
-	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
 	"github.com/stretchr/testify/require"
@@ -23,6 +22,7 @@ func TestHandler_Register_U(t *testing.T) {
 
 	testCases := []struct {
 		name          string
+		query         string
 		body          string
 		stub          func(s *MockS)
 		wantCode      int
@@ -30,15 +30,15 @@ func TestHandler_Register_U(t *testing.T) {
 		wantNotInBody []string
 	}{
 		{
-			name: "created: the account, never the password",
+			name: "accepted: a meta-only document with the one message, no account resource, never the password",
 			body: valid,
 			stub: func(s *MockS) {
 				s.EXPECT().Register(gomock.Any(), Request{Name: "Jane", Email: "jane@example.com", Password: "Passw0rd!"}).
-					Return(authshared.UserResource{ID: "1", Name: "Jane", Email: "jane@example.com", Role: "user"}, nil)
+					Return(nil)
 			},
-			wantCode:      http.StatusCreated,
-			wantInBody:    []string{`"type":"users"`, `"role":"user"`},
-			wantNotInBody: []string{"Passw0rd!"},
+			wantCode:      http.StatusAccepted,
+			wantInBody:    []string{`{"jsonapi":{"version":"1.1"},"meta":{"message":"` + AcceptedMessage + `"},"links":{"self":"/api/auth/register"}}`},
+			wantNotInBody: []string{"Passw0rd!", `"data"`, `"type":"users"`},
 		},
 		{
 			name:       "an invalid email points at it",
@@ -67,18 +67,18 @@ func TestHandler_Register_U(t *testing.T) {
 			body: doc(`{"name":"Jane","email":"jane@example.com","password":"` + strings.Repeat("é", 8) + `"}`),
 			stub: func(s *MockS) {
 				s.EXPECT().Register(gomock.Any(), Request{Name: "Jane", Email: "jane@example.com", Password: strings.Repeat("é", 8)}).
-					Return(authshared.UserResource{ID: "1", Name: "Jane", Email: "jane@example.com", Role: "user"}, nil)
+					Return(nil)
 			},
-			wantCode: http.StatusCreated,
+			wantCode: http.StatusAccepted,
 		},
 		{
 			name: "a 72-byte password (72 plain letters) is accepted",
 			body: doc(`{"name":"Jane","email":"jane@example.com","password":"` + strings.Repeat("a", 72) + `"}`),
 			stub: func(s *MockS) {
 				s.EXPECT().Register(gomock.Any(), Request{Name: "Jane", Email: "jane@example.com", Password: strings.Repeat("a", 72)}).
-					Return(authshared.UserResource{ID: "1", Name: "Jane", Email: "jane@example.com", Role: "user"}, nil)
+					Return(nil)
 			},
-			wantCode: http.StatusCreated,
+			wantCode: http.StatusAccepted,
 		},
 		{
 			name:     "a 73-byte password is a 422 before the service",
@@ -93,9 +93,9 @@ func TestHandler_Register_U(t *testing.T) {
 			body: doc(`{"name":"Jane","email":"jane@example.com","password":"` + strings.Repeat("e\u0301", 36) + `"}`),
 			stub: func(s *MockS) {
 				s.EXPECT().Register(gomock.Any(), Request{Name: "Jane", Email: "jane@example.com", Password: strings.Repeat("e\u0301", 36)}).
-					Return(authshared.UserResource{ID: "1", Name: "Jane", Email: "jane@example.com", Role: "user"}, nil)
+					Return(nil)
 			},
-			wantCode: http.StatusCreated,
+			wantCode: http.StatusAccepted,
 		},
 		{
 			name:     "13 क़ (39 bytes as sent, 78 in NFC) are a 422, never reaching bcrypt's 500",
@@ -136,9 +136,9 @@ func TestHandler_Register_U(t *testing.T) {
 			stub: func(s *MockS) {
 				s.EXPECT().Register(gomock.Any(), Request{Name: "Jane", Email: "jane@example.com",
 					Password: "Passw0rd\u2764\ufe0f\U0001f468\u200d\U0001f469\u200d\U0001f467"}).
-					Return(authshared.UserResource{ID: "1", Name: "Jane", Email: "jane@example.com", Role: "user"}, nil)
+					Return(nil)
 			},
-			wantCode: http.StatusCreated,
+			wantCode: http.StatusAccepted,
 		},
 		{
 			name:       "the role can't be chosen: 403",
@@ -154,20 +154,28 @@ func TestHandler_Register_U(t *testing.T) {
 			wantCode: http.StatusConflict,
 		},
 		{
-			name: "a taken email",
+			name: "the service's 422 (a reserved .test email) passes through with its pointer",
 			body: valid,
 			stub: func(s *MockS) {
 				s.EXPECT().Register(gomock.Any(), gomock.Any()).
-					Return(authshared.UserResource{}, apperror.New(apperror.CodeConflict, "That email is already registered.", nil))
+					Return(apperror.New(apperror.CodeUnprocessableEntity, ReservedEmailMessage, nil).WithPointer("/data/attributes/email"))
 			},
-			wantCode:   http.StatusConflict,
-			wantInBody: []string{"That email is already registered."},
+			wantCode:   http.StatusUnprocessableEntity,
+			wantInBody: []string{ReservedEmailMessage, `"pointer":"/data/attributes/email"`},
+		},
+		{
+			name:       "a sparse fieldset is a 400 before the service: the answer has no resource to trim",
+			query:      "?fields[users]=name",
+			body:       valid,
+			stub:       func(s *MockS) {},
+			wantCode:   http.StatusBadRequest,
+			wantInBody: []string{`"parameter":"fields[users]"`},
 		},
 		{
 			name: "service generic error",
 			body: valid,
 			stub: func(s *MockS) {
-				s.EXPECT().Register(gomock.Any(), gomock.Any()).Return(authshared.UserResource{}, errors.New("boom"))
+				s.EXPECT().Register(gomock.Any(), gomock.Any()).Return(errors.New("boom"))
 			},
 			wantCode: http.StatusInternalServerError,
 		},
@@ -182,7 +190,7 @@ func TestHandler_Register_U(t *testing.T) {
 			r := gin.New()
 			Route(r.Group("/api"), NewHandler(svc))
 
-			req := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(tc.body))
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/register"+tc.query, strings.NewReader(tc.body))
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 

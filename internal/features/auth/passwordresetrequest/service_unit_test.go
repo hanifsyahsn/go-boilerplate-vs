@@ -13,7 +13,6 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/authsharedtest"
 
 	"github.com/golang/mock/gomock"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordresetrequest/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
@@ -38,20 +37,20 @@ func (*stubLimiter) Reset(context.Context, string) error  { return nil }
 func (*stubLimiter) Return(context.Context, string) error { return nil }
 
 func TestService_Request_U(t *testing.T) {
-	active := sqlc.GetUserForPasswordResetRow{ID: 7, Email: "Jane@example.com", IsActive: true}
+	active := authsharedsqlc.GetUserByEmailRow{ID: 7, Email: "Jane@example.com", IsActive: true}
 
 	testCases := []struct {
 		name      string
 		limiter   *stubLimiter
-		stub      func(q *sqlc.MockQuerier, tq *MockQuerier)
+		stub      func(q *authsharedsqlc.MockQuerier, tq *MockQuerier)
 		wantEmail bool
 		wantLog   string // a log record with this message
 	}{
 		{
 			name:    "an active account: a reset token issued (earlier ones spent) and one email to its address with the link",
 			limiter: &stubLimiter{allowed: true},
-			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
-				q.EXPECT().GetUserForPasswordReset(gomock.Any(), "Jane@Example.com").Return(active, nil) // trimmed; SQL ignores case
+			stub: func(q *authsharedsqlc.MockQuerier, tq *MockQuerier) {
+				q.EXPECT().GetUserByEmail(gomock.Any(), "Jane@Example.com").Return(active, nil) // trimmed; SQL ignores case
 				tq.EXPECT().SpendUnusedAuthTokens(gomock.Any(), gomock.Any()).Return(nil)
 				tq.EXPECT().InsertAuthToken(gomock.Any(), gomock.Any()).Return(nil)
 			},
@@ -60,43 +59,43 @@ func TestService_Request_U(t *testing.T) {
 		{
 			name:    "an unknown email: nothing sent, the same answer",
 			limiter: &stubLimiter{allowed: true},
-			stub: func(q *sqlc.MockQuerier, _ *MockQuerier) {
-				q.EXPECT().GetUserForPasswordReset(gomock.Any(), gomock.Any()).Return(sqlc.GetUserForPasswordResetRow{}, sql.ErrNoRows)
+			stub: func(q *authsharedsqlc.MockQuerier, _ *MockQuerier) {
+				q.EXPECT().GetUserByEmail(gomock.Any(), gomock.Any()).Return(authsharedsqlc.GetUserByEmailRow{}, sql.ErrNoRows)
 			},
 		},
 		{
 			name:    "an inactive account: nothing sent, the same answer",
 			limiter: &stubLimiter{allowed: true},
-			stub: func(q *sqlc.MockQuerier, _ *MockQuerier) {
-				q.EXPECT().GetUserForPasswordReset(gomock.Any(), gomock.Any()).
-					Return(sqlc.GetUserForPasswordResetRow{ID: 7, Email: "jane@example.com"}, nil)
+			stub: func(q *authsharedsqlc.MockQuerier, _ *MockQuerier) {
+				q.EXPECT().GetUserByEmail(gomock.Any(), gomock.Any()).
+					Return(authsharedsqlc.GetUserByEmailRow{ID: 7, Email: "jane@example.com"}, nil)
 			},
 		},
 		{
 			name:    "the recipient's limit reached: nothing looked up or sent, a warning without the address",
 			limiter: &stubLimiter{allowed: false},
-			stub:    func(*sqlc.MockQuerier, *MockQuerier) {},
+			stub:    func(*authsharedsqlc.MockQuerier, *MockQuerier) {},
 			wantLog: "password reset: recipient limit reached",
 		},
 		{
 			name:    "a limiter error: nothing sent (never an uncounted email), logged, the same answer",
 			limiter: &stubLimiter{err: errors.New("store down")},
-			stub:    func(*sqlc.MockQuerier, *MockQuerier) {},
+			stub:    func(*authsharedsqlc.MockQuerier, *MockQuerier) {},
 			wantLog: "password reset: recipient limit failed",
 		},
 		{
 			name:    "a lookup error: nothing sent, logged without the address (the caller already had its 202)",
 			limiter: &stubLimiter{allowed: true},
-			stub: func(q *sqlc.MockQuerier, _ *MockQuerier) {
-				q.EXPECT().GetUserForPasswordReset(gomock.Any(), gomock.Any()).Return(sqlc.GetUserForPasswordResetRow{}, sql.ErrConnDone)
+			stub: func(q *authsharedsqlc.MockQuerier, _ *MockQuerier) {
+				q.EXPECT().GetUserByEmail(gomock.Any(), gomock.Any()).Return(authsharedsqlc.GetUserByEmailRow{}, sql.ErrConnDone)
 			},
 			wantLog: "password reset: lookup failed",
 		},
 		{
 			name:    "an issuing error: nothing sent, logged with the recipient's id, never the address",
 			limiter: &stubLimiter{allowed: true},
-			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
-				q.EXPECT().GetUserForPasswordReset(gomock.Any(), gomock.Any()).Return(active, nil)
+			stub: func(q *authsharedsqlc.MockQuerier, tq *MockQuerier) {
+				q.EXPECT().GetUserByEmail(gomock.Any(), gomock.Any()).Return(active, nil)
 				tq.EXPECT().SpendUnusedAuthTokens(gomock.Any(), gomock.Any()).Return(sql.ErrConnDone)
 			},
 			wantLog: "password reset: issue token failed",
@@ -113,7 +112,7 @@ func TestService_Request_U(t *testing.T) {
 			defer slog.SetDefault(prev)
 
 			ctrl := gomock.NewController(t)
-			q := sqlc.NewMockQuerier(ctrl)
+			q := authsharedtest.FoldingQuerier(ctrl)
 			tq := NewMockQuerier(ctrl)
 			tc.stub(q, tq)
 			store := NewMockStoreI(ctrl)
@@ -123,7 +122,7 @@ func TestService_Request_U(t *testing.T) {
 			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
 				Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
 
-			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), store, tc.limiter, emailer)
+			svc := NewService(q, store, tc.limiter, emailer)
 			svc.(*service).now = func() time.Time { return time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC) }
 			svc.Request(context.Background(), Request{Email: "  Jane@Example.com "})
 
@@ -152,17 +151,17 @@ func TestService_Request_U(t *testing.T) {
 // same time to answer. The work runs later, on a context detached from the
 // request (it keeps the request id, outlives its cancellation).
 func TestService_Request_AnswersBeforeWork_U(t *testing.T) {
-	active := sqlc.GetUserForPasswordResetRow{ID: 7, Email: "jane@example.com", IsActive: true}
+	active := authsharedsqlc.GetUserByEmailRow{ID: 7, Email: "jane@example.com", IsActive: true}
 
 	testCases := []struct {
 		name      string
-		stub      func(q *sqlc.MockQuerier, tq *MockQuerier)
+		stub      func(q *authsharedsqlc.MockQuerier, tq *MockQuerier)
 		wantEmail bool
 	}{
 		{
 			name: "a known email: nothing is touched before the answer; the link goes out afterwards",
-			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
-				q.EXPECT().GetUserForPasswordReset(gomock.Any(), "jane@example.com").Return(active, nil)
+			stub: func(q *authsharedsqlc.MockQuerier, tq *MockQuerier) {
+				q.EXPECT().GetUserByEmail(gomock.Any(), "jane@example.com").Return(active, nil)
 				tq.EXPECT().SpendUnusedAuthTokens(gomock.Any(), gomock.Any()).Return(nil)
 				tq.EXPECT().InsertAuthToken(gomock.Any(), gomock.Any()).Return(nil)
 			},
@@ -170,15 +169,15 @@ func TestService_Request_AnswersBeforeWork_U(t *testing.T) {
 		},
 		{
 			name: "an unknown email: the same: nothing touched before the answer, nothing sent afterwards",
-			stub: func(q *sqlc.MockQuerier, _ *MockQuerier) {
-				q.EXPECT().GetUserForPasswordReset(gomock.Any(), "jane@example.com").Return(sqlc.GetUserForPasswordResetRow{}, sql.ErrNoRows)
+			stub: func(q *authsharedsqlc.MockQuerier, _ *MockQuerier) {
+				q.EXPECT().GetUserByEmail(gomock.Any(), "jane@example.com").Return(authsharedsqlc.GetUserByEmailRow{}, sql.ErrNoRows)
 			},
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			q := sqlc.NewMockQuerier(ctrl)
+			q := authsharedtest.FoldingQuerier(ctrl)
 			tq := NewMockQuerier(ctrl)
 			store := NewMockStoreI(ctrl)
 			limiter := &stubLimiter{allowed: true}
@@ -196,7 +195,7 @@ func TestService_Request_AnswersBeforeWork_U(t *testing.T) {
 				}}
 
 			reqCtx, cancel := context.WithCancel(requestid.With(context.Background(), "req-1"))
-			NewService(q, authsharedtest.FoldingQuerier(ctrl), store, limiter, emailer).Request(reqCtx, Request{Email: "jane@example.com"})
+			NewService(q, store, limiter, emailer).Request(reqCtx, Request{Email: "jane@example.com"})
 			cancel() // the request is over
 
 			// Answered: no limit taken, no lookup, no write, nothing sent (the
@@ -244,17 +243,16 @@ func TestService_Request_FoldEmail_U(t *testing.T) {
 			defer slog.SetDefault(prev)
 
 			ctrl := gomock.NewController(t)
-			q := sqlc.NewMockQuerier(ctrl)
 			sq := authsharedsqlc.NewMockQuerier(ctrl)
 			sq.EXPECT().FoldEmail(gomock.Any(), "ꟜJane@example.com").Return(tc.folded, tc.foldErr)
 			if tc.foldErr == nil {
-				q.EXPECT().GetUserForPasswordReset(gomock.Any(), gomock.Any()).Return(sqlc.GetUserForPasswordResetRow{}, sql.ErrNoRows)
+				sq.EXPECT().GetUserByEmail(gomock.Any(), gomock.Any()).Return(authsharedsqlc.GetUserByEmailRow{}, sql.ErrNoRows)
 			}
 			limiter := &stubLimiter{allowed: true}
 			fake := &mailer.Fake{}
 			emailer := authshared.Emailer{Mailer: fake, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
 
-			NewService(q, sq, NewMockStoreI(ctrl), limiter, emailer).Request(context.Background(), Request{Email: " ꟜJane@example.com "})
+			NewService(sq, NewMockStoreI(ctrl), limiter, emailer).Request(context.Background(), Request{Email: " ꟜJane@example.com "})
 
 			require.Equal(t, tc.wantKey, limiter.keys)
 			require.Empty(t, fake.Sent())

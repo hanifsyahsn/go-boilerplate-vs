@@ -18,10 +18,10 @@ const UsersRT = "users"
 const SessionsRT = "sessions"
 
 // UserQuery is the query support of the endpoints answering with the
-// account (register, login): sparse fieldsets on it.
+// account (the login code verification): sparse fieldsets on it.
 var UserQuery = jsonapi.QuerySpec{Fields: map[string]any{UsersRT: UserResource{}}}
 
-// UserResource is the account login / register answer with.
+// UserResource is the account the login code verification answers with.
 type UserResource struct {
 	ID    string `json:"id" jsonapi:"id"`
 	Name  string `json:"name"`
