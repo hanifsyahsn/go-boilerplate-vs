@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -116,6 +117,146 @@ func TestTelegram_U(t *testing.T) {
 					"[production] go_boilerplate_vs — ERROR: other\nx",
 					"[production] go_boilerplate_vs — ERROR: panic\nagain\n(3 more since)",
 				}, srv.texts())
+			}},
+		{name: "a title held back and quiet for 5 min gets a closing alert with the count and the latest level, then goes out at once again", status: 200,
+			run: func(t *testing.T, tg *Telegram, srv *telegramServer, clock *time.Time, _ *syncBuffer) {
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				tg.Notify(context.Background(), Alert{Level: LevelWarn, Title: "panic", Text: "boom"})
+				*clock = clock.Add(5 * time.Minute)
+				require.Equal(t, []Alert{{Level: LevelWarn, Title: "panic", Text: "(2 more in the 5 min after the last one)"}}, tg.prune())
+				require.Empty(t, tg.lastSent)
+				require.Empty(t, tg.suppressed)
+				require.Empty(t, tg.prune(), "the count is reported once")
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "again"})
+				drain(tg)
+				require.Equal(t, []string{
+					"[production] go_boilerplate_vs — ERROR: panic\nboom",
+					"[production] go_boilerplate_vs — ERROR: panic\nagain",
+				}, srv.texts(), "no (N more since): the count already went out")
+			}},
+		{name: "titles sent once and quiet for 5 min are forgotten without a message (subject titles don't pile up)", status: 200,
+			run: func(t *testing.T, tg *Telegram, _ *telegramServer, clock *time.Time, _ *syncBuffer) {
+				tg.queue = make(chan Alert, 200)
+				for i := range 150 {
+					tg.Notify(context.Background(), Alert{Level: LevelWarn, Title: fmt.Sprintf("security: unauthorized_ip 10.0.0.%d", i)})
+				}
+				require.Len(t, tg.lastSent, 150)
+				*clock = clock.Add(5 * time.Minute)
+				require.Empty(t, tg.prune())
+				require.Empty(t, tg.lastSent)
+				require.Empty(t, tg.suppressed)
+			}},
+		{name: "a title still inside its window is kept with its count, which the next one after the window carries", status: 200,
+			run: func(t *testing.T, tg *Telegram, srv *telegramServer, clock *time.Time, _ *syncBuffer) {
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				*clock = clock.Add(5*time.Minute - time.Second)
+				require.Empty(t, tg.prune())
+				require.Len(t, tg.lastSent, 1)
+				*clock = clock.Add(time.Second)
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "again"})
+				drain(tg)
+				require.Equal(t, "[production] go_boilerplate_vs — ERROR: panic\nagain\n(1 more since)", srv.texts()[1])
+			}},
+		{name: "several titles: closing alerts only for the ones past their window, sorted by title", status: 200,
+			run: func(t *testing.T, tg *Telegram, _ *telegramServer, clock *time.Time, _ *syncBuffer) {
+				for _, title := range []string{"b", "b", "a", "a", "a", "quiet"} {
+					tg.Notify(context.Background(), Alert{Level: LevelError, Title: title})
+				}
+				*clock = clock.Add(3 * time.Minute)
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "late"})
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "late"})
+				*clock = clock.Add(2 * time.Minute)
+				require.Equal(t, []Alert{
+					{Level: LevelError, Title: "a", Text: "(2 more in the 5 min after the last one)"},
+					{Level: LevelError, Title: "b", Text: "(1 more in the 5 min after the last one)"},
+				}, tg.prune())
+				require.Equal(t, map[string]held{"late": {n: 1, level: LevelError}}, tg.suppressed)
+				require.Len(t, tg.lastSent, 1)
+			}},
+		{name: "Run sends the closing alert on its own tick", status: 200,
+			run: func(t *testing.T, tg *Telegram, srv *telegramServer, clock *time.Time, _ *syncBuffer) {
+				tg.pruneEvery = 5 * time.Millisecond
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				*clock = clock.Add(5 * time.Minute) // before Run starts: the clock isn't written while it reads
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan struct{})
+				go func() { tg.Run(ctx); close(done) }()
+				require.Eventually(t, func() bool { return len(srv.texts()) == 2 }, 2*time.Second, 5*time.Millisecond)
+				cancel()
+				<-done
+				require.Equal(t, []string{
+					"[production] go_boilerplate_vs — ERROR: panic\nboom",
+					"[production] go_boilerplate_vs — ERROR: panic\n(1 more in the 5 min after the last one)",
+				}, srv.texts())
+			}},
+		{name: "a closing alert waits behind the alerts already queued (never ahead of the one it counts after)", status: 200,
+			run: func(t *testing.T, tg *Telegram, srv *telegramServer, clock *time.Time, _ *syncBuffer) {
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				*clock = clock.Add(5 * time.Minute)
+				tg.queueClosing(context.Background())
+				drain(tg)
+				require.Equal(t, []string{
+					"[production] go_boilerplate_vs — ERROR: panic\nboom",
+					"[production] go_boilerplate_vs — ERROR: panic\n(1 more in the 5 min after the last one)",
+				}, srv.texts())
+			}},
+		{name: "closing alerts obey the queue cap: a full queue drops them, logged, and the titles are still forgotten", status: 200,
+			run: func(t *testing.T, tg *Telegram, srv *telegramServer, clock *time.Time, logs *syncBuffer) {
+				tg.queue = make(chan Alert, 2)
+				for _, title := range []string{"a", "a", "b", "b"} {
+					tg.Notify(context.Background(), Alert{Level: LevelError, Title: title, Text: "x"})
+				}
+				*clock = clock.Add(5 * time.Minute)
+				tg.queueClosing(context.Background())
+				require.Empty(t, tg.lastSent)
+				require.Empty(t, tg.suppressed)
+				drain(tg)
+				require.Equal(t, []string{
+					"[production] go_boilerplate_vs — ERROR: a\nx",
+					"[production] go_boilerplate_vs — ERROR: b\nx",
+				}, srv.texts())
+				require.Contains(t, logs.String(), `"msg":"notifier: queue full, alert dropped","title":"a"`)
+				require.Contains(t, logs.String(), `"msg":"notifier: queue full, alert dropped","title":"b"`)
+			}},
+		{name: "once shutdown has started no closing alert is queued; held-back counts still waiting are not sent", status: 200,
+			run: func(t *testing.T, tg *Telegram, srv *telegramServer, clock *time.Time, _ *syncBuffer) {
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+				*clock = clock.Add(5 * time.Minute)
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				tg.queueClosing(ctx)
+				require.Len(t, tg.queue, 1, "only the alert sent before")
+				require.Equal(t, map[string]held{"panic": {n: 1, level: LevelError}}, tg.suppressed)
+				tg.pruneEvery = time.Millisecond
+				tg.Run(ctx)
+				require.Equal(t, []string{"[production] go_boilerplate_vs — ERROR: panic\nboom"}, srv.texts())
+			}},
+		{name: "Notify from many goroutines while Run prunes: one message, every other alert counted", status: 200,
+			run: func(t *testing.T, tg *Telegram, srv *telegramServer, _ *time.Time, _ *syncBuffer) {
+				tg.now = time.Now // the test's clock var isn't safe across goroutines
+				tg.pruneEvery = time.Millisecond
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan struct{})
+				go func() { tg.Run(ctx); close(done) }()
+				var wg sync.WaitGroup
+				for range 8 {
+					wg.Go(func() {
+						for range 50 {
+							tg.Notify(context.Background(), Alert{Level: LevelError, Title: "panic", Text: "boom"})
+							time.Sleep(50 * time.Microsecond) // let ticks land between them
+						}
+					})
+				}
+				wg.Wait()
+				cancel()
+				<-done
+				require.Equal(t, []string{"[production] go_boilerplate_vs — ERROR: panic\nboom"}, srv.texts())
+				require.Equal(t, 399, tg.suppressed["panic"].n)
 			}},
 		{name: "a full queue drops the alert and logs it", status: 200,
 			run: func(t *testing.T, tg *Telegram, srv *telegramServer, _ *time.Time, logs *syncBuffer) {

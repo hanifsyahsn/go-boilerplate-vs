@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,8 +53,11 @@ const (
 	// queueSize alerts wait for the sender; past it they are dropped.
 	queueSize = 100
 	// dedupeWindow sends one alert per title at most this often; the ones in
-	// between are counted into the next one.
+	// between are counted into the next one, or into a closing alert once the
+	// window has passed (prune).
 	dedupeWindow = 5 * time.Minute
+	// pruneEvery is how often Run forgets the titles whose window has passed.
+	pruneEvery = time.Minute
 	// sendTimeout bounds one Telegram call.
 	sendTimeout = 5 * time.Second
 	// defaultAPIBase is Telegram's Bot API.
@@ -70,13 +74,24 @@ type Telegram struct {
 	queue  chan Alert
 	client *http.Client
 
+	// mu guards lastSent and suppressed. An entry lives one dedupeWindow
+	// after its title was last sent; prune removes it, so titles that carry a
+	// subject (an IP, a user id) don't pile up over the uptime.
 	mu         sync.Mutex
 	lastSent   map[string]time.Time
-	suppressed map[string]int
+	suppressed map[string]held
 
 	// Seams for tests.
-	apiBase string
-	now     func() time.Time
+	apiBase    string
+	now        func() time.Time
+	pruneEvery time.Duration
+}
+
+// held counts the alerts of one title held back since it was last sent; level
+// is the latest one's.
+type held struct {
+	n     int
+	level Level
 }
 
 // NewTelegram builds the notifier; environment and service head every
@@ -87,30 +102,36 @@ func NewTelegram(botToken, chatID, environment, service string) *Telegram {
 		queue:      make(chan Alert, queueSize),
 		client:     &http.Client{Timeout: sendTimeout},
 		lastSent:   map[string]time.Time{},
-		suppressed: map[string]int{},
+		suppressed: map[string]held{},
 		apiBase:    defaultAPIBase,
 		now:        time.Now,
+		pruneEvery: pruneEvery,
 	}
 }
 
 // Notify queues a for the sender. The same title is sent at most once per
 // dedupeWindow: the ones in between are counted and the next one sent says
-// "(N more since)". A full queue drops the alert (logged).
+// "(N more since)" — or, when none comes within the window, Run sends a
+// closing alert with the count (prune). A full queue drops the alert (logged).
 func (t *Telegram) Notify(ctx context.Context, a Alert) {
 	t.mu.Lock()
 	now := t.now()
 	if last, ok := t.lastSent[a.Title]; ok && now.Sub(last) < dedupeWindow {
-		t.suppressed[a.Title]++
+		t.suppressed[a.Title] = held{n: t.suppressed[a.Title].n + 1, level: a.Level}
 		t.mu.Unlock()
 		return
 	}
 	t.lastSent[a.Title] = now
-	if n := t.suppressed[a.Title]; n > 0 {
-		a.Text += fmt.Sprintf("\n(%d more since)", n)
+	if h := t.suppressed[a.Title]; h.n > 0 {
+		a.Text += fmt.Sprintf("\n(%d more since)", h.n)
 		delete(t.suppressed, a.Title)
 	}
 	t.mu.Unlock()
+	t.enqueue(ctx, a)
+}
 
+// enqueue hands a to the sender without blocking; a full queue drops it.
+func (t *Telegram) enqueue(ctx context.Context, a Alert) {
 	select {
 	case t.queue <- a:
 	default:
@@ -120,13 +141,19 @@ func (t *Telegram) Notify(ctx context.Context, a Alert) {
 
 // Run sends queued alerts until ctx is done, then sends what is still queued
 // and returns. Each send outlives a cancel (an alert raised during shutdown
-// is still delivered), bounded by the client's timeout.
+// is still delivered), bounded by the client's timeout. Every pruneEvery,
+// while ctx is live, it queues the closing alerts of prune behind the alerts
+// already waiting (one queue: its cap and its order hold for them too).
 func (t *Telegram) Run(ctx context.Context) {
 	sendCtx := context.WithoutCancel(ctx)
+	tick := time.NewTicker(t.pruneEvery)
+	defer tick.Stop()
 	for {
 		select {
 		case a := <-t.queue:
 			t.send(sendCtx, a)
+		case <-tick.C:
+			t.queueClosing(ctx)
 		case <-ctx.Done():
 			for {
 				select {
@@ -138,6 +165,42 @@ func (t *Telegram) Run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// queueClosing queues the closing alerts of prune behind the waiting ones.
+// Once ctx is done it does nothing: shutdown drains the queue, and held-back
+// counts stay unsent (decision 0011).
+func (t *Telegram) queueClosing(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	for _, a := range t.prune() {
+		t.enqueue(ctx, a)
+	}
+}
+
+// prune forgets every title last sent at least dedupeWindow ago, so the next
+// alert with it goes out at once. A title with alerts held back since is not
+// forgotten silently: it returns one closing alert with their count, under the
+// same title and the latest one's level.
+func (t *Telegram) prune() []Alert {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	var closing []Alert
+	for title, last := range t.lastSent {
+		if now.Sub(last) < dedupeWindow {
+			continue
+		}
+		if h := t.suppressed[title]; h.n > 0 {
+			closing = append(closing, Alert{Level: h.level, Title: title,
+				Text: fmt.Sprintf("(%d more in the %d min after the last one)", h.n, int(dedupeWindow.Minutes()))})
+		}
+		delete(t.lastSent, title)
+		delete(t.suppressed, title)
+	}
+	slices.SortFunc(closing, func(x, y Alert) int { return strings.Compare(x.Title, y.Title) })
+	return closing
 }
 
 // message is the alert as Telegram shows it (plain text, no parse_mode).

@@ -19,7 +19,7 @@ discussion, open points marked in the file.
 | [0008](0008-api-activity-log.md) | API activity log | built |
 | [0009](0009-cors.md) | CORS allowlist | built |
 | [0010](0010-api-key.md) | API-key middleware for service-to-service calls | built (not mounted) |
-| [0011](0011-ops-notifier.md) | Ops alerts through a `Notifier` interface (Telegram first) | built |
+| [0011](0011-ops-notifier.md) | Ops alerts through a `Notifier` interface (Telegram first); amended 2026-12-26: a title's dedupe entry is forgotten after its window, its held-back count sent as a closing alert | built |
 | [0012](0012-patterns-in-slice-patterns.md) | Recurring patterns go into `slice-patterns.md` | accepted |
 | [0013](0013-lint.md) | Lint: staticcheck + golangci-lint (`make lint`) | built |
 | [0014](0014-after-coding-check.md) | After coding: `make check` (gofmt, go vet, lint, go test), humans and AI | built |

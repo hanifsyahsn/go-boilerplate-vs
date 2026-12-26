@@ -85,7 +85,11 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   never blocks and never errors. `NewTelegram(token, chatID, environment, service)` when `TELEGRAM_BOT_TOKEN` +
   `TELEGRAM_CHAT_ID` are set (both or neither), else `NewNoop()`. Telegram: a 100-alert queue sent by `Run` on its own ctx + group in
   main, stopped after the background group so a job's last alert still goes out (full → dropped, warn `notifier: queue full, alert dropped`); **one alert per `Title`
-  per 5 min**, the held-back ones counted into the next ("(N more since)"); plain text `"[env] service — LEVEL:
+  per 5 min**, the held-back ones counted into the next ("(N more since)"); every minute `Run` forgets a title
+  last sent 5 min ago or more (so subject titles don't pile up), queuing first, if any were held back, one
+  closing alert with the count ("(N more in the 5 min after the last one)", same title, the latest level) on the
+  same queue — behind the waiting alerts, under its cap — and none once shutdown has started (decision 0011,
+  amended 2026-12-26); plain text `"[env] service — LEVEL:
   Title\nText"` (+ `request_id`), no link preview, 5 s timeout. **The bot token never reaches a log**: a send
   failure is `notifier: send failed` with `status` and the error with the token replaced by `***` (a
   `*url.Error` carries the URL, which carries the token).
