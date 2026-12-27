@@ -114,12 +114,13 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   comparison** (refused → 429, error → 500); a wrong code is counted on the row (`CountWrongLoginCode`, the 5th
   ends it `too_many_attempts` → 422 `invalid_challenge` "Too many wrong codes…", else 422 `wrong_code` on
   `/data/attributes/code`) and the tx **commits** the count; the right code → user read (inactive → 401
-  `account_inactive`, nothing changes), `EndLoginChallenge(verified)`, `MarkEmailVerified` (`COALESCE`-like:
-  only an unverified row), then the session exactly as login used to (token pair, `StartSession` with the
+  `account_inactive`, nothing changes), `EndLoginChallenge(verified)`, `MarkEmailVerifiedIfUnverified` (updates
+  and locks only a row not yet verified; the email link's `MarkEmailVerified` keeps the first time with
+  `COALESCE` instead), then the session exactly as login used to (token pair, `StartSession` with the
   challenge's `trust_device`, untrusted capped) → 200 with both cookies, the account as `data`, the tokens
   under `meta`. Limiter give-backs (on `context.WithoutCancel`): the right code `Reset`s (even if the rest
   failed — not a guess); no code judged or a judgement that didn't commit `Return`s; a counted wrong code keeps
-  it. Lock order: the challenge row, then `users` (`MarkEmailVerified`) — password reset / change end the
+  it. Lock order: the challenge row, then `users` (`MarkEmailVerifiedIfUnverified`) — password reset / change end the
   challenges **first** (`EndUserLoginChallenges`, before their `users` write), and any new path touching both does too. Tests: `TestService_Verify_U`,
   `TestService_Verify_GiveBack_U`, `TestService_Verify_I` (incl. the right code twice at once → one session),
   `TestHandler_Verify_U`. Sets `app-access-token` (path `/`) and

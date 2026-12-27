@@ -23,7 +23,7 @@ SELECT id, name, email, role, is_active
 FROM users
 WHERE id = $1;
 
--- name: MarkEmailVerified :exec
+-- name: MarkEmailVerifiedIfUnverified :exec
 -- A verified code proves the inbox. Only an unverified row is updated (and
 -- locked).
 UPDATE users

@@ -170,8 +170,8 @@ func (s *service) Verify(ctx context.Context, req Request, client Client) (Resul
 		if err = q.EndLoginChallenge(ctx, sqlc.EndLoginChallengeParams{ID: ch.ID, Reason: authshared.ChallengeEndVerified}); err != nil {
 			return internal("EndLoginChallenge()", err)
 		}
-		if err = q.MarkEmailVerified(ctx, user.ID); err != nil {
-			return internal("MarkEmailVerified()", err)
+		if err = q.MarkEmailVerifiedIfUnverified(ctx, user.ID); err != nil {
+			return internal("MarkEmailVerifiedIfUnverified()", err)
 		}
 		res, err = s.startSession(ctx, q, user, ch.TrustDevice, client)
 		return err

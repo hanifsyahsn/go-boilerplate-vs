@@ -105,7 +105,7 @@ func TestService_Verify_U(t *testing.T) {
 					q.EXPECT().LockLoginChallenge(gomock.Any(), onetimetoken.Hash(token)).Return(live, nil),
 					q.EXPECT().GetUserForSession(gomock.Any(), int64(7)).Return(user, nil),
 					q.EXPECT().EndLoginChallenge(gomock.Any(), sqlc.EndLoginChallengeParams{ID: challengeID, Reason: authshared.ChallengeEndVerified}).Return(nil),
-					q.EXPECT().MarkEmailVerified(gomock.Any(), int64(7)).Return(nil),
+					q.EXPECT().MarkEmailVerifiedIfUnverified(gomock.Any(), int64(7)).Return(nil),
 					m.EXPECT().CreateToken(internalshareddto.User{ID: 7, Name: "Jane", Email: "jane@example.com", Role: enum.RoleAdmin},
 						familyID, 15*time.Minute, 24*time.Hour).Return(pair, nil),
 					q.EXPECT().StartSession(gomock.Any(), session).Return(nil),
@@ -121,7 +121,7 @@ func TestService_Verify_U(t *testing.T) {
 				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(untrusted, nil)
 				q.EXPECT().GetUserForSession(gomock.Any(), int64(7)).Return(user, nil)
 				q.EXPECT().EndLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
-				q.EXPECT().MarkEmailVerified(gomock.Any(), int64(7)).Return(nil)
+				q.EXPECT().MarkEmailVerifiedIfUnverified(gomock.Any(), int64(7)).Return(nil)
 				m.EXPECT().CreateToken(gomock.Any(), familyID, 15*time.Minute, 12*time.Hour).Return(pair, nil)
 				q.EXPECT().StartSession(gomock.Any(), capped).Return(nil)
 			},
@@ -255,7 +255,7 @@ func TestService_Verify_U(t *testing.T) {
 				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(live, nil)
 				q.EXPECT().GetUserForSession(gomock.Any(), int64(7)).Return(user, nil)
 				q.EXPECT().EndLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
-				q.EXPECT().MarkEmailVerified(gomock.Any(), int64(7)).Return(sql.ErrConnDone)
+				q.EXPECT().MarkEmailVerifiedIfUnverified(gomock.Any(), int64(7)).Return(sql.ErrConnDone)
 			},
 			wantCode: apperror.CodeInternal, wantLimits: []string{"Take otp:7", "Reset otp:7"},
 		},
@@ -266,7 +266,7 @@ func TestService_Verify_U(t *testing.T) {
 				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(live, nil)
 				q.EXPECT().GetUserForSession(gomock.Any(), int64(7)).Return(user, nil)
 				q.EXPECT().EndLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
-				q.EXPECT().MarkEmailVerified(gomock.Any(), int64(7)).Return(nil)
+				q.EXPECT().MarkEmailVerifiedIfUnverified(gomock.Any(), int64(7)).Return(nil)
 				m.EXPECT().CreateToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(jwttoken.Pair{}, errors.New("sign"))
 			},
 			wantCode: apperror.CodeInternal, wantLimits: []string{"Take otp:7", "Reset otp:7"},
@@ -278,7 +278,7 @@ func TestService_Verify_U(t *testing.T) {
 				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(live, nil)
 				q.EXPECT().GetUserForSession(gomock.Any(), int64(7)).Return(user, nil)
 				q.EXPECT().EndLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
-				q.EXPECT().MarkEmailVerified(gomock.Any(), int64(7)).Return(nil)
+				q.EXPECT().MarkEmailVerifiedIfUnverified(gomock.Any(), int64(7)).Return(nil)
 				m.EXPECT().CreateToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(pair, nil)
 				q.EXPECT().StartSession(gomock.Any(), gomock.Any()).Return(sql.ErrConnDone)
 			},
@@ -431,7 +431,7 @@ func TestService_Verify_TestAccount_U(t *testing.T) {
 				CodeHash: authshared.LoginCodeHash(token, code), ExpiresAt: time.Now().Add(time.Minute)}, nil)
 			q.EXPECT().GetUserForSession(gomock.Any(), int64(9)).Return(sqlc.GetUserForSessionRow{ID: 9, Email: tc.email, Role: "user", IsActive: true}, nil)
 			q.EXPECT().EndLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
-			q.EXPECT().MarkEmailVerified(gomock.Any(), int64(9)).Return(nil)
+			q.EXPECT().MarkEmailVerifiedIfUnverified(gomock.Any(), int64(9)).Return(nil)
 			m.EXPECT().CreateToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(jwttoken.Pair{}, nil)
 			q.EXPECT().StartSession(gomock.Any(), gomock.Any()).Return(nil)
 			store := NewMockStoreI(ctrl)

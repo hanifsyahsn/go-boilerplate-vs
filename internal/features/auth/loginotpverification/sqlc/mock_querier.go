@@ -78,16 +78,16 @@ func (mr *MockQuerierMockRecorder) GetUserForSession(ctx, id interface{}) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetUserForSession", reflect.TypeOf((*MockQuerier)(nil).GetUserForSession), ctx, id)
 }
 
-// MarkEmailVerified mocks base method.
-func (m *MockQuerier) MarkEmailVerified(ctx context.Context, id int64) error {
+// MarkEmailVerifiedIfUnverified mocks base method.
+func (m *MockQuerier) MarkEmailVerifiedIfUnverified(ctx context.Context, id int64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MarkEmailVerified", ctx, id)
+	ret := m.ctrl.Call(m, "MarkEmailVerifiedIfUnverified", ctx, id)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
-// MarkEmailVerified indicates an expected call of MarkEmailVerified.
-func (mr *MockQuerierMockRecorder) MarkEmailVerified(ctx, id interface{}) *gomock.Call {
+// MarkEmailVerifiedIfUnverified indicates an expected call of MarkEmailVerifiedIfUnverified.
+func (mr *MockQuerierMockRecorder) MarkEmailVerifiedIfUnverified(ctx, id interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkEmailVerified", reflect.TypeOf((*MockQuerier)(nil).MarkEmailVerified), ctx, id)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkEmailVerifiedIfUnverified", reflect.TypeOf((*MockQuerier)(nil).MarkEmailVerifiedIfUnverified), ctx, id)
 }

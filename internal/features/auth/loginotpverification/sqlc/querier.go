@@ -20,7 +20,7 @@ type Querier interface {
 	GetUserForSession(ctx context.Context, id int64) (GetUserForSessionRow, error)
 	// A verified code proves the inbox. Only an unverified row is updated (and
 	// locked).
-	MarkEmailVerified(ctx context.Context, id int64) error
+	MarkEmailVerifiedIfUnverified(ctx context.Context, id int64) error
 }
 
 var _ Querier = (*Queries)(nil)

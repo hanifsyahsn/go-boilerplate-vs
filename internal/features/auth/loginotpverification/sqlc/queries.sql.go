@@ -82,7 +82,7 @@ func (q *Queries) GetUserForSession(ctx context.Context, id int64) (GetUserForSe
 	return i, err
 }
 
-const markEmailVerified = `-- name: MarkEmailVerified :exec
+const markEmailVerifiedIfUnverified = `-- name: MarkEmailVerifiedIfUnverified :exec
 UPDATE users
 SET email_verified_at = now()
 WHERE id = $1
@@ -91,7 +91,7 @@ WHERE id = $1
 
 // A verified code proves the inbox. Only an unverified row is updated (and
 // locked).
-func (q *Queries) MarkEmailVerified(ctx context.Context, id int64) error {
-	_, err := q.db.ExecContext(ctx, markEmailVerified, id)
+func (q *Queries) MarkEmailVerifiedIfUnverified(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, markEmailVerifiedIfUnverified, id)
 	return err
 }
