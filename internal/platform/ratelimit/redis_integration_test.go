@@ -53,7 +53,11 @@ func TestRedis_Contract_I(t *testing.T) {
 		t.Skip("skipping integration test in short mode")
 	}
 	c := testRedis(t)
-	runLimiterContract(t, time.Second, func(r Rate) Limiter {
+	// A real clock: the refill case sleeps 1.2 intervals and then wants the
+	// second take refused, which holds while less than 2 intervals passed
+	// since the burst was spent. 2 s leaves a loaded machine 1.6 s of slack
+	// (1 s left only 0.8 s, and a full make check once used it up).
+	runLimiterContract(t, 2*time.Second, func(r Rate) Limiter {
 		return newTestRedis(c, r, uuid.NewString()) // a fresh name: fresh keys
 	}, func(_ Limiter, d time.Duration) {
 		time.Sleep(d)

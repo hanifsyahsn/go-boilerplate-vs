@@ -3,7 +3,9 @@
 Status: built (2026-12-24) — `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `docker-compose.yml`,
 `Makefile`, `.env.example`, `internal/shared/testhelper/roles.go`. Amends 0022 (item 3: Postgres leaves the
 service's compose) and 0025 (items 2–4: the script, `.env.db`, the guard). Amended 2026-12-25 (the service role's
-default connection limit 50 → 30, the instance's `max_connections` 200).
+default connection limit 50 → 30, the instance's `max_connections` 200). Amended 2026-12-27 (items 9–11: a
+merged migration is never edited, `CHECK` lists hold a column's fixed values, every migration round-trips —
+`internal/platform/db/migration/roundtrip_integration_test.go`, `testhelper.SetupEmptyDB`).
 
 ## Decision
 1. **One Postgres instance per host, shared by its services**, not a Postgres container in each service's compose
@@ -58,6 +60,29 @@ default connection limit 50 → 30, the instance's `max_connections` 200).
    `docker run` (README), which covers six services at 30. It is the host's setting, not this repo's: a host with
    more services, or a service with a raised limit, raises it too — by recreating the container with the higher
    `-c` (a command-line `-c` always wins over `ALTER SYSTEM`).
+9. **A merged migration is never edited.** Once a migration is on the shared branch (`master` here, a service's
+   own shared branch), some database has run it, and migrate never runs a version again: an edit reaches only the
+   databases created after it, so two servers on the same version hold different schemas and nothing says so. A
+   fix — a wrong default, a forgotten index, a constraint, even a comment — is a new migration. A migration still
+   unmerged on its own branch may change. The one exception is a merged **down** file that doesn't undo its up file
+   (item 11): it is corrected in place, since a later migration can't change what an earlier down does and no server
+   runs a down file unless a release is rolled back.
+10. **A column with a fixed set of values is `varchar` with a named `CHECK (col IN (…))`, and that list is the
+    source of truth**, not a Postgres `ENUM` type: an enum value can't be removed, and a value added by
+    `ALTER TYPE … ADD VALUE` can't be used in the transaction that adds it. The Go constants mirror the list; a new
+    value is a new migration that drops and re-adds the named constraint
+    (item 9), with the constant in the same change. The database then refuses any value the list doesn't have,
+    whatever the code sends.
+11. **Every migration round-trips**: on an empty database, each migration's down file takes the schema back to
+    exactly what it was before its up file, and the up file, run again, builds the same schema as the first time.
+    `TestMigrations_RoundTrip_I` checks it for every file of the folder (it reads the folder, so a new migration
+    needs no change to it) by comparing a catalog snapshot: schemas, extensions, relations (row level security,
+    persistence, replica identity, storage parameters), columns by name (type, nullability, default, identity,
+    generated, collation, comment — not their position: Postgres adds a column only at the end, so a down file that
+    adds back a dropped column changes the order and nothing else), table comments, constraints, indexes, triggers,
+    functions, sequences and their owning column, views, policies, enum and domain types; golang-migrate's own
+    `schema_migrations` is left out. Then, from the top, the down files must leave the empty schema and the up files
+    must build the same schema again.
 
 ## Why
 The maintainer chose one shared instance (2026-12-24) so the services of a host use one Postgres together: one
@@ -74,6 +99,13 @@ with a full pool already reach it. Now 30 (item 5) and `max_connections` 200 (it
 first version: `DB_SERVICE_CONNECTION_LIMIT=30` in `.env.db` (unless it runs two replicas), `make db_roles DB_CONTAINER=<shared
 container>`, and the instance check of adoption step 2.
 
+## Amended 2026-12-27: migration rules (items 9–11)
+Three database conventions were kept by hand and written down nowhere here: a merged migration is never edited, a
+`CHECK` list (not an `ENUM` type) holds a column's fixed values, and every down file undoes its up file. A down file
+is a release's rollback, run in anger only on the day a release goes wrong: one that leaves a column or a function
+behind, or drops one it didn't create, fails then, or leaves a schema the next up can't build on. Items 9–11 make
+them rules, the last one with a generic test.
+
 ## Tests
 `TestRolesScript_FreshDatabase_I` (a new database: what each role can and can't do, ownership, the database owner,
 attributes and the default connection limits); `TestRolesScript_SharedPostgres_I` (`testhelper.SetupSharedPostgres`:
@@ -87,7 +119,10 @@ attributes and limits — all taken back on the next run; new limits and a new p
 a server log that records every statement, also for a failing run, with a control password that is logged);
 `TestRolesScript_ConnectionLimit_I` (at its limit a role is refused with `53300`, on any database of the instance;
 the superuser still connects); `TestGuard_I` (each role, plus logins that can only `SET ROLE` to the migrator, a
-superuser, the read-only role and a role with `CREATE` on `public`).
+superuser, the read-only role and a role with `CREATE` on `public`); `TestMigrations_RoundTrip_I` (item 11: every
+migration up, down and up again, one step at a time, then down from the top and up again, each compared by its
+catalog snapshot; a down file that leaves a column, a sequence or a changed function behind fails at its own
+migration).
 
 ## Adopting it in a derivative
 New service: create its database on the host's shared instance, `make db_roles DB_CONTAINER=<name>`, then
@@ -140,6 +175,12 @@ first, with the before-state and rollback written down first:
    role to this database is refused.
 7. Keep the old Postgres container stopped, not removed, until the release has run for a while; then remove it and
    its volume (after a last dump).
+
+Items 9–11 (amended 2026-12-27), in any service: write items 9 and 10 into its instruction file; copy
+`roundtrip_integration_test.go` into its migration folder, and `testhelper.SetupEmptyDB` with `startPostgres`; run
+it. A down file that fails it is corrected in place (item 9's exception); an up file that differs between servers is
+fixed by a new migration. A column on a Postgres `ENUM` type stays until a migration of its own moves it to
+`varchar` + `CHECK`.
 
 Rollback: put the old compose file back (Postgres service and all), `DB_SOURCE` / `DB_MIGRATE_SOURCE` back to the old
 container, and for a service from before 0025 the previous app image too (the guard refuses its superuser

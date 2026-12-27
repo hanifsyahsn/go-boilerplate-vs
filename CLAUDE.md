@@ -273,6 +273,8 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   container's superuser (seeding and `TRUNCATE` need it); a test about privileges uses `testhelper.SetupRolesDB`
   (a Postgres shared with another service, the roles script run as `make db_roles` runs it, migrated as the
   migrator, one connection per role; `SetupSharedPostgres` for a database from before the script, decision 0032).
+  A test of the migrations themselves uses `testhelper.SetupEmptyDB` (a container no migration has touched;
+  `TestMigrations_RoundTrip_I`).
 - Mocks are committed; regenerate after changing an interface.
 
 ## Gotchas
@@ -282,6 +284,23 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   need `lower()` to know Unicode 16 (glibc ≥ 2.41). Bump it on purpose and re-run `*_FoldedLikeTheLookup_I`.
 - `sqlc.yaml` has one block per slice with queries — a new one needs its entry, then `make sqlc`.
 - `updated_at` is maintained by the `update_updated_at_column()` trigger on every table that has it.
+- **A merged migration is never edited** (decision 0032 item 9): once a migration file is on `master` (a service:
+  its shared branch), some database has run it, and migrate never runs a version twice, so an edit reaches only
+  fresh databases and the servers drift apart silently. A fix, a forgotten index, a wrong default — even a comment —
+  is a **new** migration. Only a migration still unmerged on its own branch may change. The one exception: a merged
+  **down** file that doesn't undo its up file (`TestMigrations_RoundTrip_I` fails) is corrected in place — a later
+  migration can't change what an earlier down does, and no server runs a down file unless a release is rolled back.
+- **Every migration's down file undoes exactly its up file** (decision 0032 item 11):
+  `TestMigrations_RoundTrip_I` (`internal/platform/db/migration`) runs each one up, down, up on an empty database
+  and compares a catalog snapshot (tables, columns, constraints, indexes, triggers, functions, sequences, comments,
+  policies, types): the down must give back the schema from before the up, the second up the same schema as the
+  first. It reads the folder, so a new migration is covered without touching the test.
+- **A column with a fixed set of values is `varchar` + a named `CHECK (col IN (…))`, and that list is the source of
+  truth** (decision 0032 item 10): never a Postgres `ENUM` type (a value can't be removed, and one added by
+  `ALTER TYPE … ADD VALUE` can't be used in the transaction that adds it). The Go constants mirror the list
+  (`users_role_check` → `enum.Role`, `auth_sessions_revoke_reason_check` →
+  `authshared.RevokeReason*`, `auth_tokens_purpose_check` → `authshared.Purpose*`, `login_otps_end_reason_check` → the challenge end reasons in `authshared/otp.go`); a new
+  value is a new migration that drops and re-adds the named constraint, with the constant in the same change.
 - **A migration that ALTERs a table on a hot write path** (every request: `api_activity_logs`; every login /
   refresh: `refresh_tokens`, `auth_sessions`), up **and** down, runs in its own `BEGIN; SET LOCAL lock_timeout =
   '5s'; …; COMMIT;` (000009): it gives up instead of waiting behind a running write while those writes queue

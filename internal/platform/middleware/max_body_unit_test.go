@@ -224,29 +224,70 @@ func TestMaxBody_DeclaredOverClosingRequest_U(t *testing.T) {
 			srv := httptest.NewServer(r)
 			defer srv.Close()
 
-			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
-			require.NoError(t, err)
-			defer func() { _ = conn.Close() }()
-
-			const declared = 1 << 20
-			_, err = io.WriteString(conn, "POST /x "+tc.proto+"\r\nHost: test\r\n"+tc.header+
-				"Content-Length: "+strconv.Itoa(declared)+"\r\n\r\n")
-			require.NoError(t, err)
-			// The client keeps sending; the server never reads it (it refuses
-			// on the declared length), so it sits unread on the server side.
-			go func() { _, _ = conn.Write(make([]byte, 256<<10)) }()
-
-			// Give the server time to answer and close before reading (well under
-			// net/http's 500 ms wait after its half-close), as a
-			// busy proxy would: a reset by then would have wiped the answer.
-			time.Sleep(100 * time.Millisecond)
-			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
-			got, err := io.ReadAll(conn)
-			require.NoError(t, err, "a clean end of stream after the answer, not a reset")
-			require.True(t, strings.HasPrefix(string(got), tc.proto+" 413 "), "got %q", got)
-			require.True(t, strings.HasSuffix(string(got), "too large"), "the whole answer, got %q", got)
+			// An attempt whose read started too late can't be judged: net/http
+			// waits 500 ms after its half-close, then closes, and a reset by
+			// then may wipe an answer that arrived whole. Under a heavy load
+			// the test goroutine can stall that long, so such an attempt is
+			// run again; a server that closes at once fails every attempt.
+			for range closingRequestAttempts {
+				got, readErr, late := sendDeclaredOverClosing(t, srv.Listener.Addr().String(), tc.proto, tc.header)
+				if late && readErr != nil {
+					continue
+				}
+				require.NoError(t, readErr, "a clean end of stream after the answer, not a reset")
+				require.True(t, strings.HasPrefix(string(got), tc.proto+" 413 "), "got %q", got)
+				require.True(t, strings.HasSuffix(string(got), "too large"), "the whole answer, got %q", got)
+				return
+			}
+			t.Fatalf("every one of %d attempts started reading too late to judge", closingRequestAttempts)
 		})
 	}
+}
+
+// closingRequestAttempts and closingRequestReadBy: an attempt counts when its
+// read started within closingRequestReadBy of the request, well under
+// net/http's 500 ms wait after its half-close.
+const (
+	closingRequestAttempts = 3
+	closingRequestReadBy   = 400 * time.Millisecond
+)
+
+// sendDeclaredOverClosing sends a request that asks to close the connection,
+// declares a body over the limit and keeps sending it, then reads the answer
+// after a pause, as a busy proxy would. late: the read started after
+// closingRequestReadBy. The writer goroutine is joined before it returns.
+func sendDeclaredOverClosing(t *testing.T, addr, proto, header string) (got []byte, readErr error, late bool) {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	writerDone := make(chan struct{})
+	defer func() {
+		_ = conn.Close() // ends a write still blocked on the unread body
+		<-writerDone
+	}()
+
+	const declared = 1 << 20
+	sent := time.Now()
+	_, err = io.WriteString(conn, "POST /x "+proto+"\r\nHost: test\r\n"+header+
+		"Content-Length: "+strconv.Itoa(declared)+"\r\n\r\n")
+	if err != nil {
+		close(writerDone)
+		require.NoError(t, err)
+	}
+	// The client keeps sending; the server never reads it (it refuses on the
+	// declared length), so it sits unread on the server side.
+	go func() {
+		defer close(writerDone)
+		_, _ = conn.Write(make([]byte, 256<<10))
+	}()
+
+	// Give the server time to answer and close before reading: a reset by
+	// then would have wiped the answer.
+	time.Sleep(100 * time.Millisecond)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	late = time.Since(sent) > closingRequestReadBy
+	got, readErr = io.ReadAll(conn)
+	return got, readErr, late
 }
 
 // TestMaxBody_DeclaredOverHTTP2_U runs a real HTTP/2 server: refusing a

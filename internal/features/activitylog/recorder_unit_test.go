@@ -61,11 +61,15 @@ func activity(i int) middleware.Activity {
 }
 
 func TestRecorder_U(t *testing.T) {
+	// interval: 0 → 100 ms. A case where only the batch size may flush sets
+	// an hour, or a loaded machine could flush the rows on the interval in two
+	// writes (1 + 2) and read a short count.
 	testCases := []struct {
-		name string
-		run  func(t *testing.T, r *Recorder, q *fakeQuerier, logs *syncBuffer)
+		name     string
+		interval time.Duration
+		run      func(t *testing.T, r *Recorder, q *fakeQuerier, logs *syncBuffer)
 	}{
-		{name: "a full batch is written at once, without waiting for the interval", run: func(t *testing.T, r *Recorder, q *fakeQuerier, _ *syncBuffer) {
+		{name: "a full batch is written at once, without waiting for the interval", interval: time.Hour, run: func(t *testing.T, r *Recorder, q *fakeQuerier, _ *syncBuffer) {
 			for i := range 3 {
 				r.Record(activity(i))
 			}
@@ -85,7 +89,7 @@ func TestRecorder_U(t *testing.T) {
 				t.Fatal("the partial batch wasn't written on the interval")
 			}
 		}},
-		{name: "a failed write is logged with its row count and the recorder goes on", run: func(t *testing.T, r *Recorder, q *fakeQuerier, logs *syncBuffer) {
+		{name: "a failed write is logged with its row count and the recorder goes on", interval: time.Hour, run: func(t *testing.T, r *Recorder, q *fakeQuerier, logs *syncBuffer) {
 			q.mu.Lock()
 			q.fail = 1
 			q.mu.Unlock()
@@ -114,6 +118,9 @@ func TestRecorder_U(t *testing.T) {
 			q := &fakeQuerier{written: make(chan int, 10)}
 			r := NewRecorder(q)
 			r.batchSize, r.interval = 3, 100*time.Millisecond
+			if tc.interval != 0 {
+				r.interval = tc.interval
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
 			go func() { r.Run(ctx); close(done) }()

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"testing"
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database/postgres"
+	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -25,6 +27,49 @@ const postgresImage = "postgres:17.9-trixie"
 // (startContainer — the packages of one `go test ./...` race for the Ryuk
 // reaper).
 func SetupTestDB(ctx context.Context, migrationPath string) (*sql.DB, func()) {
+	container, dsn, err := startPostgres(ctx)
+	if err != nil {
+		log.Fatalf("failed to start container: %v", err)
+	}
+
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		log.Fatalf("failed to open db: %v", err)
+	}
+
+	if err := runMigrations(db, migrationPath); err != nil {
+		log.Fatalf("failed to run migrations: %v", err)
+	}
+
+	cleanup := func() {
+		if err := container.Terminate(ctx); err != nil {
+			log.Fatalf("failed to terminate container: %v", err)
+		}
+	}
+
+	return db, cleanup
+}
+
+// SetupEmptyDB starts a Postgres container whose database no migration has
+// touched, for a test of the migrations themselves. The connection pool and
+// the container are closed by t.Cleanup; a failure stops the test.
+func SetupEmptyDB(t *testing.T) *sql.DB {
+	t.Helper()
+	ctx := context.Background()
+	container, dsn, err := startPostgres(ctx)
+	require.NoError(t, err, "start the postgres container")
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
+
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, db.PingContext(ctx))
+	return db
+}
+
+// startPostgres starts a Postgres container (postgresImage, retried by
+// startContainer) and returns it with the connection string of its database.
+func startPostgres(ctx context.Context) (testcontainers.Container, string, error) {
 	container, err := startContainer("postgres", func() (testcontainers.Container, error) {
 		return testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 			ContainerRequest: testcontainers.ContainerRequest{
@@ -43,37 +88,20 @@ func SetupTestDB(ctx context.Context, migrationPath string) (*sql.DB, func()) {
 		})
 	})
 	if err != nil {
-		log.Fatalf("failed to start container: %v", err)
+		return nil, "", err
 	}
 
 	host, err := container.Host(ctx)
 	if err != nil {
-		log.Fatalf("failed to get container host: %v", err)
+		return nil, "", fmt.Errorf("container host: %w", err)
 	}
 
 	port, err := container.MappedPort(ctx, "5432")
 	if err != nil {
-		log.Fatalf("failed to get container port: %v", err)
+		return nil, "", fmt.Errorf("container port: %w", err)
 	}
 
-	dsn := fmt.Sprintf("postgres://test:test@%s:%s/test?sslmode=disable", host, port.Port())
-
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		log.Fatalf("failed to open db: %v", err)
-	}
-
-	if err := runMigrations(db, migrationPath); err != nil {
-		log.Fatalf("failed to run migrations: %v", err)
-	}
-
-	cleanup := func() {
-		if err := container.Terminate(ctx); err != nil {
-			log.Fatalf("failed to terminate container: %v", err)
-		}
-	}
-
-	return db, cleanup
+	return container, fmt.Sprintf("postgres://test:test@%s:%s/test?sslmode=disable", host, port.Port()), nil
 }
 
 func runMigrations(db *sql.DB, migrationPath string) error {
