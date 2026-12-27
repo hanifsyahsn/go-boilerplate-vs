@@ -99,7 +99,8 @@ func TestControl_U(t *testing.T) {
 }
 
 func TestPolicy_Check_U(t *testing.T) {
-	listed := Policy{Schemes: []string{"https"}, Hosts: []string{"api.example.com", "Files.Example.com.", "alt.example.com:8443", "[2606:4700::1]"}}
+	listed := Policy{Schemes: []string{"https"}, Hosts: []string{"api.example.com", "Files.Example.com.", "alt.example.com:8443", "[2606:4700::1]", "[2606:4700::1]:8443"}}
+	unbracketed := Policy{Schemes: []string{"https"}, Hosts: []string{"2606:4700::2"}}
 	anyHost := Policy{Schemes: []string{"https", "http"}, AllowAnyHost: true}
 
 	testCases := []struct {
@@ -114,6 +115,9 @@ func TestPolicy_Check_U(t *testing.T) {
 		{name: "a trailing dot on the URL's host is ignored", policy: listed, url: "https://api.example.com./a"},
 		{name: "a listed host with its listed port is allowed", policy: listed, url: "https://alt.example.com:8443/"},
 		{name: "a listed IPv6 literal is allowed", policy: listed, url: "https://[2606:4700::1]/"},
+		{name: "a listed IPv6 literal with its listed port is allowed", policy: listed, url: "https://[2606:4700::1]:8443/"},
+		{name: "a listed IPv6 literal on a port not listed is refused", policy: listed, url: "https://[2606:4700::1]:9443/", wantErr: true},
+		{name: "an IPv6 literal listed without brackets matches nothing (fails closed)", policy: unbracketed, url: "https://[2606:4700::2]/", wantErr: true},
 		{name: "the scheme is matched case-insensitively", policy: listed, url: "HTTPS://api.example.com/"},
 		{name: "a listed host on another port is refused", policy: listed, url: "https://api.example.com:8443/", wantErr: true},
 		{name: "a listed-with-port host on the default port is refused", policy: listed, url: "https://alt.example.com/", wantErr: true},

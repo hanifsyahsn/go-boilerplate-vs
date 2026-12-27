@@ -3,9 +3,11 @@ package netguard
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -52,6 +54,120 @@ func TestNewClient_RefusesNonPublicServer_U(t *testing.T) {
 				require.NotContains(t, err.Error(), tc.hiddenAddr, "the resolved address never reaches the error")
 			}
 			require.Zero(t, hits.Load(), "the server was never reached")
+		})
+	}
+}
+
+// TestNewClient_RedirectRefusedAtTheConnection_U runs a redirect end to end on two real local servers. The
+// policy lists both, so Check lets the redirect through; only the address check can stop it. The first
+// connection is let through as if its host were public (both servers are on loopback); every later one gets the
+// production check.
+func TestNewClient_RedirectRefusedAtTheConnection_U(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	var firstHits atomic.Int32
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstHits.Add(1)
+		http.Redirect(w, r, target.URL+"/private", http.StatusFound)
+	}))
+	defer first.Close()
+	policy := Policy{Schemes: []string{"http"}, Hosts: []string{
+		strings.TrimPrefix(first.URL, "http://"), strings.TrimPrefix(target.URL, "http://"),
+	}}
+	targetURL, err := url.Parse(target.URL + "/private")
+	require.NoError(t, err)
+	require.NoError(t, policy.Check(targetURL), "the redirect target passes the policy: Check is not what refuses it")
+
+	testCases := []struct {
+		name           string
+		laterAllowed   func(netip.Addr) bool
+		wantErr        error
+		wantTargetHits int32
+	}{
+		{name: "a redirect to a non-public address is refused at the connection and never reaches the server", laterAllowed: Allowed, wantErr: ErrBlocked},
+		{name: "the same redirect is followed when the address check allows it", laterAllowed: func(netip.Addr) bool { return true }, wantTargetHits: 1},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			firstHits.Store(0)
+			targetHits.Store(0)
+			var dials atomic.Int32
+			allowed := func(a netip.Addr) bool { return dials.Add(1) == 1 || tc.laterAllowed(a) }
+			tr := newTransport(allowed, 2*time.Second)
+			defer tr.CloseIdleConnections()
+			client := newClient(policy, 2*time.Second, tr)
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, first.URL+"/", nil)
+			require.NoError(t, err)
+
+			resp, err := client.Do(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+
+			require.Equal(t, int32(1), firstHits.Load(), "the first hop was fetched")
+			require.Equal(t, tc.wantTargetHits, targetHits.Load())
+			require.Equal(t, int32(2), dials.Load(), "the redirect target was dialled: the connection check judged it")
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.NotContains(t, err.Error(), "dial tcp", "the dialer's error is replaced")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+		})
+	}
+}
+
+// TestDialContext_U: a refusal by the address check becomes a plain ErrBlocked, any other dial error is
+// passed on as the dialer returned it.
+func TestDialContext_U(t *testing.T) {
+	open, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = open.Close() }()
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedAddr := closedLn.Addr().String()
+	require.NoError(t, closedLn.Close())
+
+	testCases := []struct {
+		name        string
+		allowed     bool
+		address     string
+		wantBlocked bool
+		wantOpError bool
+	}{
+		{name: "an allowed address connects", allowed: true, address: open.Addr().String()},
+		{name: "a refused address is a plain ErrBlocked that doesn't name it", allowed: false, address: open.Addr().String(), wantBlocked: true},
+		{name: "a failed dial to an allowed address is passed on unchanged", allowed: true, address: closedAddr, wantOpError: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &net.Dialer{Timeout: 5 * time.Second, Control: control(func(netip.Addr) bool { return tc.allowed })}
+			conn, err := dialContext(d)(context.Background(), "tcp", tc.address)
+			if conn != nil {
+				_ = conn.Close()
+			}
+
+			var opErr *net.OpError
+			switch {
+			case tc.wantBlocked:
+				require.Nil(t, conn)
+				require.ErrorIs(t, err, ErrBlocked)
+				require.NotErrorAs(t, err, &opErr, "not the dialer's *net.OpError")
+				require.NotContains(t, err.Error(), "127.0.0.1", "the address never reaches the error")
+			case tc.wantOpError:
+				require.Nil(t, conn)
+				require.NotErrorIs(t, err, ErrBlocked, "a network failure is not a refusal")
+				require.ErrorAs(t, err, &opErr, "the dialer's own error")
+				require.Equal(t, "dial", opErr.Op)
+			default:
+				require.NoError(t, err)
+				require.NotNil(t, conn)
+			}
 		})
 	}
 }

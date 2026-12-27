@@ -86,7 +86,8 @@ type Policy struct {
 	// Schemes allowed, lowercase: normally only "https".
 	Schemes []string
 	// Hosts allowed, matched exactly (case and a trailing dot ignored): "api.example.com" for the scheme's
-	// default port, "api.example.com:8443" for another one. No wildcards.
+	// default port, "api.example.com:8443" for another one. No wildcards. An IPv6 literal is bracketed as in a
+	// URL ("[2606:4700::1]", "[2606:4700::1]:8443"); one listed without brackets matches nothing.
 	Hosts []string
 	// AllowAnyHost lets any host through on the scheme's default port, for a feature whose URLs can't be
 	// listed (a user's own webhook). The address check is then the only guard; turn it on on purpose.
