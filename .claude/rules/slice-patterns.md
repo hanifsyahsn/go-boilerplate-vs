@@ -228,6 +228,10 @@ func (s *Store) RunInTx(ctx context.Context, fn func(q Querier) error) error {
 }
 ```
 
+`tx.Exec` commits when `fn` returns nil and rolls back on an error, **a panic** or `runtime.Goexit` (a deferred
+rollback; the panic goes on): a service's `*gin.Context` (`Done` is nil) and a background job's detached ctx are never
+cancelled, so nothing else would end the transaction (decision 0002, amended 2026-12-27).
+
 `mockgen -source=store.go` → `MockStoreI` + `MockQuerier`. Service:
 
 ```go

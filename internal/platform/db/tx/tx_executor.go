@@ -13,6 +13,16 @@ type DBExecutor interface {
 
 type QueriesFactory[Q any] func(tx *sql.Tx) Q
 
+// Exec runs fn in one transaction: committed when fn returns nil, rolled back
+// when it returns an error — and when Exec is left any other way (a panic in
+// newQueries or fn, runtime.Goexit): the deferred rollback runs unless the
+// transaction was already committed or rolled back, and a panic goes on
+// untouched. database/sql ends a transaction by itself only when its ctx is
+// cancelled, and none of ours is: a service gets the *gin.Context, whose Done
+// is nil (gin's ContextWithFallback is off), and a background job a detached
+// one (requestid.Detach). Without the deferred rollback a panic would keep the
+// connection out of the pool for good, its locks held until the server's
+// idle-in-transaction timeout.
 func Exec[Q any](
 	ctx context.Context,
 	db DBExecutor,
@@ -23,10 +33,18 @@ func Exec[Q any](
 	if err != nil {
 		return err
 	}
+	ended := false
+	defer func() {
+		if !ended {
+			_ = tx.Rollback() // the panic (or Goexit) under way is the failure that counts
+		}
+	}()
 
 	q := newQueries(tx)
 
-	if err = fn(q); err != nil {
+	err = fn(q)
+	ended = true
+	if err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
 			return fmt.Errorf("tx err: %w, rb err: %w", err, rbErr)
 		}

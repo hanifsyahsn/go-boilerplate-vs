@@ -1,7 +1,7 @@
 # 0002 — Baseline
 
 Status: built (everything below exists in the boilerplate as of commit 871930c); amended 2026-12-22 (when `make sec`
-runs) and 2026-12-23 (an image scan)
+runs), 2026-12-23 (an image scan) and 2026-12-27 (a transaction rolls back on a panic)
 
 What a derivative follows from the boilerplate today. Details live in `CLAUDE.md` and `.claude/rules/`.
 
@@ -10,6 +10,7 @@ What a derivative follows from the boilerplate today. Details live in `CLAUDE.md
 | Layout | Vertical slices, one action per slice, `<domain>/shared` for shared queries | `CLAUDE.md` *Architecture* |
 | HTTP | JSON:API 1.1 on both sides: media type middleware (415 / 406), `BindResource`, `ParseQuery`, JSON:API errors | `rules/jsonapi.md` |
 | Router | `server.Handlers` struct; graceful shutdown | `CLAUDE.md` |
+| Transactions | `tx.Exec` (every slice's `RunInTx`): commit on nil, rollback on an error, **a panic** or `runtime.Goexit` (see the amendment below) | `rules/slice-patterns.md` §3 |
 | Logging | `log/slog`, `request_id` + `user_id` on every line, `AccessLog`, detached goroutines | `rules/logging.md` |
 | Auth (local users) | bcrypt; ES256 JWT with `typ`; DB-backed refresh rotation + reuse detection; trusted vs untrusted sessions; `password.VerifyOrWaste` | `rules/auth.md` |
 | Security | Per-IP limits on register / login, per-email login-failure limit, `TRUSTED_PROXIES` (to be reshaped by 0003) | `rules/auth.md` |
@@ -72,3 +73,25 @@ item 9 pins it now).
    by bumping the pin (0022 item 9) as its own piece; one with no fixed package yet follows item 5 (the release
    waits, or a written acceptance in the release ticket). There is no ignore file.
 4. It needs a running Docker engine, like `make check`; without one the step fails and says so.
+
+## Amended 2026-12-27: a transaction rolls back on a panic
+
+Found by the production-readiness audit. `tx.Exec` rolled back when `fn` returned an error, but a panic inside `fn`
+skipped both the rollback and the commit. `database/sql` ends a transaction by itself only when its ctx is
+cancelled, and no transaction here runs on such a ctx: a service gets the `*gin.Context`, whose `Done` is `nil`
+(gin's `ContextWithFallback` is off), and a background job a detached one (`requestid.Detach`: register's work after
+its `202`, the password reset request's token). So after any such panic — a request's, recovered into a 500, or a
+job's — the connection never went back to the pool (25 of them: 25 such panics stop the API) and the write kept its
+locks until the server's `idle_in_transaction_session_timeout` (0025 item 5) closed the session.
+
+1. **`tx.Exec` defers a rollback** that runs unless `Exec` already committed or rolled back: a panic in `fn` or in
+   the queries factory, and `runtime.Goexit` (a test's `t.FailNow` inside `fn`), end the transaction too. Nothing is
+   recovered: a panic goes on untouched, so recovery and the panic alert (`utility.ReportPanic`) work as before. A
+   rollback error on that path is dropped: the panic under way is the failure being reported.
+2. Tests: `TestTx_Executor` (sqlmock: a panicking `fn`, a panic with a failing rollback, a panicking factory, a
+   `Goexit` — each rolls back, the panic keeps its value, every expectation met) and `TestTx_Exec_Panic_I` (real
+   Postgres, a background job's ctx and a request's `*gin.Context`: after the panic the pool's in-use count is back
+   where it was and the transaction's session is no longer `idle in transaction`). Without the rollback the
+   integration test fails (the connection stays out of the pool) and its cleanup hangs on the held lock.
+3. A derivative with its own transaction helper (or one copied before this) checks it the same way: a deferred
+   rollback that runs unless the transaction already ended.
