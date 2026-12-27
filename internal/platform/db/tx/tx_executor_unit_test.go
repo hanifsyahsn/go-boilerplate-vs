@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTx_Executor(t *testing.T) {
+func TestTx_Executor_U(t *testing.T) {
 	errFn := errors.New("something went wrong")
 	errRollback := errors.New("rollback failed")
 

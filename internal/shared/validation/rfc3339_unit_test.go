@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIsRFC3339(t *testing.T) {
+func TestIsRFC3339_U(t *testing.T) {
 	validate := validator.New()
 	err := validate.RegisterValidation("rfc3339", IsRFC3339)
 	require.NoError(t, err)

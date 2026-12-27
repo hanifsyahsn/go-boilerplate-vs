@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNew(t *testing.T) {
+func TestNew_U(t *testing.T) {
 	underlying := errors.New("db connection failed")
 
 	tests := []struct {
@@ -78,7 +78,7 @@ func TestAppError_Unwrap_U(t *testing.T) {
 	}
 }
 
-func TestAppError_WithSource(t *testing.T) {
+func TestAppError_WithSource_U(t *testing.T) {
 	tests := []struct {
 		name string
 		set  func(e *AppError) *AppError
@@ -99,7 +99,7 @@ func TestAppError_WithSource(t *testing.T) {
 	}
 }
 
-func TestValidationErrors_Error(t *testing.T) {
+func TestValidationErrors_Error_U(t *testing.T) {
 	tests := []struct {
 		name string
 		errs ValidationErrors
@@ -117,7 +117,7 @@ func TestValidationErrors_Error(t *testing.T) {
 	}
 }
 
-func TestFieldPointer(t *testing.T) {
+func TestFieldPointer_U(t *testing.T) {
 	tests := []struct {
 		name      string
 		namespace string
@@ -281,7 +281,7 @@ func TestCode_Comparable_U(t *testing.T) {
 	}
 }
 
-func TestCode_SafeToThrow(t *testing.T) {
+func TestCode_SafeToThrow_U(t *testing.T) {
 	tests := []struct {
 		name     string
 		code     Code
@@ -346,7 +346,7 @@ func registerCustomValidators(v *validator.Validate) {
 	})
 }
 
-func TestValidatorError(t *testing.T) {
+func TestValidatorError_U(t *testing.T) {
 	v := validator.New()
 	registerCustomValidators(v)
 
@@ -408,7 +408,7 @@ func TestValidatorError(t *testing.T) {
 	assert.Equal(t, "/Name", byField["Name"].Pointer)
 }
 
-func TestValidatorError_Small(t *testing.T) {
+func TestValidatorError_Small_U(t *testing.T) {
 	type simplePayload struct {
 		Email string `validate:"required,email"`
 	}
@@ -437,7 +437,7 @@ func TestValidatorError_Small(t *testing.T) {
 	}
 }
 
-func TestFieldLabel(t *testing.T) {
+func TestFieldLabel_U(t *testing.T) {
 	type Address struct {
 		City string `json:"city"`
 	}
@@ -550,7 +550,7 @@ func TestFieldLabel(t *testing.T) {
 	}
 }
 
-func TestJSONFieldName(t *testing.T) {
+func TestJSONFieldName_U(t *testing.T) {
 	type Payload struct {
 		Named   string `json:"full_name"`
 		NoTag   string

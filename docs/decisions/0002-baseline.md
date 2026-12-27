@@ -88,7 +88,7 @@ locks until the server's `idle_in_transaction_session_timeout` (0025 item 5) clo
    the queries factory, and `runtime.Goexit` (a test's `t.FailNow` inside `fn`), end the transaction too. Nothing is
    recovered: a panic goes on untouched, so recovery and the panic alert (`utility.ReportPanic`) work as before. A
    rollback error on that path is dropped: the panic under way is the failure being reported.
-2. Tests: `TestTx_Executor` (sqlmock: a panicking `fn`, a panic with a failing rollback, a panicking factory, a
+2. Tests: `TestTx_Executor_U` (sqlmock: a panicking `fn`, a panic with a failing rollback, a panicking factory, a
    `Goexit` — each rolls back, the panic keeps its value, every expectation met) and `TestTx_Exec_Panic_I` (real
    Postgres, a background job's ctx and a request's `*gin.Context`: after the panic the pool's in-use count is back
    where it was and the transaction's session is no longer `idle in transaction`). Without the rollback the

@@ -59,8 +59,12 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
    500 in `handlerutil.WriteError`. `jsonapi.WriteErrorsContext(ctx, w, ...)` logs the wrapped cause with
    `status`, `code`, `err`: `request rejected` (warn, 4xx), `request failed` (error, 5xx), or `request
    cancelled` (warn) for a 5xx whose ctx is cancelled or whose chain holds `context.Canceled` — the ctx is the
-   real signal, since lib/pq reports a cancelled query as a Postgres error. `context.DeadlineExceeded` stays an
-   error (our timeout). `request_id` comes from ctx, else from the response header. `WriteErrors` is the
+   real signal, since lib/pq reports a cancelled query as a Postgres error. That ctx is the request's
+   (`handlerutil.RequestContext`), which net/http cancels when the client hangs up; the service's queries run on
+   the `*gin.Context`, which is never cancelled (gin's `ContextWithFallback` is off — decided 2026-12-27, kept as a
+   low residual risk), so a hang-up doesn't stop them: they finish, or end at the service role's 20 s
+   `statement_timeout`. In practice `request cancelled` marks a 5xx answered to a client that had already left.
+   `context.DeadlineExceeded` stays an error (our timeout). `request_id` comes from ctx, else from the response header. `WriteErrors` is the
    `context.Background()` variant. `AppError.Unwrap()` returns `Err`, so `errors.Is` sees through it; the cause
    never reaches the response body. An error with `RetryAfter` (`WithRetryAfter`, every rate-limit 429) adds a
    `Retry-After` header.

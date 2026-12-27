@@ -11,7 +11,7 @@ type testNotBlankStruct struct {
 	Name string `validate:"notblank"`
 }
 
-func TestNotBlank(t *testing.T) {
+func TestNotBlank_U(t *testing.T) {
 	v := validator.New()
 	err := v.RegisterValidation("notblank", NotBlank)
 	require.NoError(t, err)

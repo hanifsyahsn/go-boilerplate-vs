@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +34,100 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func TestSafeGo_U(t *testing.T) {
+	testCases := []struct {
+		name   string
+		n      int            // goroutines started with SafeGo
+		panics func(int) bool // whether goroutine i panics instead of finishing
+	}{
+		{
+			name:   "fn runs in its own goroutine",
+			n:      1,
+			panics: func(int) bool { return false },
+		},
+		{
+			name:   "a panic is recovered and logged, the process goes on",
+			n:      1,
+			panics: func(int) bool { return true },
+		},
+		{
+			name:   "a panic in one goroutine leaves the others to finish",
+			n:      10,
+			panics: func(i int) bool { return i%2 == 0 },
+		},
+		{
+			name:   "many panics in a row are each recovered and logged",
+			n:      20,
+			panics: func(int) bool { return true },
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf syncBuffer
+			l, err := logging.New(&buf, logging.FormatJSON, "info")
+			require.NoError(t, err)
+			prev := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prev)
+
+			var wg sync.WaitGroup
+			finished := make([]atomic.Bool, tc.n)
+			wantPanics := 0
+			for i := range tc.n {
+				if tc.panics(i) {
+					wantPanics++
+				}
+				wg.Add(1)
+				SafeGo(func() {
+					defer wg.Done()
+					if tc.panics(i) {
+						panic(fmt.Sprintf("boom-%d", i))
+					}
+					finished[i].Store(true)
+				})
+			}
+
+			done := make(chan struct{})
+			go func() { wg.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for the goroutines")
+			}
+
+			for i := range tc.n {
+				require.Equal(t, !tc.panics(i), finished[i].Load(), "goroutine %d", i)
+			}
+			// fn's deferred wg.Done runs before SafeGo's recover logs, so
+			// wait for the records; one per panic, each with its value.
+			require.Eventually(t, func() bool {
+				return countRecords(buf.String(), "msg", "panic recovered") == wantPanics
+			}, time.Second, 5*time.Millisecond, buf.String())
+			for i := range tc.n {
+				if tc.panics(i) {
+					rec := findRecord(t, buf.String(), "panic", fmt.Sprintf("boom-%d", i))
+					require.NotNil(t, rec, "goroutine %d's panic not logged", i)
+					require.Equal(t, "ERROR", rec["level"])
+					require.NotEmpty(t, rec["stack"])
+				}
+			}
+		})
+	}
+}
+
+// countRecords counts the JSON records in out whose key equals want.
+func countRecords(out, key, want string) int {
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) == nil && rec[key] == want {
+			n++
+		}
+	}
+	return n
 }
 
 func TestSafeGoContext_U(t *testing.T) {
@@ -84,7 +180,7 @@ func TestSafeGoContext_U(t *testing.T) {
 				return
 			}
 
-			// Find this case's record by its panic value: the TestSafeGo_*
+			// Find this case's record by its panic value: another test's
 			// goroutines may still be logging their own recovered panics.
 			var rec map[string]any
 			require.Eventually(t, func() bool {

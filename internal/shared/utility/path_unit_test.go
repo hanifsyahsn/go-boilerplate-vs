@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestProjectRootFrom(t *testing.T) {
+func TestProjectRootFrom_U(t *testing.T) {
 	t.Run("success - go.mod in the starting directory", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module example.com/test\n"), 0o644))
@@ -74,7 +74,7 @@ func TestProjectRootFrom(t *testing.T) {
 	})
 }
 
-func TestProjectRoot_projectRootWithGetwd(t *testing.T) {
+func TestProjectRoot_projectRootWithGetwd_U(t *testing.T) {
 	t.Run("success - returns module root for a valid working directory", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module example.com/test\n"), 0o644))
@@ -103,7 +103,7 @@ func TestProjectRoot_projectRootWithGetwd(t *testing.T) {
 	})
 }
 
-func TestProjectRoot(t *testing.T) {
+func TestProjectRoot_U(t *testing.T) {
 	t.Run("success - delegates to os.Getwd and finds this module's root", func(t *testing.T) {
 		// This test runs from within the actual repo, so it should find
 		// the real go.mod without any directory manipulation.

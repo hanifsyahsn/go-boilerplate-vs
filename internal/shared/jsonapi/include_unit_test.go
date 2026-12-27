@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestResolveIncludePolicy(t *testing.T) {
+func TestResolveIncludePolicy_U(t *testing.T) {
 	cfg := IncludeConfig{
 		Allowed: []string{"created_by", "department", "created_by.company"},
 		Default: []string{"created_by"},

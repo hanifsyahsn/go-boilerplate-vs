@@ -307,9 +307,12 @@ Added 2026-11-09 as the boilerplate's base security.
   a hash in `login_key`, decision 0029) so a burst of failures on one account raises a security alert; an attempt
   the IP cap refuses has no key. A failed account lookup (a DB error, not "no such email") gives both tokens back with `Return`: no password
   was tried. Every give-back (`Return` / `Reset`, in login and password change) runs on
-  `context.WithoutCancel(ctx)`: a client that hung up cancels the request ctx, Redis refuses a call on it, and the
-  count would stay taken although no password was tried or the right one was (`TestService_Login_GiveBackOutlivesRequest_U`,
-  `TestService_Change_ResetOutlivesRequest_U`). Every
+  `context.WithoutCancel(ctx)`, so a give-back never depends on the caller's ctx still being live. Today a service's
+  ctx is the `*gin.Context`, whose `Done` is nil (gin's `ContextWithFallback` is off — decided 2026-12-27, kept as a
+  low residual risk): a client that hangs up cancels nothing, and the give-back would run anyway. The guard is for a
+  ctx that can be cancelled (`ContextWithFallback` on, a test, a caller passing `c.Request.Context()`): Redis refuses
+  a call on a cancelled ctx, and the count would stay taken although no password was tried or the right one was
+  (`TestService_Login_GiveBackOutlivesRequest_U`, `TestService_Change_ResetOutlivesRequest_U`). Every
   attempt `Take`s a token
   **before the DB read** (so parallel guesses can't outrun the count — `TestService_Login_ParallelGuesses_U`);
   an unknown email and a wrong password keep it (so a 429 doesn't reveal whether the email exists); the right
