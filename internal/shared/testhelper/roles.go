@@ -125,8 +125,11 @@ func startRolesContainer(t *testing.T) *RolesDB {
 	return r
 }
 
+// dsn escapes the user and password, so one with ', $, \, %, @ or : reaches the server as written.
 func (r *RolesDB) dsn(user, password, database string) string {
-	return fmt.Sprintf("postgres://%s:%s@%s/%s?sslmode=disable", user, password, r.address, database)
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, password), Host: r.address, Path: "/" + database,
+		RawQuery: "sslmode=disable"}
+	return u.String()
 }
 
 // migrate runs every migration on RolesDatabase as user.

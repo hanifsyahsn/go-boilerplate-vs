@@ -261,6 +261,10 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 		CREATE FUNCTION legacy_fn() RETURNS int LANGUAGE sql AS 'SELECT 1';
 		CREATE TABLE legacy_part (id int, k int NOT NULL) PARTITION BY RANGE (k);
 		CREATE TABLE legacy_part_1 PARTITION OF legacy_part FOR VALUES FROM (0) TO (10);
+		CREATE TABLE legacy_identity (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, v text);
+		CREATE EXTENSION citext;
+		CREATE EXTENSION tablefunc;
+		CREATE TABLE legacy_ci (email citext);
 		GRANT CONNECT ON DATABASE app_db TO other_granted WITH GRANT OPTION;`)
 	require.NoError(t, err)
 
@@ -344,13 +348,45 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 	t.Run("no row of the adopted database changes", func(t *testing.T) {
 		require.Equal(t, rows, rowsFingerprint(t, r.Super))
 	})
-	t.Run("everything the superuser owned in the database now belongs to the migrator", func(t *testing.T) {
+	t.Run("everything the superuser owned in the database, an identity column's sequence too, now belongs to the migrator", func(t *testing.T) {
 		require.Empty(t, queryStrings(t, r.Super, `
 			SELECT x FROM (
-			  SELECT relname::text AS x, relowner AS o FROM pg_class WHERE relnamespace = 'public'::regnamespace
-			  UNION ALL SELECT typname::text, typowner FROM pg_type WHERE typnamespace = 'public'::regnamespace
-			  UNION ALL SELECT proname::text, proowner FROM pg_proc WHERE pronamespace = 'public'::regnamespace) s
+			  SELECT relname::text AS x, relowner AS o FROM pg_class c WHERE relnamespace = 'public'::regnamespace
+			    AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.deptype = 'e'
+			                    AND ((d.classid = 'pg_class'::regclass AND d.objid = c.oid)
+			                         OR (d.classid = 'pg_type'::regclass AND d.objid = c.reltype)))
+			  UNION ALL SELECT typname::text, typowner FROM pg_type t WHERE typnamespace = 'public'::regnamespace
+			    AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.deptype = 'e'
+			                    AND d.classid = 'pg_type'::regclass AND d.objid = t.oid)
+			  UNION ALL SELECT proname::text, proowner FROM pg_proc p WHERE pronamespace = 'public'::regnamespace
+			    AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.deptype = 'e'
+			                    AND d.classid = 'pg_proc'::regclass AND d.objid = p.oid)) s
 			WHERE o <> $1::regrole`, testhelper.RolesMigrator))
+		require.Equal(t, []string{testhelper.RolesMigrator}, queryStrings(t, r.Super,
+			`SELECT relowner::regrole::text FROM pg_class WHERE oid = pg_get_serial_sequence('legacy_identity', 'id')::regclass`))
+	})
+	t.Run("an extension's functions and types stay with the extension's owner and still work for the app", func(t *testing.T) {
+		// Every function and type of an extension in public, with its owner.
+		members := queryStrings(t, r.Super, `
+			SELECT x FROM (
+			  SELECT 'function ' || p.oid::regprocedure::text || ' ' || p.proowner::regrole::text AS x FROM pg_proc p
+			  JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+			  WHERE p.pronamespace = 'public'::regnamespace
+			  UNION ALL SELECT 'type ' || t.oid::regtype::text || ' ' || t.typtype::text || ' ' || t.typowner::regrole::text
+			  FROM pg_type t
+			  JOIN pg_depend d ON d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e'
+			  WHERE t.typnamespace = 'public'::regnamespace) s ORDER BY x`)
+		for _, m := range members {
+			require.True(t, strings.HasSuffix(m, " test"), "an extension object is no longer the superuser's: %s", m)
+		}
+		require.Contains(t, members, "type citext b test")
+		require.Contains(t, members, "type tablefunc_crosstab_2 c test", "a composite type of an extension")
+		require.Contains(t, members, "function normal_rand(integer,double precision,double precision) test")
+
+		_, err := r.Service.Exec(`INSERT INTO legacy_ci (email) VALUES ('Ada@Example.test')`)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), queryInt64(t, r.Service, `SELECT count(*) FROM legacy_ci WHERE email = 'ada@example.test'`))
+		require.Equal(t, int64(3), queryInt64(t, r.Readonly, `SELECT count(*) FROM normal_rand(3, 0, 1)`))
 	})
 	t.Run("the other service's database is untouched and still its own", func(t *testing.T) {
 		require.Equal(t, otherBefore, state(t, other))
@@ -377,9 +413,13 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 		require.NoError(t, err)
 		_, err = r.Service.Exec(`SELECT nextval('legacy_counter')`)
 		require.NoError(t, err)
+		_, err = r.Service.Exec(`INSERT INTO legacy_identity (v) VALUES ('x')`)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), queryInt64(t, r.Readonly, `SELECT count(*) FROM legacy_identity`))
 	})
 	t.Run("the migrator alters an adopted table and partition", func(t *testing.T) {
-		_, err := r.Migrator.Exec(`ALTER TABLE notes ADD COLUMN migrator_probe int; ALTER TABLE legacy_part_1 ADD CHECK (id > 0)`)
+		_, err := r.Migrator.Exec(`ALTER TABLE notes ADD COLUMN migrator_probe int; ALTER TABLE legacy_part_1 ADD CHECK (id > 0);
+			ALTER TABLE legacy_identity ALTER COLUMN id RESTART WITH 100`)
 		require.NoError(t, err)
 	})
 	t.Run("a table the migrator creates later is the app's to use at once", func(t *testing.T) {
@@ -471,11 +511,29 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 		require.Equal(t, []string{"app_migrator 2", "app_readonly 3", "app_service 120"}, queryStrings(t, r.Super,
 			`SELECT rolname || ' ' || rolconnlimit FROM pg_roles WHERE rolname LIKE 'app\_%' ORDER BY rolname`))
 	})
-	t.Run("a new password takes effect on the next run", func(t *testing.T) {
-		code, out := r.RunRolesScript(t, map[string]string{"DB_READONLY_PASSWORD": "rotated-pw"})
-		require.Equal(t, 0, code, out)
-		require.Error(t, r.TryConnect(t, testhelper.RolesReadonly, "readonly-pw", testhelper.RolesDatabase))
-		require.NoError(t, r.TryConnect(t, testhelper.RolesReadonly, "rotated-pw", testhelper.RolesDatabase))
+	t.Run("a new password takes effect on the next run, exactly as written", func(t *testing.T) {
+		// Each case rotates from the one before it: the old password stops working, the new one works.
+		previous := "readonly-pw"
+		passwords := []struct{ name, password string }{
+			{name: "a plain one", password: "rotated-pw"},
+			{name: "single quotes", password: `it's 'quoted''`},
+			{name: "shell expansions", password: `$HOME $(id) ${x:-y} ` + "`id`"},
+			{name: "backslashes, one at the end", password: `back\slash \\ \n \'\`},
+			{name: "psql variable syntax", password: `:prefix :'prefix' :"prefix" \getenv`},
+			{name: "double quotes and SQL", password: `"x"; DROP ROLE app_service; --`},
+			{name: "URL and connection string characters", password: `p@ss:w/rd?x=1&y=%20 dbname=other_db`},
+		}
+		for _, tc := range passwords {
+			t.Run(tc.name, func(t *testing.T) {
+				code, out := r.RunRolesScript(t, map[string]string{"DB_READONLY_PASSWORD": tc.password})
+				require.Equal(t, 0, code, out)
+				require.Error(t, r.TryConnect(t, testhelper.RolesReadonly, previous, testhelper.RolesDatabase))
+				require.NoError(t, r.TryConnect(t, testhelper.RolesReadonly, tc.password, testhelper.RolesDatabase))
+				require.Equal(t, int64(1), queryInt64(t, r.Super, `SELECT count(*) FROM pg_roles WHERE rolname = $1`,
+					testhelper.RolesService), "the service role is still there")
+				previous = tc.password
+			})
+		}
 	})
 	t.Run("no password reaches a server log that records every statement", func(t *testing.T) {
 		for _, setting := range []string{"log_statement = 'all'", "log_min_duration_statement = 0", "log_transaction_sample_rate = 1"} {
