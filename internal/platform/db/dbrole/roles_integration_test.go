@@ -168,6 +168,67 @@ func TestRolesScript_FreshDatabase_I(t *testing.T) {
 				FROM pg_database WHERE datname = $1`, testhelper.RolesPrefix))
 		require.NoError(t, r.TryConnect(t, testhelper.RolesService, "service-pw", testhelper.RolesPrefix))
 	})
+	// The app roles' settings in one database, per role.
+	settingsIn := func(t *testing.T, database string) []string {
+		t.Helper()
+		return queryStrings(t, r.Super, `SELECT r.rolname || ' ' || array_to_string(ARRAY(SELECT c FROM unnest(s.setconfig) c ORDER BY c), ',')
+			FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole JOIN pg_database d ON d.oid = s.setdatabase
+			WHERE d.datname = $1 ORDER BY r.rolname`, database)
+	}
+	t.Run("setting up another database of the service (a restored copy) leaves the timeouts of the first", func(t *testing.T) {
+		const restored = testhelper.RolesPrefix + "_restore"
+		code, out := r.RunRolesScript(t, nil)
+		require.Equal(t, 0, code, out)
+		live := settingsIn(t, testhelper.RolesDatabase)
+		require.Len(t, live, 3)
+		_, err := r.Super.Exec(`CREATE DATABASE ` + restored)
+		require.NoError(t, err)
+		t.Cleanup(func() { _, _ = r.Super.Exec(`DROP DATABASE IF EXISTS ` + restored + ` WITH (FORCE)`) })
+
+		code, out = r.RunRolesScript(t, map[string]string{"DB_ROLE_DATABASE": restored})
+		require.Equal(t, 0, code, out)
+		require.Equal(t, live, settingsIn(t, testhelper.RolesDatabase))
+		require.Equal(t, live, settingsIn(t, restored))
+		// The app on the first database still starts: a new session has its timeouts.
+		service := r.Open(t, testhelper.RolesService, "service-pw", testhelper.RolesDatabase)
+		require.NoError(t, Guard(context.Background(), service, false))
+	})
+	t.Run("a run keeps the settings in the service's other databases, even one set by hand, and takes back those in a database that only shares the prefix's letters", func(t *testing.T) {
+		databases := []struct {
+			name string
+			kept bool
+		}{
+			{name: testhelper.RolesPrefix, kept: true},
+			{name: testhelper.RolesPrefix + "_restore", kept: true},
+			{name: "application"},
+		}
+		for _, db := range databases {
+			if queryInt64(t, r.Super, `SELECT count(*) FROM pg_database WHERE datname = $1`, db.name) == 0 {
+				_, err := r.Super.Exec(`CREATE DATABASE ` + db.name)
+				require.NoError(t, err)
+				t.Cleanup(func() { _, _ = r.Super.Exec(`DROP DATABASE IF EXISTS ` + db.name + ` WITH (FORCE)`) })
+			}
+			_, err := r.Super.Exec(`ALTER ROLE ` + testhelper.RolesService + ` IN DATABASE ` + db.name + ` SET work_mem = '64MB'`)
+			require.NoError(t, err)
+		}
+		before := map[string][]string{}
+		for _, db := range databases {
+			before[db.name] = settingsIn(t, db.name)
+		}
+
+		code, out := r.RunRolesScript(t, nil)
+		require.Equal(t, 0, code, out)
+		for _, db := range databases {
+			t.Run(db.name, func(t *testing.T) {
+				if db.kept {
+					require.Equal(t, before[db.name], settingsIn(t, db.name))
+					require.Contains(t, strings.Join(settingsIn(t, db.name), " "), "work_mem=64MB")
+					return
+				}
+				require.Empty(t, settingsIn(t, db.name))
+			})
+		}
+	})
 }
 
 // A server: Postgres is shared with another service and the database already
@@ -248,18 +309,18 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 		{name: "a connection limit that isn't a number", env: map[string]string{"DB_READONLY_CONNECTION_LIMIT": "10; DROP"}, wantOut: "DB_READONLY_CONNECTION_LIMIT must be a whole number from 1 to 9999"},
 		{name: "a connection limit over 9999", env: map[string]string{"DB_SERVICE_CONNECTION_LIMIT": "10000"}, wantOut: "DB_SERVICE_CONNECTION_LIMIT must be a whole number from 1 to 9999"},
 		{name: "a connection limit with a leading zero", env: map[string]string{"DB_SERVICE_CONNECTION_LIMIT": "050"}, wantOut: "DB_SERVICE_CONNECTION_LIMIT must be a whole number from 1 to 9999"},
-		{name: "a timeout of 0 (no timeout at all)", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "0"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
-		{name: "a timeout of 0 with a unit", env: map[string]string{"DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT": "0s"}, wantOut: "DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT must be a whole number and a unit"},
-		{name: "a timeout without a unit", env: map[string]string{"DB_READONLY_STATEMENT_TIMEOUT": "20"}, wantOut: "DB_READONLY_STATEMENT_TIMEOUT must be a whole number and a unit"},
-		{name: "a timeout with a unit Postgres doesn't know", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20sec"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
-		{name: "a timeout with a space", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20 s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
-		{name: "a negative timeout", env: map[string]string{"DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT": "-1s"}, wantOut: "DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT must be a whole number and a unit"},
-		{name: "a fractional timeout", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "1.5s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
-		{name: "a timeout with a leading zero", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "020s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
-		{name: "a timeout that isn't only a duration", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20s'; DROP TABLE users; --s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
-		{name: "a timeout with a second line", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20\ns"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
-		{name: "a timeout over 24h", env: map[string]string{"DB_READONLY_STATEMENT_TIMEOUT": "1441min"}, wantOut: "DB_READONLY_STATEMENT_TIMEOUT must be a whole number and a unit"},
-		{name: "a timeout with more than four digits", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "10000ms"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number and a unit"},
+		{name: "a timeout of 0 (no timeout at all)", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "0"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a timeout of 0 with a unit", env: map[string]string{"DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT": "0s"}, wantOut: "DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a timeout without a unit", env: map[string]string{"DB_READONLY_STATEMENT_TIMEOUT": "20"}, wantOut: "DB_READONLY_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a timeout with a unit Postgres doesn't know", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20sec"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a timeout with a space", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20 s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a negative timeout", env: map[string]string{"DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT": "-1s"}, wantOut: "DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a fractional timeout", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "1.5s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a timeout with a leading zero", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "020s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a timeout that isn't only a duration", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20s'; DROP TABLE users; --s"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a timeout with a second line", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "20\ns"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a timeout over 24h", env: map[string]string{"DB_READONLY_STATEMENT_TIMEOUT": "1441min"}, wantOut: "DB_READONLY_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
+		{name: "a timeout with more than four digits", env: map[string]string{"DB_SERVICE_STATEMENT_TIMEOUT": "10000ms"}, wantOut: "DB_SERVICE_STATEMENT_TIMEOUT must be a whole number from 1 to 9999 and a unit"},
 	}
 	for _, tc := range badInput {
 		t.Run("refused, nothing changed: "+tc.name, func(t *testing.T) {

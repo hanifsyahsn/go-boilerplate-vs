@@ -53,8 +53,12 @@ and idle-in-transaction timeouts per role, checked by the guard)
    `DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT` (30s), the read-only role `DB_READONLY_STATEMENT_TIMEOUT` (5min) and
    `DB_READONLY_IDLE_IN_TRANSACTION_TIMEOUT` (5min), from `.env.db` (a whole number from 1 to 9999 and a unit `ms` /
    `s` / `min` / `h`, 1ms to 24h — `20s`, not `20000ms` — checked before anything changes); the migrator gets `0` for both, written out, so a database-wide
-   default can't cut a migration short. Every other setting of the three roles — role-wide, in this or any database —
-   is reset on each run, like a hand grant. The service's 20 s stays under the HTTP server's 30 s write timeout (0031),
+   default can't cut a migration short. Every other setting of the three roles — role-wide, in this database or in a
+   database that isn't this service's — is reset on each run, like a hand grant. Another database of the service
+   (`<prefix>` or `<prefix>_…`, a restored copy) keeps its settings — whatever is set there, by its own run or by hand,
+   stays until the script runs for that database, as its grants and owners do (*fixed 2026-12-27*: a run
+   for a restored copy used to reset the live database's timeouts too, and the guard then refused the app at its
+   next start; `TestRolesScript_FreshDatabase_I`). The service's 20 s stays under the HTTP server's 30 s write timeout (0031),
    so the client still gets the JSON:API 500 of a cancelled query (SQLSTATE `57014`); the 30 s idle timeout ends a
    transaction a stuck goroutine left open, with its row locks. A handler that needs longer (an export, a report)
    raises its own for its transaction only: `SET LOCAL statement_timeout = '2min'` as the first statement in its

@@ -73,8 +73,8 @@ roles_main() (
 			;;
 		esac
 	done
-	# The timeouts: a whole number and one of Postgres' units ms, s, min or h, from 1ms to 24h (0 would turn the
-	# timeout off).
+	# The timeouts: a whole number from 1 to 9999 and one of Postgres' units ms, s, min or h, from 1ms to 24h (0 would
+	# turn the timeout off).
 	DB_SERVICE_STATEMENT_TIMEOUT=${DB_SERVICE_STATEMENT_TIMEOUT:-20s}
 	DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT=${DB_SERVICE_IDLE_IN_TRANSACTION_TIMEOUT:-30s}
 	DB_READONLY_STATEMENT_TIMEOUT=${DB_READONLY_STATEMENT_TIMEOUT:-5min}
@@ -95,7 +95,7 @@ roles_main() (
 		"" | 0* | *[!0-9]* | ?????*) number= ;;
 		esac
 		if [ -z "$number" ] || [ $((number * unit_ms)) -gt 86400000 ]; then
-			echo "roles.sh: $name must be a whole number and a unit (ms, s, min or h), from 1ms to 24h: 20s, 5min" >&2
+			echo "roles.sh: $name must be a whole number from 1 to 9999 and a unit (ms, s, min or h), from 1ms to 24h: 20s, 5min" >&2
 			exit 1
 		fi
 	done
@@ -141,17 +141,21 @@ SELECT format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NORE
 SELECT format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS CONNECTION LIMIT %s PASSWORD %L',
               :'readonly', :'readonly_limit'::int, :'readonly_password')
 \gexec
--- Session settings: whatever was set for the three roles (role-wide, in this or any database) is reset, then each
--- gets its timeouts in this database. A setting for a role in a database outranks a role-wide and a database-wide
--- one; only a SET in the session itself (or the connection string's options) changes it again, which is how a
--- handler that needs longer raises its own (SET LOCAL statement_timeout in its transaction). The migrator's 0 is
--- written out, so a database-wide timeout can't cut a migration short.
+-- Session settings: whatever was set for the three roles (role-wide, in this database or in any database that isn't
+-- this service's) is reset, then each gets its timeouts in this database. Another database of the service (<prefix>
+-- or <prefix>_…, a restored copy) keeps its own: it got them from its own run, and resetting them would leave the
+-- app there with no timeouts, which dbrole.Guard refuses at its next start. A setting for a role in a database
+-- outranks a role-wide and a database-wide one; only a SET in the session itself (or the connection string's
+-- options) changes it again, which is how a handler that needs longer raises its own (SET LOCAL statement_timeout in
+-- its transaction). The migrator's 0 is written out, so a database-wide timeout can't cut a migration short.
 SELECT CASE WHEN s.setdatabase = 0 THEN format('ALTER ROLE %I RESET ALL', r.rolname)
             ELSE format('ALTER ROLE %I IN DATABASE %I RESET ALL', r.rolname, d.datname) END
 FROM pg_db_role_setting s
 JOIN pg_roles r ON r.oid = s.setrole
 LEFT JOIN pg_database d ON d.oid = s.setdatabase
 WHERE r.rolname IN (:'migrator', :'service', :'readonly')
+  AND (d.datname IS NULL OR d.datname = current_database()
+       OR NOT (d.datname = :'prefix' OR starts_with(d.datname, :'prefix' || '_')))
 \gexec
 SELECT format('ALTER ROLE %I IN DATABASE %I SET %s = %L', t.role, current_database(), t.setting, t.value)
 FROM (VALUES (:'migrator', 'statement_timeout', '0'),
