@@ -13,7 +13,9 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,6 +30,9 @@ func TestService_Logout_U(t *testing.T) {
 		token    string
 		stub     func(q *sqlc.MockQuerier, sq *authsharedsqlc.MockQuerier, m *jwttoken.MockM)
 		wantCode apperror.Code
+		// commitErr fails the commit after fn returned nil; wantRevoked is the sessions counted as ended.
+		commitErr   error
+		wantRevoked int64
 	}{
 		{
 			name:  "a valid token: its session row locked first, then revoked as logout",
@@ -40,6 +45,18 @@ func TestService_Logout_U(t *testing.T) {
 					sq.EXPECT().RevokeSession(gomock.Any(), revoke).Return(int64(1), nil),
 				)
 			},
+			wantRevoked: 1,
+		},
+		{
+			name:  "a logout whose commit fails is a 500 and counts no session as ended (metrics)",
+			token: "ref",
+			stub: func(q *sqlc.MockQuerier, sq *authsharedsqlc.MockQuerier, m *jwttoken.MockM) {
+				m.EXPECT().VerifyRefreshToken("ref").Return(claims, nil)
+				q.EXPECT().GetRefreshTokenFamily(gomock.Any(), jti).Return(familyID, nil)
+				sq.EXPECT().LockSession(gomock.Any(), familyID).Return(nil)
+				sq.EXPECT().RevokeSession(gomock.Any(), revoke).Return(int64(1), nil)
+			},
+			commitErr: errors.New("commit failed"), wantCode: apperror.CodeInternal,
 		},
 		{
 			name:  "a session already revoked: still a success",
@@ -115,9 +132,17 @@ func TestService_Logout_U(t *testing.T) {
 			tc.stub(q, sq, m)
 			store := NewMockStoreI(ctrl)
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(_ context.Context, fn func(authsharedsqlc.Querier) error) error { return fn(sq) }).AnyTimes()
+				func(_ context.Context, fn func(authsharedsqlc.Querier) error) error {
+					if err := fn(sq); err != nil {
+						return err
+					}
+					return tc.commitErr
+				}).AnyTimes()
 
+			revoked := metrics.AuthSessionsRevoked.WithLabelValues(authshared.RevokeReasonLogout)
+			before := testutil.ToFloat64(revoked)
 			err := NewService(q, store, m).Logout(context.Background(), tc.token)
+			require.InDelta(t, before+float64(tc.wantRevoked), testutil.ToFloat64(revoked), 0, "auth_sessions_revoked_total{logout}")
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)

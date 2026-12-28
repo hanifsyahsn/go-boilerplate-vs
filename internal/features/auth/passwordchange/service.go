@@ -97,6 +97,7 @@ func (s *service) Change(ctx context.Context, userID int64, sessionID uuid.UUID,
 	}
 
 	var email string
+	var revoked int64 // sessions ended, counted once the tx committed
 	err = s.store.RunInTx(ctx, func(q Querier) error {
 		// The pending login codes end first, before the users row is written:
 		// a verification locks its challenge, then updates users.
@@ -109,7 +110,7 @@ func (s *service) Change(ctx context.Context, userID int64, sessionID uuid.UUID,
 		if email, err = q.SetPassword(ctx, sqlc.SetPasswordParams{ID: userID, PasswordHash: hash}); err != nil {
 			return internal(fmt.Errorf("SetPassword(%d) (%s): %w", userID, feature, err))
 		}
-		if _, err = authshared.EndUserSessions(ctx, q, userID, uuid.NullUUID{UUID: sessionID, Valid: true},
+		if revoked, err = authshared.EndUserSessions(ctx, q, userID, uuid.NullUUID{UUID: sessionID, Valid: true},
 			authshared.RevokeReasonPasswordChanged); err != nil {
 			return internal(fmt.Errorf("(%s): %w", feature, err))
 		}
@@ -118,6 +119,7 @@ func (s *service) Change(ctx context.Context, userID int64, sessionID uuid.UUID,
 	if err != nil {
 		return err
 	}
+	authshared.CountSessionsRevoked(authshared.RevokeReasonPasswordChanged, revoked)
 
 	s.emailer.Send(ctx, authshared.EmailPasswordChanged, userID, authshared.PasswordChangedEmail(email))
 	return nil

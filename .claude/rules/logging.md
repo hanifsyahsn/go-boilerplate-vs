@@ -8,6 +8,7 @@ paths:
   - "internal/platform/notifier/**"
   - "internal/platform/metrics/**"
   - "internal/platform/ratelimit/observe*"
+  - "internal/features/auth/shared/metrics*"
   - "internal/platform/middleware/**"
   - "internal/platform/server/**"
   - "internal/shared/requestid/**"
@@ -136,5 +137,9 @@ one); `GET /metrics` is served only on `METRICS_ADDRESS` (a listener of its own,
   sentence), its label values as constants there, listed in decision 0038 and in the dashboard
   (`deploy/observability`). A value only main knows (the pool, a queue length) is registered from main
   (`RegisterDB`, `RegisterQueue`).
+- **A count of something a transaction did is added after it committed** (`authshared.CountSessionsRevoked` after
+  `RunInTx` returned nil): a rolled-back write happened nowhere. An attempt's result comes from the error the service
+  returned (`authshared.Outcome`: ok / limited (429) / failed (other 4xx) / error), counted once in the exported
+  method (`Login` → `login`).
 - **Tests read the delta**, not the value: the registry is the package's and other tests add to it —
   `before := testutil.ToFloat64(c)`, act, `require.InDelta(t, before+n, testutil.ToFloat64(c), 0)`.

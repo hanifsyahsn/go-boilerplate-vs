@@ -14,9 +14,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpverification/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/authsharedtest"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
@@ -305,7 +307,9 @@ func TestService_Verify_U(t *testing.T) {
 			svc.(*service).newFamilyID = func() uuid.UUID { return familyID }
 			svc.(*service).now = func() time.Time { return now }
 
+			before := authsharedtest.ResultCounts(metrics.AuthLoginCodes)
 			got, err := svc.Verify(context.Background(), tc.req, Client{IP: "203.0.113.7", UserAgent: "Mozilla/5.0 (test)"})
+			authsharedtest.RequireOneResult(t, metrics.AuthLoginCodes, before, tc.wantCode)
 			require.Equal(t, tc.wantLimits, tc.limiter.calls)
 			if tc.wantCode.IsZero() {
 				require.NoError(t, err)

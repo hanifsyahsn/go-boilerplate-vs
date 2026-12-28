@@ -51,10 +51,12 @@ const (
 	DropWriteFailed = "write_failed"
 )
 
-// The results of CleanupRuns.
+// The results of CleanupRuns (ok / failed) and of the auth attempts (all four).
 const (
-	ResultOK     = "ok"
-	ResultFailed = "failed"
+	ResultOK      = "ok"
+	ResultFailed  = "failed"
+	ResultLimited = "limited"
+	ResultError   = "error"
 )
 
 // Background work.
@@ -87,6 +89,27 @@ var (
 		Name: "notifier_send_failures_total",
 		Help: "Ops alerts the sender failed to deliver.",
 	})
+)
+
+// Auth (decision 0038 item 2): counts only, never who. A spike of failed or limited is the dashboard's sign of
+// guessing; the activity log and the security alerts say against which account or from which IP.
+var (
+	AuthLogins = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "auth_login_attempts_total",
+		Help: "Login step 1 (email + password), by result: ok (a code was sent), failed (wrong credentials, an inactive account, a 4xx), limited (429) or error.",
+	}, []string{"result"})
+	AuthLoginCodes = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "auth_login_code_verifications_total",
+		Help: "Login step 2 (the emailed code), by result: ok (a session started), failed (a wrong code, an ended or unknown challenge, an inactive account), limited (429) or error.",
+	}, []string{"result"})
+	AuthRefreshReuse = factory.NewCounter(prometheus.CounterOpts{
+		Name: "auth_refresh_token_reuse_total",
+		Help: "Spent refresh tokens presented again outside the grace window: each ended its session (token_reused).",
+	})
+	AuthSessionsRevoked = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "auth_sessions_revoked_total",
+		Help: "Sessions ended, by reason (auth_sessions.revoke_reason), counted after the transaction committed.",
+	}, []string{"reason"})
 )
 
 func init() {

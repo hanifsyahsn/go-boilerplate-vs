@@ -82,14 +82,17 @@ func (s *service) Update(ctx context.Context, userID int64, req UpdateRequest, a
 			fmt.Errorf("(%s): admin %d tried to deactivate themselves", feature, actorID))
 	}
 
-	var out UserResource
+	var (
+		out     UserResource
+		revoked int64 // sessions ended, counted once the tx committed
+	)
 	err := s.store.RunInTx(ctx, func(q Querier) error {
 		r, err := q.SetUserActive(ctx, sqlc.SetUserActiveParams{ID: userID, IsActive: *req.IsActive})
 		if err != nil {
 			return userError(err, "SetUserActive", userID, "We couldn't update the user.")
 		}
 		if !*req.IsActive {
-			if _, err = authshared.EndUserSessions(ctx, q, userID, uuid.NullUUID{}, authshared.RevokeReasonDeactivated); err != nil {
+			if revoked, err = authshared.EndUserSessions(ctx, q, userID, uuid.NullUUID{}, authshared.RevokeReasonDeactivated); err != nil {
 				return apperror.New(apperror.CodeInternal,
 					"We couldn't update the user. Please try again, and contact support if the problem continues.",
 					fmt.Errorf("(%s): %w", feature, err))
@@ -101,6 +104,7 @@ func (s *service) Update(ctx context.Context, userID int64, req UpdateRequest, a
 	if err != nil {
 		return UserResource{}, err
 	}
+	authshared.CountSessionsRevoked(authshared.RevokeReasonDeactivated, revoked)
 	return out, nil
 }
 

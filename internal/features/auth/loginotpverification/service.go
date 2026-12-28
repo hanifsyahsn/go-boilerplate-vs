@@ -16,6 +16,7 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
@@ -107,7 +108,14 @@ const (
 	rightCode                // compared, right
 )
 
+// Verify runs login step 2 and counts its result in auth_login_code_verifications_total (decision 0038 item 2).
 func (s *service) Verify(ctx context.Context, req Request, client Client) (Result, error) {
+	res, err := s.verify(ctx, req, client)
+	metrics.AuthLoginCodes.WithLabelValues(authshared.Outcome(err)).Inc()
+	return res, err
+}
+
+func (s *service) verify(ctx context.Context, req Request, client Client) (Result, error) {
 	var (
 		res     Result
 		outcome error // a wrong code's 422: the count commits, then it's returned

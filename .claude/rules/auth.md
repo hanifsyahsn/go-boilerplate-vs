@@ -190,6 +190,10 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   rotated in. Logout has a transaction for this. A new path that touches a session and its tokens follows the
   same order. Tests: `TestService_Refresh_RevokeInFlight_I`, `TestEndSessions_RefreshInFlight_I`,
   `TestService_Logout_RefreshInFlight_I` (`testhelper.BeginRotation` / `LockSessionRow` hold the locks).
+- **Metrics** (decision 0038 item 2): login step 1 / 2 results (`auth_login_attempts_total`,
+  `auth_login_code_verifications_total`), refresh reuse, and every ended session by reason
+  (`auth_sessions_revoked_total`, added with `authshared.CountSessionsRevoked` **after** the commit). A new path that
+  ends sessions counts them the same way; never a user, email or IP in a label (see logging.md *Metrics*).
 - Logout revokes the presented token's session (`logout`) and clears the cookies; a missing / invalid /
   unknown token is still a 204. The session's access tokens stop working at once.
 - **Signed-in devices** (slices `session/list`, `session/revoke`, resource type `sessions`, shared in

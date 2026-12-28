@@ -1,6 +1,6 @@
 # 0038 — Observability: Prometheus metrics, logs and dashboards on the host
 
-Status: in progress (2026-12-29) — item 1 (the app's metrics) built; items 2–3 (auth counters, the host stack) follow
+Status: in progress (2026-12-29) — items 1 (the app's metrics) and 2 (auth counters) built; item 3 (the host stack) follows
 
 A service told us what happened only through its logs (`log/slog`, JSON in production) and the ops alerts (0011):
 nothing showed a trend (requests per route, latency, the DB pool filling up, a rate limit refusing more and more), and
@@ -35,7 +35,16 @@ metrics, one place to read its logs, and one dashboard.
    - **Labels are bounded sets only.** Never a user id, an email, an IP, a path, a request id or an error text in a
      label: each new value is a new series kept in memory and on disk, and the metrics port has no auth. A per-user
      question is answered by the activity log (0008), not a metric.
-2. **Auth counters** (login and login-code results, refresh token reuse, sessions revoked): a piece of its own.
+2. **Auth counters** (`authshared.Outcome`, `authshared.CountSessionsRevoked`), counts only, never who:
+   - `auth_login_attempts_total{result}` (login step 1) and `auth_login_code_verifications_total{result}` (step 2):
+     `result` from the error the service returned — nil `ok` (a code sent / a session started), a 429 `limited`,
+     any other 4xx `failed` (wrong credentials, a wrong code, an ended challenge, an inactive account), the rest
+     `error`. A request refused before the service (validation, the per-IP limit) is not an attempt here; the
+     per-IP refusals are in `ratelimit_rejections_total`.
+   - `auth_refresh_token_reuse_total`: a spent token presented outside the grace window (its session ended).
+   - `auth_sessions_revoked_total{reason}` (the `auth_sessions.revoke_reason` values): logout, a remote sign-out,
+     a password change / reset, a deactivation, a reuse — **counted after the transaction committed**, by the
+     number of sessions it ended (a rolled-back revoke ended nothing).
 3. **The host stack** (`deploy/observability/`, one per host): Prometheus (scrape 15 s, 90 days), Loki (90 days),
    Alloy reading the containers' logs through a read-only docker-socket-proxy, Grafana with a dashboard and example
    alert rules, every port on 127.0.0.1: a piece of its own.

@@ -42,7 +42,8 @@ func (s *service) Revoke(ctx context.Context, userID int64, sessionID string) er
 		return notFound(fmt.Errorf("uuid.Parse(%q) (%s): %w", sessionID, feature, err))
 	}
 
-	return s.store.RunInTx(ctx, func(q Querier) error {
+	var revoked int64
+	if err := s.store.RunInTx(ctx, func(q Querier) error {
 		if _, err := q.LockLiveSession(ctx, sqlc.LockLiveSessionParams{FamilyID: familyID, UserID: userID}); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return notFound(fmt.Errorf("LockLiveSession(%s, %d) (%s): not the caller's or not live: %w", familyID, userID, feature, err))
@@ -50,12 +51,18 @@ func (s *service) Revoke(ctx context.Context, userID int64, sessionID string) er
 			return apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 				fmt.Errorf("LockLiveSession(%s) (%s): %w", familyID, feature, err))
 		}
-		if _, err := q.RevokeSession(ctx, authsharedsqlc.RevokeSessionParams{
+		n, err := q.RevokeSession(ctx, authsharedsqlc.RevokeSessionParams{
 			FamilyID: familyID, Reason: authshared.RevokeReasonSignedOutRemotely,
-		}); err != nil {
+		})
+		if err != nil {
 			return apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 				fmt.Errorf("RevokeSession(%s) (%s): %w", familyID, feature, err))
 		}
+		revoked = n
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	authshared.CountSessionsRevoked(authshared.RevokeReasonSignedOutRemotely, revoked)
+	return nil
 }

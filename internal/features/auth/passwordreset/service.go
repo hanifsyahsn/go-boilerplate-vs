@@ -3,10 +3,9 @@ package passwordreset
 
 import (
 	"context"
-	"fmt"
-
 	"database/sql"
 	"errors"
+	"fmt"
 
 	uuid "github.com/google/uuid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/passwordreset/sqlc"
@@ -49,8 +48,11 @@ func (s *service) Reset(ctx context.Context, req Request) error {
 			fmt.Errorf("password.Hash() (%s): %w", feature, err))
 	}
 
-	var userID int64
-	var email string
+	var (
+		userID  int64
+		email   string
+		revoked int64 // sessions ended, counted once the tx committed
+	)
 	err = s.store.RunInTx(ctx, func(q Querier) error {
 		var err error
 		userID, err = q.ConsumeAuthToken(ctx, authsharedsqlc.ConsumeAuthTokenParams{
@@ -77,7 +79,7 @@ func (s *service) Reset(ctx context.Context, req Request) error {
 			return apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 				fmt.Errorf("SetPasswordAfterReset(%d) (%s): %w", userID, feature, err))
 		}
-		if _, err = authshared.EndUserSessions(ctx, q, userID, uuid.NullUUID{}, authshared.RevokeReasonPasswordReset); err != nil {
+		if revoked, err = authshared.EndUserSessions(ctx, q, userID, uuid.NullUUID{}, authshared.RevokeReasonPasswordReset); err != nil {
 			return apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 				fmt.Errorf("(%s): %w", feature, err))
 		}
@@ -86,6 +88,7 @@ func (s *service) Reset(ctx context.Context, req Request) error {
 	if err != nil {
 		return err
 	}
+	authshared.CountSessionsRevoked(authshared.RevokeReasonPasswordReset, revoked)
 
 	s.emailer.Send(ctx, authshared.EmailPasswordChanged, userID, authshared.PasswordChangedEmail(email))
 	return nil

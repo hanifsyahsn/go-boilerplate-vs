@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/authsharedtest"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
@@ -172,7 +173,9 @@ func TestService_Login_U(t *testing.T) {
 			svc.(*service).newCode = func() string { return code }
 			svc.(*service).now = func() time.Time { return now }
 
+			before := authsharedtest.ResultCounts(metrics.AuthLogins)
 			got, err := svc.Login(context.Background(), tc.req, testClient)
+			authsharedtest.RequireOneResult(t, metrics.AuthLogins, before, tc.wantCode)
 			require.Equal(t, tc.wantMails, mail.Sent())
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
@@ -244,7 +247,9 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 			limits := Limiters{Email: emailLimit, IP: ipLimit, Send: tc.send}
 			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailerOver(mail), limits, testaccount.Accounts{})
 
+			before := authsharedtest.ResultCounts(metrics.AuthLogins)
 			_, err = svc.Login(context.Background(), Request{Email: "jane@example.com", Password: "Passw0rd!"}, testClient)
+			authsharedtest.RequireOneResult(t, metrics.AuthLogins, before, tc.wantCode)
 			require.Equal(t, "Take otpsend:9", tc.send.calls[0], "the send is counted per user")
 			// The right password settled the failure limits before any send: the
 			// email's count reset, the IP's token back — whatever happens next.

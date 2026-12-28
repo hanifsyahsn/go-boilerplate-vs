@@ -14,10 +14,12 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	internalshareddto "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/dto"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -81,6 +83,9 @@ func TestService_Refresh_U(t *testing.T) {
 		wantCode apperror.Code
 		// wantDetail, when set, is the error's user-facing message.
 		wantDetail string
+		// commitErr fails the commit after fn returned nil; wantReuse is the reuses counted, each with its session ended.
+		commitErr error
+		wantReuse int64
 	}{
 		{
 			name:  "a live token: a new pair with the live role and the same session as sid, same family, the old token rotated, the session's use recorded",
@@ -209,7 +214,16 @@ func TestService_Refresh_U(t *testing.T) {
 				verified(q, m, rotatedAgo(time.Minute))
 				q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(1), nil)
 			},
-			wantCode: CodeSessionExpired,
+			wantCode: CodeSessionExpired, wantReuse: 1,
+		},
+		{
+			name:  "a reuse whose revocation doesn't commit is a 500 and counts neither a reuse nor an ended session (metrics)",
+			token: "ref",
+			stub: func(q *MockQuerier, m *jwttoken.MockM) {
+				verified(q, m, rotatedAgo(time.Minute))
+				q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(1), nil)
+			},
+			commitErr: errors.New("commit failed"),
 		},
 		{
 			name:  "a token rotated within the grace window (concurrent refresh): 401 refresh_superseded, the family kept",
@@ -352,12 +366,25 @@ func TestService_Refresh_U(t *testing.T) {
 
 			store := NewMockStoreI(ctrl)
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(ctx context.Context, fn func(Querier) error) error { return fn(q) }).AnyTimes()
+				func(ctx context.Context, fn func(Querier) error) error {
+					if err := fn(q); err != nil {
+						return err
+					}
+					return tc.commitErr
+				}).AnyTimes()
 
 			svc := NewService(store, m, accessTTL, refreshTTL)
 			svc.(*service).now = func() time.Time { return now }
 
+			revoked := metrics.AuthSessionsRevoked.WithLabelValues(authshared.RevokeReasonTokenReused)
+			revokedBefore, reuseBefore := testutil.ToFloat64(revoked), testutil.ToFloat64(metrics.AuthRefreshReuse)
 			got, err := svc.Refresh(context.Background(), tc.token, client)
+			require.InDelta(t, reuseBefore+float64(tc.wantReuse), testutil.ToFloat64(metrics.AuthRefreshReuse), 0, "auth_refresh_token_reuse_total")
+			require.InDelta(t, revokedBefore+float64(tc.wantReuse), testutil.ToFloat64(revoked), 0, "auth_sessions_revoked_total{token_reused}")
+			if tc.commitErr != nil {
+				require.ErrorIs(t, err, tc.commitErr)
+				return
+			}
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)

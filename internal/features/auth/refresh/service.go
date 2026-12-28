@@ -12,6 +12,7 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	internalshareddto "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/dto"
@@ -118,8 +119,9 @@ func (s *service) Refresh(ctx context.Context, refreshToken string, client auths
 	}
 
 	var (
-		res    Result
-		reused bool
+		res     Result
+		reused  bool
+		revoked int64 // sessions the reuse ended, counted once the tx committed
 	)
 	err = s.store.RunInTx(ctx, func(q Querier) error {
 		// Session row first, then the token row: the order every revoke
@@ -161,11 +163,13 @@ func (s *service) Refresh(ctx context.Context, refreshToken string, client auths
 				return apperror.New(CodeRefreshSuperseded, supersededMessage,
 					fmt.Errorf("(%s): token %s was just rotated (concurrent refresh)", feature, jti))
 			}
-			if _, err := q.RevokeSession(ctx, authsharedsqlc.RevokeSessionParams{
+			n, err := q.RevokeSession(ctx, authsharedsqlc.RevokeSessionParams{
 				FamilyID: token.FamilyID, Reason: authshared.RevokeReasonTokenReused,
-			}); err != nil {
+			})
+			if err != nil {
 				return internalError(fmt.Errorf("RevokeSession(%s) (%s): %w", token.FamilyID, feature, err))
 			}
+			revoked = n
 			// Commit the revocation; the 401 is returned after the tx.
 			reused = true
 			return nil
@@ -224,6 +228,8 @@ func (s *service) Refresh(ctx context.Context, refreshToken string, client auths
 		return Result{}, err
 	}
 	if reused {
+		metrics.AuthRefreshReuse.Inc()
+		authshared.CountSessionsRevoked(authshared.RevokeReasonTokenReused, revoked)
 		return Result{}, sessionExpired(fmt.Errorf("(%s): spent token %s presented again, family revoked", feature, jti))
 	}
 

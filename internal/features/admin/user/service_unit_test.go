@@ -3,14 +3,17 @@ package user
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/golang/mock/gomock"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/admin/user/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/pagination"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,6 +88,9 @@ func TestService_Update_U(t *testing.T) {
 		stub     func(q *sqlc.MockQuerier, tq *MockQuerier)
 		want     UserResource
 		wantCode apperror.Code
+		// commitErr fails the commit after fn returned nil; wantRevoked is the sessions counted as ended.
+		commitErr   error
+		wantRevoked int64
 	}{
 		{
 			name: "nothing to change: the user as it stands", userID: 3, isActive: nil,
@@ -119,7 +125,16 @@ func TestService_Update_U(t *testing.T) {
 					}).Return(int64(2), nil),
 				)
 			},
-			want: UserResource{ID: "3", Name: "Jane", IsActive: false},
+			want: UserResource{ID: "3", Name: "Jane", IsActive: false}, wantRevoked: 2,
+		},
+		{
+			name: "a deactivation whose commit fails counts no session as ended (metrics)", userID: 3, isActive: &no,
+			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
+				tq.EXPECT().SetUserActive(gomock.Any(), gomock.Any()).Return(sqlc.SetUserActiveRow{ID: 3, Name: "Jane"}, nil)
+				tq.EXPECT().LockUserSessions(gomock.Any(), gomock.Any()).Return(nil)
+				tq.EXPECT().RevokeUserSessions(gomock.Any(), gomock.Any()).Return(int64(2), nil)
+			},
+			commitErr: errors.New("commit failed"),
 		},
 		{
 			name: "re-activating yourself is allowed", userID: 1, isActive: &yes,
@@ -163,9 +178,21 @@ func TestService_Update_U(t *testing.T) {
 			tc.stub(q, tq)
 			store := NewMockStoreI(ctrl)
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(ctx context.Context, fn func(Querier) error) error { return fn(tq) }).AnyTimes()
+				func(ctx context.Context, fn func(Querier) error) error {
+					if err := fn(tq); err != nil {
+						return err
+					}
+					return tc.commitErr
+				}).AnyTimes()
 
+			revoked := metrics.AuthSessionsRevoked.WithLabelValues(authshared.RevokeReasonDeactivated)
+			before := testutil.ToFloat64(revoked)
 			got, err := NewService(q, store).Update(context.Background(), tc.userID, UpdateRequest{IsActive: tc.isActive}, 1)
+			require.InDelta(t, before+float64(tc.wantRevoked), testutil.ToFloat64(revoked), 0, "auth_sessions_revoked_total{deactivated}")
+			if tc.commitErr != nil {
+				require.ErrorIs(t, err, tc.commitErr)
+				return
+			}
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)

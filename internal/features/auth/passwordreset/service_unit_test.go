@@ -11,8 +11,10 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,6 +28,9 @@ func TestService_Reset_U(t *testing.T) {
 		wantCode    apperror.Code
 		wantPointer string
 		wantNotice  bool
+		// commitErr fails the commit after fn returned nil; wantRevoked is the sessions counted as ended.
+		commitErr   error
+		wantRevoked int64
 	}{
 		{
 			name: "a valid token: consumed, the pending login challenges ended before the password is set (email verified), the session rows locked, then every session ended, then the notice sent",
@@ -43,7 +48,18 @@ func TestService_Reset_U(t *testing.T) {
 					}).Return(int64(2), nil),
 				)
 			},
-			wantNotice: true,
+			wantNotice: true, wantRevoked: 2,
+		},
+		{
+			name: "a reset whose commit fails counts no session as ended (metrics) and sends no notice",
+			stub: func(q *MockQuerier) {
+				q.EXPECT().ConsumeAuthToken(gomock.Any(), consume).Return(int64(7), nil)
+				q.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(nil)
+				q.EXPECT().SetPasswordAfterReset(gomock.Any(), gomock.Any()).Return("jane@example.com", nil)
+				q.EXPECT().LockUserSessions(gomock.Any(), gomock.Any()).Return(nil)
+				q.EXPECT().RevokeUserSessions(gomock.Any(), gomock.Any()).Return(int64(2), nil)
+			},
+			commitErr: errors.New("commit failed"),
 		},
 		{
 			name: "an unknown, used or expired token: 422 invalid_token on the token, nothing changed",
@@ -98,12 +114,25 @@ func TestService_Reset_U(t *testing.T) {
 			tc.stub(q)
 			store := NewMockStoreI(ctrl)
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(ctx context.Context, fn func(Querier) error) error { return fn(q) }).AnyTimes()
+				func(ctx context.Context, fn func(Querier) error) error {
+					if err := fn(q); err != nil {
+						return err
+					}
+					return tc.commitErr
+				}).AnyTimes()
 			fake := &mailer.Fake{}
 			svc := NewService(store, authshared.Emailer{Mailer: fake, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
 			svc.(*service).hash = func(string) (string, error) { return "hashed", tc.hashErr }
 
+			revoked := metrics.AuthSessionsRevoked.WithLabelValues(authshared.RevokeReasonPasswordReset)
+			before := testutil.ToFloat64(revoked)
 			err := svc.Reset(context.Background(), Request{Token: "tok", Password: "N3w-Passw0rd"})
+			require.InDelta(t, before+float64(tc.wantRevoked), testutil.ToFloat64(revoked), 0, "auth_sessions_revoked_total{password_reset}")
+			if tc.commitErr != nil {
+				require.ErrorIs(t, err, tc.commitErr)
+				require.Empty(t, fake.Sent())
+				return
+			}
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)

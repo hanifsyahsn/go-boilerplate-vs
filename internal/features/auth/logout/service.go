@@ -62,12 +62,15 @@ func (s *service) Logout(ctx context.Context, refreshToken string) error {
 	// Session row locked first, then revoked (authshared.EndSession): a
 	// refresh in flight finishes first, and the token it rotated in is revoked
 	// with the rest.
+	var revoked int64
 	if err = s.store.RunInTx(ctx, func(q authsharedsqlc.Querier) error {
-		_, err := authshared.EndSession(ctx, q, familyID, authshared.RevokeReasonLogout)
+		n, err := authshared.EndSession(ctx, q, familyID, authshared.RevokeReasonLogout)
+		revoked = n
 		return err
 	}); err != nil {
 		return apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
 			fmt.Errorf("(%s): %w", feature, err))
 	}
+	authshared.CountSessionsRevoked(authshared.RevokeReasonLogout, revoked)
 	return nil
 }

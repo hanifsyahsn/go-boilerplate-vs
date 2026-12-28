@@ -13,6 +13,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
@@ -124,7 +125,14 @@ func ipFailureKey(ip string) string {
 	return "loginip:" + ratelimit.IPKey(ip)
 }
 
+// Login runs login step 1 and counts its result in auth_login_attempts_total (decision 0038 item 2).
 func (s *service) Login(ctx context.Context, req Request, client Client) (authshared.LoginChallengeResource, error) {
+	res, err := s.login(ctx, req, client)
+	metrics.AuthLogins.WithLabelValues(authshared.Outcome(err)).Inc()
+	return res, err
+}
+
+func (s *service) login(ctx context.Context, req Request, client Client) (authshared.LoginChallengeResource, error) {
 	email := strings.TrimSpace(req.Email) // the fold and the lookup get the same value
 	ipKey := ipFailureKey(client.IP)
 	// Take before anything else (not peek now, count later): the bcrypt

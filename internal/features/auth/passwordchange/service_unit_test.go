@@ -14,8 +14,10 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,6 +46,9 @@ func TestService_Change_U(t *testing.T) {
 		wantMsg     string
 		wantPointer string
 		wantNotice  bool
+		// commitErr fails the commit after fn returned nil; wantRevoked is the sessions counted as ended.
+		commitErr   error
+		wantRevoked int64
 	}{
 		{
 			name: "the right current password: the pending login challenges ended before the new password is set, the other session rows locked, then every other session ended, the caller's kept, a notice sent",
@@ -64,7 +69,18 @@ func TestService_Change_U(t *testing.T) {
 					}).Return(int64(2), nil),
 				)
 			},
-			wantNotice: true,
+			wantNotice: true, wantRevoked: 2,
+		},
+		{
+			name: "a change whose commit fails counts no session as ended (metrics) and sends no notice", req: right,
+			stub: func(q *sqlc.MockQuerier, tq *MockQuerier) {
+				q.EXPECT().GetUserPassword(gomock.Any(), int64(7)).Return("hash-of:Passw0rd!", nil)
+				tq.EXPECT().EndUserLoginChallenges(gomock.Any(), gomock.Any()).Return(nil)
+				tq.EXPECT().SetPassword(gomock.Any(), gomock.Any()).Return("jane@example.com", nil)
+				tq.EXPECT().LockUserSessions(gomock.Any(), gomock.Any()).Return(nil)
+				tq.EXPECT().RevokeUserSessions(gomock.Any(), gomock.Any()).Return(int64(2), nil)
+			},
+			commitErr: errors.New("commit failed"),
 		},
 		{
 			name: "a wrong current password: 422 wrong_password on current_password, nothing changed",
@@ -141,7 +157,12 @@ func TestService_Change_U(t *testing.T) {
 			tc.stub(q, tq)
 			store := NewMockStoreI(ctrl)
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(ctx context.Context, fn func(Querier) error) error { return fn(tq) }).AnyTimes()
+				func(ctx context.Context, fn func(Querier) error) error {
+					if err := fn(tq); err != nil {
+						return err
+					}
+					return tc.commitErr
+				}).AnyTimes()
 			limiter := tc.limiter
 			if limiter == nil {
 				limiter = ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: 15 * time.Minute})
@@ -151,7 +172,15 @@ func TestService_Change_U(t *testing.T) {
 			svc.(*service).check = func(hash, plain string) bool { return hash == "hash-of:"+plain }
 			svc.(*service).hash = func(plain string) (string, error) { return "hash-of:" + plain, tc.hashErr }
 
+			revoked := metrics.AuthSessionsRevoked.WithLabelValues(authshared.RevokeReasonPasswordChanged)
+			before := testutil.ToFloat64(revoked)
 			err := svc.Change(context.Background(), 7, current, tc.req)
+			require.InDelta(t, before+float64(tc.wantRevoked), testutil.ToFloat64(revoked), 0, "auth_sessions_revoked_total{password_changed}")
+			if tc.commitErr != nil {
+				require.ErrorIs(t, err, tc.commitErr)
+				require.Empty(t, fake.Sent())
+				return
+			}
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError
 				require.ErrorAs(t, err, &appErr)
