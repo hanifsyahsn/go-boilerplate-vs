@@ -91,7 +91,8 @@ migrate_dirty:
 	migrate -path internal/platform/db/migration -database "$$DB_MIGRATE_SOURCE" force $(SEQ)
 
 # Security scans (base security). When (decision 0002): before every production release, on the
-# commit being released; at least monthly on master; after a dependency or toolchain bump. LOCAL ONLY: it runs only
+# commit being released; on every push and weekly on master in CI (make ci_sec, decision 0037); after a dependency or
+# toolchain bump. Outside CI, LOCAL ONLY: it runs only
 # with the confirmation typed on the command line —
 #     make sec SEC_PASSWORD=imsureitislocal
 # A value from .env or the environment is refused (origin must be "command line"),
@@ -118,35 +119,40 @@ GOSEC_VERSION ?= v2.30.0
 GOVULNCHECK_VERSION ?= v1.9.0
 GITLEAKS_VERSION ?= v8.30.1
 TRIVY_IMAGE ?= aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+# The scan's image and ci_image's get a per-run suffix (the shell's pid): two CI builds on one Docker daemon must
+# never remove or inspect each other's image.
 SEC_SCAN_IMAGE := go_boilerplate_vs_api:sec-scan
 SEC_SCAN_DIR := .sec-scan
 
-sec:
+# The guard alone, so its rule can be tested without running the scans (decision 0037's tests).
+sec_guard:
 	@if [ "$(origin SEC_PASSWORD)" != "command line" ] || [ "$(SEC_PASSWORD)" != "$(SEC_PASSWORD_EXPECTED)" ]; then \
-		echo "make sec runs only on a developer's machine. Confirm by typing: make sec SEC_PASSWORD=<phrase from the Makefile>"; \
-		echo "(a SEC_PASSWORD from .env or the environment doesn't count). Not run."; \
+		echo "make sec runs only on a developer's machine or in CI. Confirm by typing: make sec SEC_PASSWORD=<phrase from the Makefile>"; \
+		echo "(a SEC_PASSWORD from .env or the environment doesn't count; CI runs make ci_sec). Not run."; \
 		exit 1; \
 	fi
+
+sec: sec_guard
 	@status=0; \
 	echo "== gosec"; gosec -quiet -exclude-generated -severity medium ./... || status=1; \
 	echo "== semgrep"; semgrep scan --config p/golang --config .semgrep/ --error --metrics=off || status=1; \
 	echo "== govulncheck"; govulncheck ./... || status=1; \
 	echo "== gitleaks"; gitleaks git -v --redact || status=1; \
-	echo "== trivy (image OS packages)"; \
-	if docker build -q --build-arg VERSION=sec-scan-$$(date +%s) -t $(SEC_SCAN_IMAGE) . >/dev/null \
-		&& mkdir -p $(SEC_SCAN_DIR) && docker save -o $(SEC_SCAN_DIR)/image.tar $(SEC_SCAN_IMAGE); then \
+	echo "== trivy (image OS packages)"; img=$(SEC_SCAN_IMAGE)-$$$$; \
+	if docker build -q --build-arg VERSION=sec-scan-$$(date +%s) -t $$img . >/dev/null \
+		&& mkdir -p $(SEC_SCAN_DIR) && docker save -o $(SEC_SCAN_DIR)/image.tar $$img; then \
 		MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR)/$(SEC_SCAN_DIR):/scan:ro" \
 			-v go_boilerplate_vs_trivy_cache:/root/.cache $(TRIVY_IMAGE) image --input /scan/image.tar \
 			--scanners vuln --pkg-types os --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --no-progress || status=1; \
 	else echo "image build / save failed (is Docker running?)"; status=1; fi; \
-	rm -rf $(SEC_SCAN_DIR); docker rmi -f $(SEC_SCAN_IMAGE) >/dev/null 2>&1; \
+	rm -rf $(SEC_SCAN_DIR); docker rmi -f $$img >/dev/null 2>&1; \
 	if [ $$status -ne 0 ]; then echo "== sec: FAILED (see above)"; else echo "== sec: all clean"; fi; \
 	exit $$status
 
 sec_install:
-	go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
-	go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-	go install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
+	GOTOOLCHAIN=$$(go env GOVERSION) go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
+	GOTOOLCHAIN=$$(go env GOVERSION) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	GOTOOLCHAIN=$$(go env GOVERSION) go install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
 
 # Lint (static analysis + formatting). Runs anywhere, no guard: no secrets, no outbound calls.
 # staticcheck runs on its own (staticcheck.conf) and inside golangci-lint (.golangci.yml, same checks);
@@ -174,7 +180,7 @@ CHECK_TEST_FLAGS ?=
 
 check:
 	@status=0; \
-	echo "== gofmt"; out=$$(gofmt -l $$(git ls-files '*.go')); \
+	echo "== gofmt"; out=$$("$$(go env GOROOT)/bin/gofmt" -l $$(git ls-files '*.go')); \
 	if [ -n "$$out" ]; then echo "$$out"; echo "not gofmt-ed: run make fmt"; status=1; fi; \
 	echo "== go vet"; go vet ./... || status=1; \
 	echo "== lint"; "$(MAKE)" --no-print-directory lint || status=1; \
@@ -185,9 +191,58 @@ check:
 check_short:
 	@"$(MAKE)" --no-print-directory check CHECK_TEST_FLAGS=-short
 
+# CI (decision 0037): what every pipeline runs — GitHub Actions (.github/workflows/ci.yml) and Jenkins (Jenkinsfile)
+# call these targets and nothing else, so a laptop run predicts the pipeline. `make ci` runs every step even when one
+# fails and fails at the end if any did. Typing `make ci` / `make ci_sec` is the deliberate act that unlocks
+# make sec (decision 0002, amended 2026-12-29): ci_sec passes the phrase on its own command line; a SEC_PASSWORD from
+# .env or the environment still doesn't count. Never run it on a server: it gains nothing there and exports .env to
+# the tools. `make ci_tools` installs the pinned tools on a CI machine (semgrep through pipx).
+SEMGREP_VERSION ?= 1.184.0
+ACTIONLINT_IMAGE ?= rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+CI_IMAGE := go_boilerplate_vs_api:ci
+CI_STEPS := check test_race ci_sec ci_image ci_config
+
+ci:
+	@status=0; \
+	for step in $(CI_STEPS); do \
+		echo "== ci: $$step"; "$(MAKE)" --no-print-directory $$step || status=1; \
+	done; \
+	if [ $$status -ne 0 ]; then echo "== ci: FAILED (see above)"; else echo "== ci: all clean"; fi; \
+	exit $$status
+
+ci_sec:
+	@"$(MAKE)" --no-print-directory sec SEC_PASSWORD=$(SEC_PASSWORD_EXPECTED)
+
+# The release image builds from the Dockerfile and runs as the non-root user (decision 0022); removed afterwards.
+ci_image:
+	@status=0; img=$(CI_IMAGE)-$$$$; \
+	if docker build -q --build-arg VERSION=ci -t $$img . >/dev/null; then \
+		user=$$(docker image inspect -f '{{.Config.User}}' $$img); \
+		if [ "$$user" = "10001:10001" ]; then echo "image builds, runs as $$user"; \
+		else echo "the image runs as '$$user', not 10001:10001 (decision 0022)"; status=1; fi; \
+	else echo "image build failed (is Docker running?)"; status=1; fi; \
+	docker rmi -f $$img >/dev/null 2>&1; \
+	exit $$status
+
+# actionlint on .github/workflows/ (the Jenkinsfile can only be checked by a Jenkins); a repo without workflows
+# (only a Jenkinsfile) has nothing to lint.
+ci_config:
+	@if [ -d .github/workflows ]; then \
+		MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/repo:ro" -w /repo $(ACTIONLINT_IMAGE) -color; \
+	else echo "no .github/workflows: nothing to lint"; fi
+
+# semgrep is reinstalled only when its version differs: a pipx --force under another build's running semgrep (two
+# branches on one agent) would pull it away mid-scan.
+ci_tools: lint_install sec_install
+	@if [ "$$(semgrep --version 2>/dev/null)" = "$(SEMGREP_VERSION)" ]; then echo "semgrep $(SEMGREP_VERSION) already installed"; \
+	else pipx install --force semgrep==$(SEMGREP_VERSION); fi
+
+# `go install pkg@version` ignores this module's go.mod, so with an older Go on PATH (a CI agent) the tools would be
+# built with it and refuse a newer go.mod. GOTOOLCHAIN=$(go env GOVERSION) builds them with go.mod's toolchain
+# (`go env` run in the module switches to it under GOTOOLCHAIN=auto); check's gofmt is that toolchain's too.
 lint_install:
-	go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
-	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	GOTOOLCHAIN=$$(go env GOVERSION) go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
+	GOTOOLCHAIN=$$(go env GOVERSION) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 # Run
 run:
@@ -206,4 +261,4 @@ ec_public:
 test_account:
 	go run ./cmd/testaccount -email "$(EMAIL)" -name "$(or $(NAME),Test account)"
 
-.PHONY: check check_short lint fmt lint_install sec sec_install test test_short test_race test_only test_package test_coverage coverage_report_view mock sqlc migrate_create migrate_up migrate_up1 migrate_down migrate_down1 migrate_dirty db_roles env run ec_private ec_public test_account
+.PHONY: check check_short ci ci_sec ci_image ci_config ci_tools lint fmt lint_install sec sec_guard sec_install test test_short test_race test_only test_package test_coverage coverage_report_view mock sqlc migrate_create migrate_up migrate_up1 migrate_down migrate_down1 migrate_dirty db_roles env run ec_private ec_public test_account

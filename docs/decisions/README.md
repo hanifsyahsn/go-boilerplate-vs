@@ -10,7 +10,7 @@ discussion, open points marked in the file.
 | # | Decision | Status here |
 |---|---|---|
 | [0001](0001-decision-log-and-propagation.md) | Decision log + propagation to derivatives | built |
-| [0002](0002-baseline.md) | Baseline: what every derivative follows from the boilerplate today; amended: `make sec` before every production release, at least monthly and after a bump; trivy scans the image's OS packages; amended 2026-12-27: `tx.Exec` rolls back on a panic | built |
+| [0002](0002-baseline.md) | Baseline: what every derivative follows from the boilerplate today; amended: `make sec` before every production release, after a bump, and (2026-12-29) on every push and weekly on `master` in CI, unlocked by `make ci_sec`; trivy scans the image's OS packages; amended 2026-12-27: `tx.Exec` rolls back on a panic | built |
 | [0003](0003-rate-limit.md) | Rate limit: `Limiter` interface, token bucket, optional Redis | built |
 | [0004](0004-csrf-origin-guard.md) | CSRF `OriginGuard` | built |
 | [0005](0005-cleanup-worker.md) | Worker that deletes expired rows | built |
@@ -43,6 +43,7 @@ discussion, open points marked in the file.
 | [0033](0033-register-same-answer.md) | Register answers the same for a new and a taken email: `202` meta-only, the work after the answer in the background (hash, account + verification link, or an "account already exists" email to an active owner, 3 / h per account); failures only logged; breaking (was `201` + account / `409`) | built |
 | [0034](0034-literal-search.md) | A search filter matches its text literally: `%`, `_` and `\` in `filter[q]` are escaped (`utility.ContainsPattern`), the query takes a ready `q_pattern` | built |
 | [0035](0035-blue-green-deploy.md) | Blue-green deploy, optional (`DEPLOY_STRATEGY=bluegreen`): two slots, the new one checked on `/healthz` with its version, nginx's upstream file switched and reloaded, the old slot drained and stopped (kept for `./deploy.sh rollback`); sudo without a password through a sudoers line (CI) or asked once at a terminal; migrations compatible with the release before, the service role's connection limit 50 | built |
+| [0037](0037-ci.md) | CI is mandatory: `make ci` (check, race, scan, image as 10001, actionlint) on every push and weekly on `master`, the same targets from GitHub Actions (actions pinned by SHA, read-only token) and a `Jenkinsfile`; `make ci_sec` unlocks `make sec` on its own command line (0002 amended); a red build blocks the merge | built |
 
 The list of derivatives, where each decision came from and the adoption tracker are kept out of this public repo,
 in a gitignored `DERIVATIVES.local.md` next to this file on the maintainer's machine.

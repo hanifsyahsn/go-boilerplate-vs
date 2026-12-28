@@ -1,7 +1,7 @@
 # 0002 — Baseline
 
 Status: built (everything below exists in the boilerplate as of commit 871930c); amended 2026-12-22 (when `make sec`
-runs), 2026-12-23 (an image scan) and 2026-12-27 (a transaction rolls back on a panic)
+runs), 2026-12-23 (an image scan), 2026-12-27 (a transaction rolls back on a panic) and 2026-12-29 (the scan in CI, weekly)
 
 What a derivative follows from the boilerplate today. Details live in `CLAUDE.md` and `.claude/rules/`.
 
@@ -73,6 +73,18 @@ item 9 pins it now).
    by bumping the pin (0022 item 9) as its own piece; one with no fixed package yet follows item 5 (the release
    waits, or a written acceptance in the release ticket). There is no ignore file.
 4. It needs a running Docker engine, like `make check`; without one the step fails and says so.
+
+## Amended 2026-12-29: the scan runs in CI, weekly
+
+Decision 0037 gives the boilerplate (and every service) a CI pipeline, as item 6 of the 2026-12-22 amendment foresaw.
+
+1. **`make ci_sec` unlocks `make sec` by passing the phrase on its own command line**, so typing `make ci` or
+   `make ci_sec` is the deliberate act, as typing `SEC_PASSWORD` is. The guard itself is unchanged and is its own
+   target (`make sec_guard`): a `SEC_PASSWORD` from `.env` or the environment still doesn't count. `make ci` is never
+   run on a server that runs the app.
+2. **The scan runs on every push** (a job of the pipeline) and **weekly on `master`** (Mondays), replacing "at least
+   once a month". Items 1 and 3–5 of the 2026-12-22 amendment stay: the release commit's own run must be green, a
+   finding is handled before the release, no fixed version = the release waits or a written acceptance.
 
 ## Amended 2026-12-27: a transaction rolls back on a panic
 

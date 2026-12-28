@@ -110,8 +110,8 @@ shown by `GET /healthz`; `dev` when the image wasn't built by `build.sh`), `VERS
 server may use `latest`). On the host running the app in compose, `DB_SOURCE` in `.env` points at the shared
 Postgres container's name on `internal_network` (`local_postgres` locally, decision 0032) and `REDIS_URL` at `redis`
 (see `.env.example`). Every container logs to `json-file`, 50 MB × 15 files. Run the migrations
-(`make migrate_up`) before deploying a release that adds one. Before building a production release, `make sec
-SEC_PASSWORD=imsureitislocal` on that commit must be green (decision 0002: also at least monthly and after a
+(`make migrate_up`) before deploying a release that adds one. Before building a production release, CI on that
+commit must be green (`make ci`, decision 0037; it runs `make sec`, which decision 0002 also wants weekly and after a
 dependency or toolchain bump); besides the Go code it scans the OS packages of the image (trivy, run from a pinned
 Docker image). The runtime image is pinned to an exact Alpine release (decision 0022 item 9), bumped on purpose.
 
@@ -119,6 +119,21 @@ Every published port (Redis, the app, the shared Postgres) binds `127.0.0.1` onl
 proxy is public, nginx on the host proxies to `127.0.0.1:${LOCAL_ADDRESS}`, and people reach the database through an
 SSH tunnel. Behind it, set `TRUSTED_PROXIES` to the Docker gateway address the proxy's requests arrive from (the
 `client_ip` in the access log; that address only, not its network's subnet), or every client shares one IP.
+
+### CI (decision 0037)
+
+Every push runs `make ci`, the same on a laptop, on GitHub Actions (`.github/workflows/ci.yml`) and on Jenkins
+(`Jenkinsfile`): `make check` (gofmt, vet, lint, full tests), `make test_race`, `make ci_sec` (the five scans of
+`make sec`), `make ci_image` (the release image builds and runs as `10001:10001`) and `make ci_config` (actionlint on
+the workflows). Every step runs even when one fails; the run fails at the end if any did. Both pipelines also run
+weekly on `master` (govulncheck and trivy read live databases). A CI machine installs the pinned tools with
+`make ci_tools` (Go, Docker, `pipx`, git, make and curl must be there). Never run `make ci` on a server that runs the
+app: it exports `.env` to the tools.
+
+A red build blocks the merge: on GitHub, a branch protection rule (or ruleset) on `master` requiring the five `CI`
+jobs; on a self-hosted Git server, its branch protection if it can require a commit status, otherwise only merge
+after Jenkins is green. Jenkins: an agent with one executor (two full suites at once run it out of memory), a multibranch pipeline job on
+this repository (built on a push webhook), Secret text credentials `telegram-bot-token` and `telegram-chat-id` for the failure message.
 
 ### Database roles
 

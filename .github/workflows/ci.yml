@@ -1,0 +1,79 @@
+name: CI
+
+# Decision 0037: every push and pull request runs what `make ci` runs, one job per step (a GitHub runner is one VM
+# per job, so they run side by side); weekly on master as well, because govulncheck and trivy read live databases
+# (decision 0002, amended 2026-12-29). A red job blocks the merge once master's branch protection requires these
+# jobs (README, CI). The checks live in the Makefile: this file only installs the pinned tools and calls targets.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "23 2 * * 1" # Mondays 02:23 UTC, on the default branch
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (gofmt, vet, lint, full tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make lint_install
+      - run: make check
+
+  race:
+    name: race (unit tests under -race)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test_race
+
+  security:
+    name: security (gosec, semgrep, govulncheck, gitleaks, trivy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # gitleaks reads the whole history
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make ci_tools
+      - run: make ci_sec
+
+  image:
+    name: image (builds, runs as 10001)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make ci_image
+
+  config:
+    name: config (actionlint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make ci_config

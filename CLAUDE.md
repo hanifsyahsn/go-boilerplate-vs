@@ -134,6 +134,9 @@ make sec                       # gosec (medium+, no generated code), semgrep (p/
                                # Local only: `make sec SEC_PASSWORD=imsureitislocal`, typed on the command
                                # line (a value from .env / the environment is refused)
 
+make ci                        # what CI runs (decision 0037): check, test_race, ci_sec (make sec, unlocked on its
+                               # own command line), ci_image (builds, runs as 10001), ci_config (actionlint); every
+                               # step runs, fails at the end if any did. GitHub Actions + Jenkinsfile call these targets
 make check                     # AFTER CODING: gofmt, go vet, lint, go test ./... (full); fails if any step did
 make check_short               # same with go test -short (no Docker) — for iterating, not the final run
 make test_race                 # go test -race -short in Docker (decision 0017); PACKAGE=./internal/... to narrow
@@ -308,13 +311,15 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   behind it. `SET LOCAL`, never a plain `SET`: migrate runs a whole run on one connection, so a session setting
   would reach the later migrations. A timed-out run leaves the version dirty →
   `make migrate_dirty SEQ=<previous>`, then run it again (`TestMigration_LockTimeout_I`).
-- **`make sec` runs only on a developer's machine**, unlocked by `SEC_PASSWORD=imsureitislocal` typed on the
-  command line (`$(origin SEC_PASSWORD)` must be `command line`, so a `.env` copied to a server can't carry it).
+- **`make sec` runs only on a developer's machine or in CI**, unlocked by `SEC_PASSWORD=imsureitislocal` typed on the
+  command line (`$(origin SEC_PASSWORD)` must be `command line`, so a `.env` copied to a server can't carry it;
+  `make sec_guard`), or by `make ci` / `make ci_sec`, which pass it on their own command line (decision 0037).
   `ENVIRONMENT` can't be the switch: laptops and the dev server both run `development`. A server gains nothing
   from the scan (same source) and would pay CPU, outbound calls and `.env` secrets exported to the tools. Never
   put `SEC_PASSWORD` in `.env` / `.env.example`.
 - **Security scan (`make sec`) stays green**, and runs before every production release (on that commit, before the
-  build), at least monthly on `master` and after a dependency / toolchain bump (decision 0002, amended 2026-12-22); a
+  build), on every push and weekly on `master` in CI, and after a dependency / toolchain bump (decision 0002, amended
+  2026-12-22 and 2026-12-29); a
   govulncheck or trivy hit with no fixed version blocks the release unless the maintainer accepts it in the release ticket. A finding is fixed, or — when it's a false positive — silenced on
   its own line with the reason: `// #nosec G101 -- a cookie name, not a credential`,
   `// nosemgrep: <rule-id>` on the line before; a gitleaks finding in history → its exact fingerprint in
@@ -403,6 +408,10 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   (Redis ≥ 7) first, and raise `DB_SERVICE_CONNECTION_LIMIT` (30 = one pool of 25) to cover every replica's pool. With Redis down, the auth limits fall back to memory and the general per-IP limit fails open
   (one warning per limiter per 30 s); an unreachable Redis at start is only a warning.
   Behind a reverse proxy, `TRUSTED_PROXIES` must list it, or every client shares the proxy's IP.
+- **CI is mandatory** (decision 0037): `.github/workflows/ci.yml` and `Jenkinsfile` only install tools and call
+  Makefile targets — a new check goes into a target (and `CI_STEPS` if it's a new step), never only into a pipeline
+  file. Actions are pinned by commit SHA with the tag in a comment, `permissions: contents: read`; `make ci_config`
+  (actionlint) checks the workflow. A red build blocks the merge; a flaky test is fixed, not re-run until green.
 - `.semgrep/` is `make sec`'s project ruleset; `semgrep --config .semgrep/` errors if the folder is missing, so
   keep at least one rule there.
 - **Expired rows are pruned by `cleanup.Worker`** (decision 0005, in main's background group): a minute after
