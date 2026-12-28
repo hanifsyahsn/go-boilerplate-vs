@@ -353,8 +353,9 @@ limiter's wait (`WithRetryAfter(d.RetryAfter)` → `Retry-After`). Known trade-o
 - `make sec SEC_PASSWORD=imsureitislocal` (local only — see *Gotchas* in CLAUDE.md; gosec without generated code, semgrep with `p/golang` + `.semgrep/`, govulncheck, gitleaks over git
   history, trivy over the OS packages of a throwaway image built from the Dockerfile) is the security scan; it runs
   all five and fails at the end if any failed, and must stay green (see
-  *Gotchas* in CLAUDE.md for `#nosec` / `nosemgrep`). It runs before every production release, at least monthly on
-  `master` and after a dependency / toolchain bump (decision 0002, amended 2026-12-22). `.semgrep/gin.yml` bans `gin.Default()` (trusts every
+  *Gotchas* in CLAUDE.md for `#nosec` / `nosemgrep`). It runs before every production release, on every push and weekly on
+  `master` in CI (`make ci_sec`, decision 0037), and after a dependency / toolchain bump (decision 0002, amended
+  2026-12-22 and 2026-12-29). `.semgrep/gin.yml` bans `gin.Default()` (trusts every
   proxy) and `context.WithoutCancel` on a `*gin.Context`. A convention worth enforcing gets a rule there.
 - **Login timing**: an unknown email still spends the bcrypt comparisons a wrong password would
   (`password.VerifyOrWaste("", …)` against a dummy hash: one, two for non-NFC input), so the response time doesn't

@@ -14,7 +14,10 @@ import (
 	"github.com/golang/mock/gomock"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/cleanup/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,6 +62,7 @@ func TestWorker_RunOnce_U(t *testing.T) {
 		stub      func(q *sqlc.MockQuerier)
 		want      Result
 		wantLogs  []string // messages, in order
+		wantRun   string   // the cleanup_runs_total result counted
 	}{
 		{
 			name: "each table is deleted in batches until a short one, and the counts are logged", retention: time.Hour,
@@ -79,6 +83,7 @@ func TestWorker_RunOnce_U(t *testing.T) {
 			},
 			want:     Result{RefreshTokens: 3, AuthTokens: 2, LoginOTPs: 1, ActivityLogs: 1, SecurityAlerts: 3},
 			wantLogs: []string{"cleanup done"},
+			wantRun:  metrics.ResultOK,
 		},
 		{
 			name: "a retention of 0 keeps every activity row", retention: 0,
@@ -90,6 +95,7 @@ func TestWorker_RunOnce_U(t *testing.T) {
 				q.EXPECT().DeleteOldSecurityAlerts(gomock.Any(), gomock.Any()).Return(int64(0), nil)
 			},
 			wantLogs: []string{"cleanup done"},
+			wantRun:  metrics.ResultOK,
 		},
 		{
 			name: "one table's error is logged and the others still run", retention: time.Hour,
@@ -103,6 +109,7 @@ func TestWorker_RunOnce_U(t *testing.T) {
 			},
 			want:     Result{AuthSessions: 1},
 			wantLogs: []string{"cleanup failed", "cleanup done"},
+			wantRun:  metrics.ResultFailed,
 		},
 	}
 
@@ -122,7 +129,25 @@ func TestWorker_RunOnce_U(t *testing.T) {
 			w.batchSize = 2
 			w.now = func() time.Time { return now }
 
+			runs := metrics.CleanupRuns.WithLabelValues(tc.wantRun)
+			runsBefore := testutil.ToFloat64(runs)
+			deleted := map[string]prometheus.Counter{}
+			deletedBefore := map[string]float64{}
+			tables := []string{"refresh_tokens", "auth_sessions", "auth_tokens", "login_otps", "api_activity_logs", "security_alerts"}
+			for _, table := range tables {
+				deleted[table] = metrics.CleanupDeletedRows.WithLabelValues(table)
+				deletedBefore[table] = testutil.ToFloat64(deleted[table])
+			}
+
 			require.Equal(t, tc.want, w.RunOnce(context.Background()))
+			require.InDelta(t, runsBefore+1, testutil.ToFloat64(runs), 0, "the run counted with its result")
+			wantDeleted := map[string]int64{"refresh_tokens": tc.want.RefreshTokens, "auth_sessions": tc.want.AuthSessions,
+				"auth_tokens": tc.want.AuthTokens, "login_otps": tc.want.LoginOTPs, "api_activity_logs": tc.want.ActivityLogs,
+				"security_alerts": tc.want.SecurityAlerts}
+			for _, table := range tables {
+				require.InDelta(t, deletedBefore[table]+float64(wantDeleted[table]), testutil.ToFloat64(deleted[table]), 0,
+					"cleanup_deleted_rows_total{table=%s}", table)
+			}
 			recs := records(t, logs.String())
 			var msgs []string
 			for _, r := range recs {
@@ -141,6 +166,26 @@ func TestWorker_RunOnce_U(t *testing.T) {
 				require.Equal(t, "refresh_tokens", recs[0]["table"])
 				require.Equal(t, "ERROR", recs[0]["level"])
 			}
+		})
+	}
+}
+
+func TestWorker_RunOnce_Shutdown_U(t *testing.T) {
+	testCases := []struct{ name string }{
+		{name: "a run a shutdown cut short deletes nothing more and isn't counted as ok or failed"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			w := NewWorker(sqlc.NewMockQuerier(ctrl), time.Hour) // no call expected
+			ok, failed := metrics.CleanupRuns.WithLabelValues(metrics.ResultOK), metrics.CleanupRuns.WithLabelValues(metrics.ResultFailed)
+			okBefore, failedBefore := testutil.ToFloat64(ok), testutil.ToFloat64(failed)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			require.Equal(t, Result{}, w.RunOnce(ctx))
+			require.InDelta(t, okBefore, testutil.ToFloat64(ok), 0)
+			require.InDelta(t, failedBefore, testutil.ToFloat64(failed), 0)
 		})
 	}
 }

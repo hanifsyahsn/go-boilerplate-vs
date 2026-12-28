@@ -6,6 +6,8 @@ paths:
   - "internal/features/cleanup/**"
   - "internal/features/securityalert/**"
   - "internal/platform/notifier/**"
+  - "internal/platform/metrics/**"
+  - "internal/platform/ratelimit/observe*"
   - "internal/platform/middleware/**"
   - "internal/platform/server/**"
   - "internal/shared/requestid/**"
@@ -117,3 +119,22 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   `occurred_at`), one `check` in `NewWorker`, one `SECURITY_ALERT_*` key in config with its default, `.env.example`,
   and its unit + integration cases. A value only the handler knows (like the login identifier) goes onto the row
   through `ActivityNote`, a hash or an id, never personal data in clear.
+
+### Metrics
+
+Decision 0038. `internal/platform/metrics` holds every collector on its own `Registry` (never Prometheus' default
+one); `GET /metrics` is served only on `METRICS_ADDRESS` (a listener of its own, 127.0.0.1 in compose, no auth).
+
+- **A label takes a bounded set of values only**: a route template (`c.FullPath()`, `unmatched` when none), a
+  method, a status, a limiter / rule / table / reason name from a constant. Never a user id, email, IP, path,
+  request id or error text — each value is a series forever, and the port has no auth. A per-user question goes to
+  the activity log.
+- **Count next to the log line of the same event** (`cleanup done` → `cleanup_runs_total`, `notifier: send failed` →
+  `notifier_send_failures_total`, …), so the log says what happened and the metric how often. A counter of a
+  background run skips a run a shutdown cut short, like its log.
+- A new counter: a package-level var in `metrics.go` (`factory.New…`, name `<area>_<what>_total`, `Help` in one
+  sentence), its label values as constants there, listed in decision 0038 and in the dashboard
+  (`deploy/observability`). A value only main knows (the pool, a queue length) is registered from main
+  (`RegisterDB`, `RegisterQueue`).
+- **Tests read the delta**, not the value: the registry is the package's and other tests add to it —
+  `before := testutil.ToFloat64(c)`, act, `require.InDelta(t, before+n, testutil.ToFloat64(c), 0)`.

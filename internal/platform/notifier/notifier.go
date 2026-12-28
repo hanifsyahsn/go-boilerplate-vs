@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 )
 
 // Level is how bad an alert is.
@@ -136,6 +138,7 @@ func (t *Telegram) enqueue(ctx context.Context, a Alert) {
 	case t.queue <- a:
 	default:
 		slog.WarnContext(ctx, "notifier: queue full, alert dropped", "title", a.Title)
+		metrics.NotifierAlertsDropped.Inc()
 	}
 }
 
@@ -221,6 +224,7 @@ func (t *Telegram) send(ctx context.Context, a Alert) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.apiBase+"/bot"+t.token+"/sendMessage", bytes.NewReader(body))
 	if err != nil {
 		slog.ErrorContext(ctx, "notifier: send failed", "status", 0, "err", t.redact(err))
+		metrics.NotifierSendFailures.Inc()
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -228,11 +232,13 @@ func (t *Telegram) send(ctx context.Context, a Alert) {
 	if err != nil {
 		// A *url.Error carries the URL, which carries the token.
 		slog.ErrorContext(ctx, "notifier: send failed", "status", 0, "err", t.redact(err))
+		metrics.NotifierSendFailures.Inc()
 		return
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		slog.ErrorContext(ctx, "notifier: send failed", "status", resp.StatusCode, "err", "telegram answered "+resp.Status)
+		metrics.NotifierSendFailures.Inc()
 	}
 }
 

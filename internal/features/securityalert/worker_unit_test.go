@@ -15,7 +15,9 @@ import (
 	"github.com/golang/mock/gomock"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/securityalert/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -224,10 +226,31 @@ func TestWorker_RunOnce_U(t *testing.T) {
 			if tc.cancelled {
 				cancel()
 			}
+			sentBefore, failedBefore := ruleCounts()
 			require.Equal(t, tc.wantSent, w.RunOnce(ctx))
 			tc.check(t, alerts.alerts(), records(t, buf.String()))
+
+			// Metrics (decision 0038): every alert sent is counted under its rule, every failure reported too.
+			sentAfter, failedAfter := ruleCounts()
+			wantFailed := 0
+			for _, a := range alerts.alerts() {
+				if a.Level == notifier.LevelError {
+					wantFailed++
+				}
+			}
+			require.InDelta(t, sentBefore+float64(tc.wantSent), sentAfter, 0, "security_alerts_total grows by the alerts sent")
+			require.InDelta(t, failedBefore+float64(wantFailed), failedAfter, 0, "security_alert_failures_total grows by the failures reported")
 		})
 	}
+}
+
+// ruleCounts sums security_alerts_total and security_alert_failures_total over every rule.
+func ruleCounts() (sent, failed float64) {
+	for _, r := range []Rule{RuleUnauthorizedPerIP, RuleLoginFailuresPerIdentifier, RuleNotFoundPerUser, RuleAdminWritesPerUser} {
+		sent += testutil.ToFloat64(metrics.SecurityAlerts.WithLabelValues(string(r)))
+		failed += testutil.ToFloat64(metrics.SecurityAlertFailures.WithLabelValues(string(r)))
+	}
+	return sent, failed
 }
 
 func TestWorker_FailedOnShutdown_U(t *testing.T) {
@@ -257,9 +280,12 @@ func TestWorker_FailedOnShutdown_U(t *testing.T) {
 			w := NewWorker(q, onlyIP)
 			w.SetNotifier(alerts)
 
+			_, failedBefore := ruleCounts()
 			require.Zero(t, w.RunOnce(ctx))
 			require.Empty(t, alerts.alerts())
 			require.Empty(t, strings.TrimSpace(buf.String()))
+			_, failedAfter := ruleCounts()
+			require.InDelta(t, failedBefore, failedAfter, 0, "a shutdown isn't a failure in the metrics either")
 		})
 	}
 }

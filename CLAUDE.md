@@ -46,7 +46,8 @@ Cross-topic map (touching the left → also read the right):
   `middleware/rate_limit.go`, `server.Security`) → `auth.md` (*Rate limits and the client IP*) + `jsonapi.md`
   (*Request flow*).
 - **An error shape / status code** → `jsonapi.md` (*Errors*, *Request flow* step 4) + `logging.md`.
-- **A goroutine / background worker, the activity log, an ops alert, a security alert (`securityalert`)** → `logging.md`.
+- **A goroutine / background worker, the activity log, an ops alert, a security alert (`securityalert`), a metric
+  (`internal/platform/metrics`)** → `logging.md`.
 - **A migration** → *Gotchas* here + the rule of the table's feature (`users` / `refresh_tokens` → `auth.md`,
   `api_activity_logs` / `security_alerts` → `logging.md`)
   + `slice-patterns.md` §1 for an owned, soft-deleted table. `login_otps` → `auth.md`.
@@ -168,9 +169,11 @@ Windows".
   job's last alert still goes out; one 20 s deadline over both) → the DB pool closes (see *Logging*).
 - `internal/platform` — infrastructure: `config` (viper, `.env` optional), `logging` (`log/slog` setup: `New` /
   `Setup` / `Check` / `Fatal`, a handler adding `request_id`), `server` (`server.go` + `router.go` with the
-  `Handlers` and `Security` structs), `middleware` (`RequestID`, `SecurityHeaders`, `MaxBody`, `AccessLog`, `ActivityLog`, `CORS`, `OriginGuard`, `JSONAPIMediaType`, `APIKey`,
+  `Handlers` and `Security` structs), `middleware` (`RequestID`, `SecurityHeaders`, `MaxBody`, `AccessLog`, `Metrics`, `ActivityLog`, `CORS`, `OriginGuard`, `JSONAPIMediaType`, `APIKey`,
   `RateLimitByIP`, `AccessTokenMiddleware`, `RequireRole`, its own sqlc for `GetAccessStatus` — user active + session live), `ratelimit`
-  (token-bucket `Limiter` interface + in-memory `NewMemory` — see *Rate limits and the client IP*), `mailer`
+  (token-bucket `Limiter` interface + in-memory `NewMemory` — see *Rate limits and the client IP*; `Observe` counts
+  refusals), `metrics` (Prometheus collectors on their own registry, the `/metrics` listener — decision 0038,
+  logging.md *Metrics*), `mailer`
   (`Mailer` interface: `NewSMTP`, the development `NewLog`, `Fake` for tests), `notifier` (ops alerts: `NewTelegram`
   / `NewNoop`), `netguard` (SSRF guard for a server-side fetch of a user's URL: `Policy`, `Control`, `NewClient`;
   unused until a slice needs it, decision 0028), `jwttoken` (ES256), `db/tx` (generic
@@ -259,6 +262,9 @@ cap, `middleware.MaxBody`, over it a JSON:API 413 — decision 0031; a route tha
 `SECURITY_ALERT_NOT_FOUND_PER_USER` (`50/10m`), `SECURITY_ALERT_ADMIN_WRITES_PER_USER` (`30/10m`) — optional,
 `count/window`, `0` = off, window 1m–24h (`config.SecurityAlerts`, decision 0029; see logging.md *Security alerts*).
 `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (optional, both or neither: ops alerts, see logging.md *Ops alerts*).
+`METRICS_ADDRESS` (optional, `host:port`, `:9091` in the container; empty = no `/metrics`; never `SERVER_ADDRESS`'s
+port — decision 0038; compose publishes `METRICS_PORT` on `127.0.0.1:${LOCAL_METRICS_ADDRESS}`, the slots on
+`LOCAL_METRICS_ADDRESS_BLUE` / `_GREEN`).
 `REDIS_URL` (optional, `redis://` / `rediss://`, checked with `redis.ParseURL` without echoing it: the rate limits
 in Redis, see *Gotchas*). `LOGIN_OTP_TEST_ACCOUNTS` (optional, `email:code,…`: every email an ASCII address under `.test` — `testaccount.CheckEmail`,
 hardcoded —, codes 6 digits, emails unique; errors never echo a code; decision 0023). `API_KEYS` (optional, `name:key,…`, keys ≥ 32 bytes, names ≤ 100 characters, names and keys unique; errors never

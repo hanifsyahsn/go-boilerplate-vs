@@ -12,8 +12,10 @@ import (
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/activitylog/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,7 +143,8 @@ func TestRecorder_QueueFull_U(t *testing.T) {
 		wantWritten int
 		wantDropped string
 	}{
-		{name: "a full queue drops and the next write logs the count", queue: 2, records: 5, wantWritten: 2, wantDropped: `"dropped":3`},
+		{name: "a full queue drops, counts the rows lost as queue_full, and the next write logs the count", queue: 2, records: 5,
+			wantWritten: 2, wantDropped: `"dropped":3`},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,9 +158,13 @@ func TestRecorder_QueueFull_U(t *testing.T) {
 			q := &fakeQuerier{written: make(chan int, 10)}
 			r := NewRecorder(q)
 			r.queue = make(chan middleware.Activity, tc.queue)
+			dropped := metrics.ActivityLogDropped.WithLabelValues(metrics.DropQueueFull)
+			before := testutil.ToFloat64(dropped)
 			for i := range tc.records { // Run isn't started: nothing drains, and Record must not block
 				r.Record(activity(i))
 			}
+			require.Equal(t, tc.queue, r.QueueLen(), "the queue gauge reads what waits")
+			require.InDelta(t, before+float64(tc.records-tc.queue), testutil.ToFloat64(dropped), 0, "every row lost counted")
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			r.Run(ctx) // drains and writes, then returns
@@ -236,7 +243,7 @@ func TestRecorder_Alerts_U(t *testing.T) {
 		name string
 		want []notifier.Alert
 	}{
-		{name: "a failed write is an ops alert with the rows lost",
+		{name: "a failed write is an ops alert with the rows lost, counted as write_failed",
 			want: []notifier.Alert{{Level: notifier.LevelError, Title: "activity log: write failed", Text: "2 rows dropped: db down"}}},
 	}
 	for _, tc := range testCases {
@@ -248,8 +255,11 @@ func TestRecorder_Alerts_U(t *testing.T) {
 			alerts := &recordingNotifier{}
 			r := NewRecorder(q)
 			r.SetNotifier(alerts)
+			dropped := metrics.ActivityLogDropped.WithLabelValues(metrics.DropWriteFailed)
+			before := testutil.ToFloat64(dropped)
 			r.write(context.Background(), []middleware.Activity{activity(0), activity(1)})
 			require.Equal(t, tc.want, alerts.got)
+			require.InDelta(t, before+2, testutil.ToFloat64(dropped), 0, "both rows counted lost")
 		})
 	}
 }

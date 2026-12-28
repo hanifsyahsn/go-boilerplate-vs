@@ -117,6 +117,17 @@ func TestLoadConfig_Env_U(t *testing.T) {
 				require.Equal(t, "rediss://:s3cret@redis.example.com:6380/0", c.RedisURL)
 			},
 		},
+		{name: "no metrics listener by default", wantCheck: func(t *testing.T, c Config) { require.Empty(t, c.MetricsAddress) }},
+		{name: "a metrics address read, trimmed", override: map[string]string{"METRICS_ADDRESS": " :9091 "},
+			wantCheck: func(t *testing.T, c Config) { require.Equal(t, ":9091", c.MetricsAddress) }},
+		{name: "a metrics address with a host read", override: map[string]string{"METRICS_ADDRESS": "127.0.0.1:9091"},
+			wantCheck: func(t *testing.T, c Config) { require.Equal(t, "127.0.0.1:9091", c.MetricsAddress) }},
+		{name: "a metrics address without a port is refused", override: map[string]string{"METRICS_ADDRESS": "9091"},
+			wantErr: `config: METRICS_ADDRESS "9091": must be host:port, e.g. :9091`},
+		{name: "a metrics port out of range is refused", override: map[string]string{"METRICS_ADDRESS": ":70000"},
+			wantErr: `config: METRICS_ADDRESS ":70000": the port must be a number from 1 to 65535`},
+		{name: "a metrics address on the API's port is refused (no auth, the API's port is proxied)",
+			override: map[string]string{"METRICS_ADDRESS": "0.0.0.0:8080"}, wantErr: `config: METRICS_ADDRESS "0.0.0.0:8080" must not use SERVER_ADDRESS's port`},
 		{name: "a Redis URL with another scheme is refused", override: map[string]string{"REDIS_URL": "http://redis.example.com"},
 			wantErr: "config: invalid REDIS_URL: redis: invalid URL scheme: http"},
 		{name: "a Redis URL that doesn't parse is refused without echoing it (it can hold a password)",
@@ -403,6 +414,7 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			t.Setenv("TELEGRAM_BOT_TOKEN", "")
 			t.Setenv("TELEGRAM_CHAT_ID", "")
 			t.Setenv("REDIS_URL", "")
+			t.Setenv("METRICS_ADDRESS", "")
 			t.Setenv("API_KEYS", "")
 			t.Setenv("LOGIN_OTP_TEST_ACCOUNTS", "")
 			t.Setenv("SMTP_USERNAME", "")

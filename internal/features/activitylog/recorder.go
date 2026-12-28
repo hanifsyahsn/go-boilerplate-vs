@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/activitylog/sqlc"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 )
@@ -56,14 +57,20 @@ func NewRecorder(querier sqlc.Querier) *Recorder {
 // SetNotifier makes a failed write an ops alert too (decision 0011).
 func (r *Recorder) SetNotifier(n notifier.Notifier) { r.alerts = n }
 
-// Record queues a; a full queue drops it (counted, logged at the next write).
+// Record queues a; a full queue drops it (counted, logged at the next write,
+// and in metrics as reason queue_full).
 func (r *Recorder) Record(a middleware.Activity) {
 	select {
 	case r.queue <- a:
 	default:
 		r.dropped.Add(1)
+		metrics.ActivityLogDropped.WithLabelValues(metrics.DropQueueFull).Inc()
 	}
 }
+
+// QueueLen is how many rows wait to be written (the activitylog_queue_rows
+// gauge, decision 0038).
+func (r *Recorder) QueueLen() int { return len(r.queue) }
 
 // Run writes a batch when it reaches the batch size or every flush interval.
 // When ctx is done it drains what is queued at that moment, writes it and
@@ -133,6 +140,7 @@ func (r *Recorder) write(ctx context.Context, batch []middleware.Activity) {
 	defer cancel()
 	if err := r.querier.InsertActivityLogs(wctx, p); err != nil {
 		slog.ErrorContext(ctx, "activity log: write failed", "rows", len(batch), "err", err)
+		metrics.ActivityLogDropped.WithLabelValues(metrics.DropWriteFailed).Add(float64(len(batch)))
 		r.alerts.Notify(ctx, notifier.Alert{Level: notifier.LevelError, Title: "activity log: write failed",
 			Text: fmt.Sprintf("%d rows dropped: %v", len(batch), err)})
 	}

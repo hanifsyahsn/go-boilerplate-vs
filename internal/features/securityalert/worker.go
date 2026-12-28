@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/securityalert/sqlc"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 )
 
@@ -205,6 +206,7 @@ func (w *Worker) runCheck(ctx context.Context, c check) int {
 			continue // alerted already in this window, here or on another replica
 		}
 		sent++
+		metrics.SecurityAlerts.WithLabelValues(string(c.rule)).Inc()
 		slog.WarnContext(ctx, "security alert", "rule", string(c.rule), "subject", h.subject, "hits", h.hits,
 			"window", c.threshold.Window.String())
 		w.alerts.Notify(ctx, notifier.Alert{Level: notifier.LevelWarn, Title: fmt.Sprintf("security: %s %s", c.rule, h.subject),
@@ -226,5 +228,6 @@ func (w *Worker) failed(ctx context.Context, rule Rule, err error) {
 		return
 	}
 	slog.ErrorContext(ctx, "worker run failed", "worker", "securityalert", "rule", string(rule), "err", err)
+	metrics.SecurityAlertFailures.WithLabelValues(string(rule)).Inc()
 	w.alerts.Notify(ctx, notifier.Alert{Level: notifier.LevelError, Title: "security alert failed: " + string(rule), Text: err.Error()})
 }

@@ -86,9 +86,12 @@ services:
         - "project=go_boilerplate_vs_api_label"
     container_name: go_boilerplate_vs_api
     # LOCAL_ADDRESS = the host port (on 127.0.0.1: nginx on the host proxies to it), ADDRESS = the port of
-    # SERVER_ADDRESS inside the container.
+    # SERVER_ADDRESS inside the container. LOCAL_METRICS_ADDRESS = the host port of GET /metrics (decision
+    # 0038: 127.0.0.1 only, never proxied by nginx, scraped by Prometheus on the host), METRICS_PORT = the port
+    # of METRICS_ADDRESS inside the container.
     ports:
       - "127.0.0.1:${LOCAL_ADDRESS}:${ADDRESS}"
+      - "127.0.0.1:${LOCAL_METRICS_ADDRESS}:${METRICS_PORT}"
 
   # Blue-green (decision 0035): the same image and settings as app, each slot on its own host port. Only
   # deploy.sh starts them (DEPLOY_STRATEGY=bluegreen); nginx proxies to the one its upstream file names.
@@ -98,6 +101,7 @@ services:
     container_name: go_boilerplate_vs_api_blue
     ports:
       - "127.0.0.1:${LOCAL_ADDRESS_BLUE}:${ADDRESS}"
+      - "127.0.0.1:${LOCAL_METRICS_ADDRESS_BLUE}:${METRICS_PORT}"
 
   app_green:
     <<: *app
@@ -105,6 +109,7 @@ services:
     container_name: go_boilerplate_vs_api_green
     ports:
       - "127.0.0.1:${LOCAL_ADDRESS_GREEN}:${ADDRESS}"
+      - "127.0.0.1:${LOCAL_METRICS_ADDRESS_GREEN}:${METRICS_PORT}"
 
 networks:
   go_boilerplate_vs_network:

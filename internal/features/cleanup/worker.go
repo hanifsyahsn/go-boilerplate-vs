@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/cleanup/sqlc"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 )
 
@@ -38,6 +39,7 @@ type Worker struct {
 	querier           sqlc.Querier
 	activityRetention time.Duration
 	alerts            notifier.Notifier
+	runFailed         bool // a table's step failed in the run under way (Run is the only caller, one at a time)
 
 	// Seams for tests.
 	batchSize     int32
@@ -81,10 +83,13 @@ func (w *Worker) Run(ctx context.Context) {
 
 // RunOnce deletes, table by table, in batches until a batch comes back short.
 // One table's error is logged and the others still run; a done ctx stops it
-// between batches.
+// between batches. A run that got to the end is counted in metrics
+// (cleanup_runs_total, ok or failed when any table failed; decision 0038); one
+// a shutdown stopped isn't.
 func (w *Worker) RunOnce(ctx context.Context) Result {
 	start := w.now()
 	var res Result
+	w.runFailed = false
 	res.RefreshTokens = w.deleteAll(ctx, "refresh_tokens", w.querier.DeleteExpiredRefreshTokens)
 	res.AuthSessions = w.deleteAll(ctx, "auth_sessions", w.querier.DeleteOrphanSessions)
 	res.AuthTokens = w.deleteAll(ctx, "auth_tokens", w.querier.DeleteExpiredAuthTokens)
@@ -104,6 +109,13 @@ func (w *Worker) RunOnce(ctx context.Context) Result {
 	slog.InfoContext(ctx, "cleanup done", "refresh_tokens", res.RefreshTokens, "auth_sessions", res.AuthSessions,
 		"auth_tokens", res.AuthTokens, "login_otps", res.LoginOTPs, "api_activity_logs", res.ActivityLogs,
 		"security_alerts", res.SecurityAlerts, "duration_ms", w.now().Sub(start).Milliseconds())
+	if ctx.Err() == nil {
+		result := metrics.ResultOK
+		if w.runFailed {
+			result = metrics.ResultFailed
+		}
+		metrics.CleanupRuns.WithLabelValues(result).Inc()
+	}
 	return res
 }
 
@@ -116,9 +128,11 @@ func (w *Worker) deleteAll(ctx context.Context, table string, del func(context.C
 		if err != nil {
 			slog.ErrorContext(ctx, "cleanup failed", "table", table, "err", err)
 			w.alerts.Notify(ctx, notifier.Alert{Level: notifier.LevelError, Title: "cleanup failed: " + table, Text: err.Error()})
+			w.runFailed = true
 			return total
 		}
 		total += n
+		metrics.CleanupDeletedRows.WithLabelValues(table).Add(float64(n))
 		if n < int64(w.batchSize) {
 			return total
 		}

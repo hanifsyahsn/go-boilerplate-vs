@@ -3,8 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,8 +18,12 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/securityalert"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/config"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -349,6 +359,99 @@ func TestSecurityThresholds_U(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, securityThresholds(tc.in))
+		})
+	}
+}
+
+// refusing is a limit that refuses every Take.
+type refusing struct{}
+
+func (refusing) Take(context.Context, string) (ratelimit.Decision, error) {
+	return ratelimit.Decision{}, nil
+}
+func (refusing) Reset(context.Context, string) error  { return nil }
+func (refusing) Return(context.Context, string) error { return nil }
+
+func TestObserveLimiters_U(t *testing.T) {
+	l := observeLimiters(limiters{authIP: refusing{}, publicIP: refusing{}, loginEmail: refusing{}, loginIP: refusing{},
+		resetRecipient: refusing{}, passwordChange: refusing{}, verifyResend: refusing{}, registerRecipient: refusing{},
+		loginCodeSend: refusing{}, loginCodeFailure: refusing{}})
+	testCases := []struct {
+		name    string
+		limiter ratelimit.Limiter
+		label   string
+	}{
+		{name: "the auth per-IP limit's refusals are counted as auth", limiter: l.authIP, label: "auth"},
+		{name: "the general per-IP limit's refusals are counted as public", limiter: l.publicIP, label: "public"},
+		{name: "the login per-email limit's refusals are counted as login", limiter: l.loginEmail, label: "login"},
+		{name: "the login per-IP limit's refusals are counted as loginip", limiter: l.loginIP, label: "loginip"},
+		{name: "the reset per-recipient limit's refusals are counted as reset", limiter: l.resetRecipient, label: "reset"},
+		{name: "the password change limit's refusals are counted as pwchange", limiter: l.passwordChange, label: "pwchange"},
+		{name: "the verification resend limit's refusals are counted as verify", limiter: l.verifyResend, label: "verify"},
+		{name: "the register per-recipient limit's refusals are counted as register", limiter: l.registerRecipient, label: "register"},
+		{name: "the login code send limit's refusals are counted as otpsend", limiter: l.loginCodeSend, label: "otpsend"},
+		{name: "the login code failure limit's refusals are counted as otp", limiter: l.loginCodeFailure, label: "otp"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			counter := metrics.RateLimitRejections.WithLabelValues(tc.label)
+			before := testutil.ToFloat64(counter)
+			d, err := tc.limiter.Take(context.Background(), "k")
+			require.NoError(t, err)
+			require.False(t, d.Allowed)
+			require.InDelta(t, before+1, testutil.ToFloat64(counter), 0)
+		})
+	}
+}
+
+func TestNewLimiters_Memory_Observed_U(t *testing.T) {
+	testCases := []struct{ name string }{{name: "the in-memory limits are counted too"}}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			l, rdb := newLimiters(context.Background(), "")
+			require.Nil(t, rdb)
+			counter := metrics.RateLimitRejections.WithLabelValues("pwchange")
+			before := testutil.ToFloat64(counter)
+			for range 50 { // past any burst of the password change limit
+				_, err := l.passwordChange.Take(context.Background(), "user-1")
+				require.NoError(t, err)
+			}
+			require.Greater(t, testutil.ToFloat64(counter), before)
+		})
+	}
+}
+
+// noConnector opens a pool that never connects: its statistics need no database.
+type noConnector struct{}
+
+func (noConnector) Connect(context.Context) (driver.Conn, error) {
+	return nil, errors.New("no database in this test")
+}
+func (noConnector) Driver() driver.Driver { return nil }
+
+func TestRegisterMetrics_U(t *testing.T) {
+	testCases := []struct{ name string }{
+		{name: "the release, the DB pool and the activity log queue are served; a second registration is refused, never doubled"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := sql.OpenDB(noConnector{})
+			defer func() { _ = db.Close() }()
+			queue := func() int { return 7 }
+			var dup prometheus.AlreadyRegisteredError
+			if err := registerMetrics(db, queue); !errors.As(err, &dup) { // AlreadyRegistered: an earlier -count run
+				require.NoError(t, err)
+			}
+
+			w := httptest.NewRecorder()
+			metrics.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, metrics.Path, nil))
+			require.Contains(t, w.Body.String(), `app_build_info{version="`+Version+`"} 1`)
+			require.Contains(t, w.Body.String(), `go_sql_max_open_connections{db_name="main"}`)
+			require.Contains(t, w.Body.String(), "activitylog_queue_rows 7")
+
+			err := registerMetrics(db, queue)
+			require.ErrorAs(t, err, &dup)
+			require.Equal(t, 3, strings.Count(err.Error(), "duplicate metrics collector registration attempted"), "all three refused")
 		})
 	}
 }

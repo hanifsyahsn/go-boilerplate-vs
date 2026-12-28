@@ -1,0 +1,125 @@
+// Package metrics holds the service's Prometheus metrics (decision 0038): one registry of its own, served on a
+// listener of its own (METRICS_ADDRESS, never the API's port, never behind nginx). The collectors are package
+// variables so a component counts with one line, no constructor change; tests read them with
+// prometheus/testutil and compare against the value before the call.
+//
+// Labels hold bounded values only: a route template (never a path), a method from a fixed list, a status code, a
+// limiter / rule / table / reason name from the code. Never a user id, an email, an IP or a path.
+package metrics
+
+import (
+	"database/sql"
+	"net/http"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+)
+
+// Registry is every metric of the service; the default registry of client_golang isn't used, so a library can't
+// add metrics behind our back.
+var Registry = prometheus.NewRegistry()
+
+var factory = promauto.With(Registry)
+
+// HTTP, recorded by middleware.Metrics on every request.
+var (
+	HTTPRequests = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "http_requests_total",
+		Help: "Requests answered, by method, route template (unmatched for a 404 / 405 no route declares) and status.",
+	}, []string{"method", "route", "status"})
+	HTTPDuration = factory.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "http_request_duration_seconds",
+		Help:    "Time from the request reaching the router to the answer written, by method and route template.",
+		Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
+	}, []string{"method", "route"})
+	HTTPInFlight = factory.NewGauge(prometheus.GaugeOpts{
+		Name: "http_requests_in_flight",
+		Help: "Requests being handled now.",
+	})
+)
+
+// RateLimitRejections counts the refusals of every rate limit, recorded by ratelimit.Observe.
+var RateLimitRejections = factory.NewCounterVec(prometheus.CounterOpts{
+	Name: "ratelimit_rejections_total",
+	Help: "Requests refused by a rate limit (a Take that wasn't allowed), by limiter.",
+}, []string{"limiter"})
+
+// The reasons of ActivityLogDropped.
+const (
+	DropQueueFull   = "queue_full"
+	DropWriteFailed = "write_failed"
+)
+
+// The results of CleanupRuns.
+const (
+	ResultOK     = "ok"
+	ResultFailed = "failed"
+)
+
+// Background work.
+var (
+	ActivityLogDropped = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "activitylog_rows_dropped_total",
+		Help: "Activity log rows lost, by reason: queue_full (the 4096 queue was full) or write_failed (a batch insert failed).",
+	}, []string{"reason"})
+	CleanupRuns = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "cleanup_runs_total",
+		Help: "Cleanup worker runs, by result: ok, or failed when any table's step failed.",
+	}, []string{"result"})
+	CleanupDeletedRows = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "cleanup_deleted_rows_total",
+		Help: "Rows deleted by the cleanup worker, by table.",
+	}, []string{"table"})
+	SecurityAlerts = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "security_alerts_total",
+		Help: "Security alerts raised by this replica (claimed and sent), by rule.",
+	}, []string{"rule"})
+	SecurityAlertFailures = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "security_alert_failures_total",
+		Help: "Security alert rule runs that failed (the query or the claim), by rule.",
+	}, []string{"rule"})
+	NotifierAlertsDropped = factory.NewCounter(prometheus.CounterOpts{
+		Name: "notifier_alerts_dropped_total",
+		Help: "Ops alerts dropped because the sender's queue was full.",
+	})
+	NotifierSendFailures = factory.NewCounter(prometheus.CounterOpts{
+		Name: "notifier_send_failures_total",
+		Help: "Ops alerts the sender failed to deliver.",
+	})
+)
+
+func init() {
+	Registry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+	)
+}
+
+// RegisterDB adds the pool's statistics (open / in use / idle connections, waits, closes) as go_sql_* with
+// db_name="main". Called once, by main.
+func RegisterDB(db *sql.DB) error {
+	return Registry.Register(collectors.NewDBStatsCollector(db, "main"))
+}
+
+// RegisterBuildInfo adds app_build_info{version} = 1, so a dashboard can show which release a replica runs.
+func RegisterBuildInfo(version string) error {
+	g := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name:        "app_build_info",
+		Help:        "Always 1; the version label is the running release (the one /healthz reports).",
+		ConstLabels: prometheus.Labels{"version": version},
+	})
+	g.Set(1)
+	return Registry.Register(g)
+}
+
+// RegisterQueue adds a gauge read at scrape time, e.g. the activity log queue's length.
+func RegisterQueue(name, help string, length func() int) error {
+	return Registry.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help},
+		func() float64 { return float64(length()) }))
+}
+
+// Handler serves the registry in the Prometheus text format.
+func Handler() http.Handler {
+	return promhttpHandler()
+}

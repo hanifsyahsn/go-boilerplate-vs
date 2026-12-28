@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -55,6 +56,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	middlewaresqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
@@ -172,6 +174,20 @@ func main() {
 	activity := activitylog.NewRecorder(activitylogsqlc.New(conn))
 	activity.SetNotifier(alerts)
 	bg.Go(bgCtx, activity.Run)
+
+	// Metrics (decision 0038): counted always, served only on METRICS_ADDRESS,
+	// a listener of its own. In the background group, so it stops after the
+	// API drained: the last scrape sees the final counts.
+	if err = registerMetrics(conn, activity.QueueLen); err != nil {
+		logging.Fatal("register metrics failed", "err", err)
+	}
+	if conf.MetricsAddress != "" {
+		metricsServer, err := metrics.Listen(bgCtx, conf.MetricsAddress)
+		if err != nil {
+			logging.Fatal("start metrics failed", "err", err)
+		}
+		bg.Go(bgCtx, metricsServer.Run)
+	}
 	// Expired tokens, dead sessions, old activity rows: a minute after start,
 	// then daily, on every replica (the deletes are idempotent).
 	cleaner := cleanup.NewWorker(cleanupsqlc.New(conn), conf.ActivityLogRetention)
@@ -297,6 +313,17 @@ func main() {
 	}
 }
 
+// registerMetrics adds what only main knows to the metrics registry: the
+// release, the DB pool and the activity log's queue.
+func registerMetrics(conn *sql.DB, activityQueue func() int) error {
+	return errors.Join(
+		metrics.RegisterBuildInfo(Version),
+		metrics.RegisterDB(conn),
+		metrics.RegisterQueue("activitylog_queue_rows", "Activity log rows queued, not yet written (the queue holds 4096).",
+			activityQueue),
+	)
+}
+
 // securityThresholds maps the SECURITY_ALERT_* config onto the worker's rules.
 func securityThresholds(c config.SecurityAlerts) securityalert.Thresholds {
 	th := func(a config.AlertThreshold) securityalert.Threshold {
@@ -407,13 +434,13 @@ type limiters struct {
 // start is only a warning: the fallbacks cover it until it comes back.
 func newLimiters(ctx context.Context, redisURL string) (limiters, *redis.Client) {
 	if redisURL == "" {
-		return limiters{
+		return observeLimiters(limiters{
 			authIP: ratelimit.NewMemory(authIPRate), publicIP: ratelimit.NewMemory(publicIPRate),
 			loginEmail: ratelimit.NewMemory(loginFailureRate), loginIP: ratelimit.NewMemory(loginIPFailureRate),
 			resetRecipient: ratelimit.NewMemory(resetRecipientRate), passwordChange: ratelimit.NewMemory(passwordChangeRate),
 			verifyResend: ratelimit.NewMemory(verifyResendRate), registerRecipient: ratelimit.NewMemory(registerRecipientRate),
 			loginCodeSend: ratelimit.NewMemory(loginCodeSendRate), loginCodeFailure: ratelimit.NewMemory(loginCodeFailureRate),
-		}, nil
+		}), nil
 	}
 
 	opts, err := redis.ParseURL(redisURL) // checked by config.Validate
@@ -430,7 +457,7 @@ func newLimiters(ctx context.Context, redisURL string) (limiters, *redis.Client)
 	auth := func(rate ratelimit.Rate, name string) ratelimit.Limiter {
 		return ratelimit.WithFallback(ratelimit.NewRedis(rdb, rate, name), ratelimit.NewMemory(rate), name)
 	}
-	return limiters{
+	return observeLimiters(limiters{
 		authIP:            auth(authIPRate, "auth"),
 		publicIP:          ratelimit.FailOpen(ratelimit.NewRedis(rdb, publicIPRate, "public"), "public"),
 		loginEmail:        auth(loginFailureRate, "login"),
@@ -441,5 +468,23 @@ func newLimiters(ctx context.Context, redisURL string) (limiters, *redis.Client)
 		registerRecipient: auth(registerRecipientRate, "register"),
 		loginCodeSend:     auth(loginCodeSendRate, "otpsend"),
 		loginCodeFailure:  auth(loginCodeFailureRate, "otp"),
-	}, rdb
+	}), rdb
+}
+
+// observeLimiters wraps every limit so its refusals are counted in
+// ratelimit_rejections_total (decision 0038), under the name its Redis keys
+// use, in memory or in Redis alike.
+func observeLimiters(l limiters) limiters {
+	return limiters{
+		authIP:            ratelimit.Observe(l.authIP, "auth"),
+		publicIP:          ratelimit.Observe(l.publicIP, "public"),
+		loginEmail:        ratelimit.Observe(l.loginEmail, "login"),
+		loginIP:           ratelimit.Observe(l.loginIP, "loginip"),
+		resetRecipient:    ratelimit.Observe(l.resetRecipient, "reset"),
+		passwordChange:    ratelimit.Observe(l.passwordChange, "pwchange"),
+		verifyResend:      ratelimit.Observe(l.verifyResend, "verify"),
+		registerRecipient: ratelimit.Observe(l.registerRecipient, "register"),
+		loginCodeSend:     ratelimit.Observe(l.loginCodeSend, "otpsend"),
+		loginCodeFailure:  ratelimit.Observe(l.loginCodeFailure, "otp"),
+	}
 }

@@ -95,6 +95,11 @@ type Config struct {
 	// memory (one instance). A secret when it carries a password: never
 	// logged.
 	RedisURL string `mapstructure:"REDIS_URL"`
+	// MetricsAddress (METRICS_ADDRESS, host:port, ":9091" in the container)
+	// is where /metrics is served, on a listener of its own (decision 0038).
+	// Optional: empty serves no metrics. Never the API's port, never behind
+	// the reverse proxy: compose publishes it on 127.0.0.1 only.
+	MetricsAddress string `mapstructure:"METRICS_ADDRESS"`
 	// APIKeys (API_KEYS, "name:key,name:key") are the machine callers' keys
 	// for middleware.APIKey, name → key. Optional; each key at least
 	// MinAPIKeyLength bytes, names ≤ MaxAPIClientNameLength characters, names
@@ -331,6 +336,7 @@ func LoadConfig(path string) (Config, error) {
 		TelegramBotToken:         v.GetString("TELEGRAM_BOT_TOKEN"),
 		TelegramChatID:           v.GetString("TELEGRAM_CHAT_ID"),
 		RedisURL:                 v.GetString("REDIS_URL"),
+		MetricsAddress:           strings.TrimSpace(v.GetString("METRICS_ADDRESS")),
 		APIKeys:                  apiKeys,
 		LoginOTPTestAccounts:     testAccounts,
 		SecurityAlerts:           securityAlerts,
@@ -485,6 +491,13 @@ func (c Config) Validate() error {
 	if c.RedisURL != "" {
 		if _, err := redis.ParseURL(c.RedisURL); err != nil {
 			errs = append(errs, fmt.Errorf("config: invalid REDIS_URL: %s", redactURLError(err)))
+		}
+	}
+	if c.MetricsAddress != "" {
+		if err := checkListenAddress(c.MetricsAddress); err != nil {
+			errs = append(errs, fmt.Errorf("config: METRICS_ADDRESS %q: %w", c.MetricsAddress, err))
+		} else if c.ServerAddress != "" && samePort(c.MetricsAddress, c.ServerAddress) {
+			errs = append(errs, fmt.Errorf("config: METRICS_ADDRESS %q must not use SERVER_ADDRESS's port: the metrics have no auth and the API's port is behind the reverse proxy", c.MetricsAddress))
 		}
 	}
 	if (c.TelegramBotToken == "") != (c.TelegramChatID == "") {
@@ -655,4 +668,25 @@ func validProxy(s string) bool {
 	}
 	_, _, err := net.ParseCIDR(s)
 	return err == nil
+}
+
+// checkListenAddress accepts host:port with a port 1–65535 (the host may be empty: every interface of the
+// container).
+func checkListenAddress(addr string) error {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return errors.New("must be host:port, e.g. :9091")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return errors.New("the port must be a number from 1 to 65535")
+	}
+	return nil
+}
+
+// samePort says whether two host:port addresses name the same port (a bad one never matches).
+func samePort(a, b string) bool {
+	_, pa, errA := net.SplitHostPort(a)
+	_, pb, errB := net.SplitHostPort(b)
+	return errA == nil && errB == nil && pa == pb
 }

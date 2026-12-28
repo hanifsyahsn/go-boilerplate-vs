@@ -125,9 +125,10 @@ func GinMode(environment string) string {
 //	/admin   AccessTokenMiddleware + RequireRole(admin)
 //
 // Every route (404 / 405 / panic included) runs RequestID → SecurityHeaders →
-// MaxBody → AccessLog → ActivityLog (when Security.ActivityRecorder is set) →
-// recovery → CORS first, so every response carries X-Request-ID and the
-// security headers (decision 0027) and gets one access log record, every body
+// MaxBody → AccessLog → Metrics → ActivityLog (when Security.ActivityRecorder is
+// set) → recovery → CORS first, so every response carries X-Request-ID and the
+// security headers (decision 0027) and gets one access log record and one count
+// in the metrics (decision 0038, by route template), every body
 // is capped at Security.MaxBodyBytes (decision 0031; a route that takes bigger
 // bodies mounts middleware.MaxBody again with its own limit), and a browser
 // preflight (an OPTIONS no route declares) is answered by CORS instead of a
@@ -165,7 +166,8 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 	if err := r.SetTrustedProxies(trusted); err != nil {
 		return nil, fmt.Errorf("server.NewRouter(): trusted proxies: %w", err)
 	}
-	r.Use(middleware.RequestID(), middleware.SecurityHeaders(), middleware.MaxBody(maxBody), middleware.AccessLog())
+	r.Use(middleware.RequestID(), middleware.SecurityHeaders(), middleware.MaxBody(maxBody), middleware.AccessLog(),
+		middleware.Metrics())
 	if !isNil(sec.ActivityRecorder) {
 		// Outside recovery, so a panic is recorded as the 500 it became.
 		r.Use(middleware.ActivityLog(sec.ActivityRecorder))

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ import (
 	sessionlist "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/list"
 	sessionrevoke "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/revoke"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	middlewaresqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
@@ -43,6 +45,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -605,6 +608,36 @@ func TestNewRouter_ActivityRecorder_U(t *testing.T) {
 			if rec, ok := tc.recorder.(*countingRecorder); ok && rec != nil {
 				require.Equal(t, tc.wantRows, rec.rows)
 			}
+		})
+	}
+}
+
+func TestNewRouter_Metrics_U(t *testing.T) {
+	testCases := []struct {
+		name      string
+		path      string
+		wantRoute string
+		wantCode  int
+	}{
+		{name: "a declared route is counted under its template", path: "/healthz", wantRoute: "/healthz", wantCode: http.StatusOK},
+		{name: "an unknown path is counted as unmatched, never under the path itself", path: "/api/nowhere/12345",
+			wantRoute: middleware.UnmatchedRoute, wantCode: http.StatusNotFound},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			limit := ratelimit.NewMemory(ratelimit.Rate{Burst: 10, Per: time.Minute})
+			r, err := NewRouter("v", jwttoken.NewMockM(ctrl), middlewaresqlc.NewMockQuerier(ctrl), newMocks(ctrl).handlers(),
+				Security{AuthIPLimit: limit, PublicIPLimit: limit})
+			require.NoError(t, err)
+			counter := metrics.HTTPRequests.WithLabelValues(http.MethodGet, tc.wantRoute, strconv.Itoa(tc.wantCode))
+			before := testutil.ToFloat64(counter)
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+
+			require.Equal(t, tc.wantCode, w.Code)
+			require.InDelta(t, before+1, testutil.ToFloat64(counter), 0)
 		})
 	}
 }

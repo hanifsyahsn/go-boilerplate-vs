@@ -9,11 +9,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -318,7 +321,15 @@ func TestTelegram_U(t *testing.T) {
 			tg.apiBase = srv.URL
 			clock := now
 			tg.now = func() time.Time { return clock }
+			droppedBefore := testutil.ToFloat64(metrics.NotifierAlertsDropped)
+			failedBefore := testutil.ToFloat64(metrics.NotifierSendFailures)
 			tc.run(t, tg, srv, &clock, logs)
+
+			// Metrics (decision 0038): every drop and every failed send logged is counted too.
+			require.InDelta(t, droppedBefore+float64(strings.Count(logs.String(), `"msg":"notifier: queue full, alert dropped"`)),
+				testutil.ToFloat64(metrics.NotifierAlertsDropped), 0, "notifier_alerts_dropped_total")
+			require.InDelta(t, failedBefore+float64(strings.Count(logs.String(), `"msg":"notifier: send failed"`)),
+				testutil.ToFloat64(metrics.NotifierSendFailures), 0, "notifier_send_failures_total")
 		})
 	}
 }

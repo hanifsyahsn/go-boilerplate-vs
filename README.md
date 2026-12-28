@@ -180,6 +180,16 @@ location /api/ {
 }
 ```
 
+### Metrics (decision 0038)
+
+With `METRICS_ADDRESS=:9091` the app serves `GET /metrics` (Prometheus text format) on a listener of its own,
+which compose publishes on `127.0.0.1:${LOCAL_METRICS_ADDRESS}` only — never through nginx, it has no auth.
+`curl -s 127.0.0.1:9091/metrics | grep ^http_requests_total` on the host shows the counts. It carries requests per
+route template and status, their latency, requests in flight, the Go runtime, the process, the DB pool
+(`go_sql_*`), rate-limit refusals per limiter, the activity log's queue and drops, cleanup runs, security alerts,
+ops-alert drops and failures, and `app_build_info{version}`. No label ever holds a user, an IP or a path. Empty
+`METRICS_ADDRESS` serves nothing (the counters still run, in memory).
+
 ## Endpoints
 
 | Method | Path | Auth | Slice |
