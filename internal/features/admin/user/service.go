@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	uuid "github.com/google/uuid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/admin/user/sqlc"
@@ -42,19 +41,19 @@ func NewService(querier sqlc.Querier, store StoreI) S {
 
 func (s *service) List(ctx context.Context, req ListRequest) ([]UserResource, pagination.Meta, error) {
 	page, pageSize, limit, offset := req.Resolve()
-	q := utility.NullString(strings.TrimSpace(req.Q))
+	q := utility.ContainsPattern(req.Q)
 	var isActive sql.NullBool
 	if req.IsActive != nil {
 		isActive = sql.NullBool{Bool: *req.IsActive, Valid: true}
 	}
 
-	rows, err := s.querier.ListUsers(ctx, sqlc.ListUsersParams{Q: q, IsActive: isActive, Sort: req.Sort, Limit: limit, Offset: offset})
+	rows, err := s.querier.ListUsers(ctx, sqlc.ListUsersParams{QPattern: q, IsActive: isActive, Sort: req.Sort, Limit: limit, Offset: offset})
 	if err != nil {
 		return nil, pagination.Meta{}, apperror.New(apperror.CodeInternal, loadErrorMessage,
 			fmt.Errorf("querier.ListUsers() (%s): %w", feature, err))
 	}
 
-	total, err := s.querier.CountUsers(ctx, sqlc.CountUsersParams{Q: q, IsActive: isActive})
+	total, err := s.querier.CountUsers(ctx, sqlc.CountUsersParams{QPattern: q, IsActive: isActive})
 	if err != nil {
 		return nil, pagination.Meta{}, apperror.New(apperror.CodeInternal, loadErrorMessage,
 			fmt.Errorf("querier.CountUsers() (%s): %w", feature, err))

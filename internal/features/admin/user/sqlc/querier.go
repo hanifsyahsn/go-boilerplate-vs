@@ -14,8 +14,9 @@ type Querier interface {
 	// One user, for a PATCH that changes nothing (JSON:API: the response is the
 	// resource as it stands). A missing user comes back as sql.ErrNoRows.
 	GetUser(ctx context.Context, id int64) (GetUserRow, error)
-	// The user directory, active or not. q matches name or email (substring,
-	// case-insensitive); is_active narrows when given. sort is one of the list's
+	// The user directory, active or not. q_pattern (utility.ContainsPattern of
+	// filter[q]; NULL = no filter) matches name or email as a literal,
+	// case-insensitive substring; is_active narrows when given. sort is one of the list's
 	// ?sort values (a field, "-" prefixed when descending), validated by the
 	// handler; id breaks ties.
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUsersRow, error)

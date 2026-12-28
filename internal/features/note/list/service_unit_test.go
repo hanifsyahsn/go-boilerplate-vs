@@ -29,10 +29,10 @@ func TestService_List_U(t *testing.T) {
 			name: "trimmed search, page 2 of size 10",
 			req:  Request{Q: "  groc ", Sort: "title", Request: pagination.Request{Page: 2, PageSize: 10}},
 			stub: func(q *sqlc.MockQuerier) {
-				search := sql.NullString{String: "groc", Valid: true}
-				q.EXPECT().ListNotes(gomock.Any(), sqlc.ListNotesParams{UserID: userID, Q: search, Sort: "title", Limit: 10, Offset: 10}).
+				search := sql.NullString{String: "%groc%", Valid: true} // trimmed, wrapped for ILIKE
+				q.EXPECT().ListNotes(gomock.Any(), sqlc.ListNotesParams{UserID: userID, QPattern: search, Sort: "title", Limit: 10, Offset: 10}).
 					Return([]sqlc.ListNotesRow{row}, nil)
-				q.EXPECT().CountNotes(gomock.Any(), sqlc.CountNotesParams{UserID: userID, Q: search}).Return(int64(11), nil)
+				q.EXPECT().CountNotes(gomock.Any(), sqlc.CountNotesParams{UserID: userID, QPattern: search}).Return(int64(11), nil)
 			},
 			wantNotes: []shared.NoteResource{{ID: "5", Title: "Groceries", CreatedBy: shared.UserResource{ID: "7", Name: "Jane"}}},
 			wantMeta:  pagination.Meta{Page: 2, PageSize: 10, Total: 11, TotalPage: 2},

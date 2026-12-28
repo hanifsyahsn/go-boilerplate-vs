@@ -11,8 +11,9 @@ import (
 type Querier interface {
 	// Same filters as ListNotes.
 	CountNotes(ctx context.Context, arg CountNotesParams) (int64, error)
-	// The caller's live notes. q matches title or body (substring,
-	// case-insensitive). sort is one of the list's ?sort values (a field, "-"
+	// The caller's live notes. q_pattern (utility.ContainsPattern of filter[q];
+	// NULL = no filter) matches title or body as a literal, case-insensitive
+	// substring. sort is one of the list's ?sort values (a field, "-"
 	// prefixed when descending), validated by the handler; id breaks ties.
 	ListNotes(ctx context.Context, arg ListNotesParams) ([]ListNotesRow, error)
 }

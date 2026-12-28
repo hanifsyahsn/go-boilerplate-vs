@@ -15,19 +15,19 @@ const countUsers = `-- name: CountUsers :one
 SELECT count(*)
 FROM users
 WHERE ($1::varchar IS NULL
-    OR name ILIKE '%' || $1::varchar || '%'
-    OR email ILIKE '%' || $1::varchar || '%')
+    OR name ILIKE $1::varchar
+    OR email ILIKE $1::varchar)
   AND ($2::boolean IS NULL OR is_active = $2::boolean)
 `
 
 type CountUsersParams struct {
-	Q        sql.NullString `json:"q"`
+	QPattern sql.NullString `json:"q_pattern"`
 	IsActive sql.NullBool   `json:"is_active"`
 }
 
 // Same filters as ListUsers.
 func (q *Queries) CountUsers(ctx context.Context, arg CountUsersParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countUsers, arg.Q, arg.IsActive)
+	row := q.db.QueryRowContext(ctx, countUsers, arg.QPattern, arg.IsActive)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -70,8 +70,8 @@ const listUsers = `-- name: ListUsers :many
 SELECT id, name, email, role, is_active, created_at, updated_at
 FROM users
 WHERE ($1::varchar IS NULL
-    OR name ILIKE '%' || $1::varchar || '%'
-    OR email ILIKE '%' || $1::varchar || '%')
+    OR name ILIKE $1::varchar
+    OR email ILIKE $1::varchar)
   AND ($2::boolean IS NULL OR is_active = $2::boolean)
 ORDER BY CASE WHEN $3::text = 'name' THEN name END,
          CASE WHEN $3::text = '-name' THEN name END DESC,
@@ -85,7 +85,7 @@ LIMIT $5 OFFSET $4
 `
 
 type ListUsersParams struct {
-	Q        sql.NullString `json:"q"`
+	QPattern sql.NullString `json:"q_pattern"`
 	IsActive sql.NullBool   `json:"is_active"`
 	Sort     string         `json:"sort"`
 	Offset   int32          `json:"offset"`
@@ -102,13 +102,14 @@ type ListUsersRow struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// The user directory, active or not. q matches name or email (substring,
-// case-insensitive); is_active narrows when given. sort is one of the list's
+// The user directory, active or not. q_pattern (utility.ContainsPattern of
+// filter[q]; NULL = no filter) matches name or email as a literal,
+// case-insensitive substring; is_active narrows when given. sort is one of the list's
 // ?sort values (a field, "-" prefixed when descending), validated by the
 // handler; id breaks ties.
 func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUsersRow, error) {
 	rows, err := q.db.QueryContext(ctx, listUsers,
-		arg.Q,
+		arg.QPattern,
 		arg.IsActive,
 		arg.Sort,
 		arg.Offset,

@@ -1,13 +1,14 @@
 -- name: ListUsers :many
--- The user directory, active or not. q matches name or email (substring,
--- case-insensitive); is_active narrows when given. sort is one of the list's
+-- The user directory, active or not. q_pattern (utility.ContainsPattern of
+-- filter[q]; NULL = no filter) matches name or email as a literal,
+-- case-insensitive substring; is_active narrows when given. sort is one of the list's
 -- ?sort values (a field, "-" prefixed when descending), validated by the
 -- handler; id breaks ties.
 SELECT id, name, email, role, is_active, created_at, updated_at
 FROM users
-WHERE (sqlc.narg('q')::varchar IS NULL
-    OR name ILIKE '%' || sqlc.narg('q')::varchar || '%'
-    OR email ILIKE '%' || sqlc.narg('q')::varchar || '%')
+WHERE (sqlc.narg('q_pattern')::varchar IS NULL
+    OR name ILIKE sqlc.narg('q_pattern')::varchar
+    OR email ILIKE sqlc.narg('q_pattern')::varchar)
   AND (sqlc.narg('is_active')::boolean IS NULL OR is_active = sqlc.narg('is_active')::boolean)
 ORDER BY CASE WHEN sqlc.arg('sort')::text = 'name' THEN name END,
          CASE WHEN sqlc.arg('sort')::text = '-name' THEN name END DESC,
@@ -23,9 +24,9 @@ LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 -- Same filters as ListUsers.
 SELECT count(*)
 FROM users
-WHERE (sqlc.narg('q')::varchar IS NULL
-    OR name ILIKE '%' || sqlc.narg('q')::varchar || '%'
-    OR email ILIKE '%' || sqlc.narg('q')::varchar || '%')
+WHERE (sqlc.narg('q_pattern')::varchar IS NULL
+    OR name ILIKE sqlc.narg('q_pattern')::varchar
+    OR email ILIKE sqlc.narg('q_pattern')::varchar)
   AND (sqlc.narg('is_active')::boolean IS NULL OR is_active = sqlc.narg('is_active')::boolean);
 
 -- name: GetUser :one

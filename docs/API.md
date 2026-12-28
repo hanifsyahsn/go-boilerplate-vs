@@ -1023,7 +1023,7 @@ The caller's live notes.
 
 | Param | Rules | Default |
 | --- | --- | --- |
-| `filter[q]` | case-insensitive substring of `title` **or** `body` | — |
+| `filter[q]` | case-insensitive substring of `title` **or** `body`, matched literally (`%`, `_` and `\` are plain characters); surrounding spaces trimmed, blank = no filter | — |
 | `sort` | one of `created_at`, `updated_at`, `title`, each optionally `-`-prefixed | `-created_at` (newest first) |
 | `page[number]` / `page[size]` | see [Query parameters](#query-parameters) | `1` / `20` (max `100`) |
 | `include` | `created_by` | `created_by` |
@@ -1222,7 +1222,7 @@ Every user, active or not.
 
 | Param | Rules | Default |
 | --- | --- | --- |
-| `filter[q]` | case-insensitive substring of `name` **or** `email` | — |
+| `filter[q]` | case-insensitive substring of `name` **or** `email`, matched literally (`%`, `_` and `\` are plain characters); surrounding spaces trimmed, blank = no filter | — |
 | `filter[is_active]` | `true` / `false` (also `1` / `0`); anything else → 400 | — (both) |
 | `sort` | one of `created_at`, `name`, `email`, each optionally `-`-prefixed | `-created_at` |
 | `page[number]` / `page[size]` | see [Query parameters](#query-parameters) | `1` / `20` (max `100`) |

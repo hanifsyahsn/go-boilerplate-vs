@@ -21,12 +21,20 @@ func TestService_List_I(t *testing.T) {
 	testCases := []struct {
 		name      string
 		req       ListRequest
+		extra     []testhelper.SeedUserParams // more users, seeded after the three below
 		wantNames []string
 	}{
 		{name: "everyone, newest first", req: ListRequest{Sort: "-created_at"}, wantNames: []string{"Old Bob", "Jane Doe", "Admin"}},
 		{name: "by name", req: ListRequest{Sort: "name"}, wantNames: []string{"Admin", "Jane Doe", "Old Bob"}},
 		{name: "by email, descending", req: ListRequest{Sort: "-email"}, wantNames: []string{"Jane Doe", "Old Bob", "Admin"}},
 		{name: "search on email", req: ListRequest{Q: "JANE@", Sort: "-created_at"}, wantNames: []string{"Jane Doe"}},
+		// filter[q] is a literal substring (decision 0034): LIKE's wildcards in it match only themselves.
+		{name: "an underscore in the search matches only an underscore", req: ListRequest{Q: "j_doe", Sort: "name"},
+			extra:     []testhelper.SeedUserParams{{Name: "Joe Underscore", Email: "j_doe@example.com"}, {Name: "Joe Letter", Email: "jxdoe@example.com"}},
+			wantNames: []string{"Joe Underscore"}},
+		{name: "a search of only a percent sign is not a match-all", req: ListRequest{Q: "%", Sort: "name"},
+			extra:     []testhelper.SeedUserParams{{Name: "Ann 100%", Email: "ann@example.com"}},
+			wantNames: []string{"Ann 100%"}},
 		{name: "only inactive", req: ListRequest{IsActive: &inactive, Sort: "-created_at"}, wantNames: []string{"Old Bob"}},
 		{name: "only active", req: ListRequest{IsActive: &active, Sort: "-created_at"}, wantNames: []string{"Jane Doe", "Admin"}},
 	}
@@ -37,6 +45,9 @@ func TestService_List_I(t *testing.T) {
 			testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Name: "Admin", Email: "admin@example.com", Role: "admin"})
 			testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Name: "Jane Doe", Email: "jane@example.com"})
 			testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Name: "Old Bob", Email: "bob@example.com", IsActive: testhelper.BoolPtr(false)})
+			for _, p := range tc.extra {
+				testhelper.SeedUser(t, testDB, p)
+			}
 
 			items, meta, err := NewService(sqlc.New(testDB), NewStore(testDB)).List(context.Background(), tc.req)
 			require.NoError(t, err)

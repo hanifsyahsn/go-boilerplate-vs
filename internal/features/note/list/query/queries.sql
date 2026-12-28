@@ -1,6 +1,7 @@
 -- name: ListNotes :many
--- The caller's live notes. q matches title or body (substring,
--- case-insensitive). sort is one of the list's ?sort values (a field, "-"
+-- The caller's live notes. q_pattern (utility.ContainsPattern of filter[q];
+-- NULL = no filter) matches title or body as a literal, case-insensitive
+-- substring. sort is one of the list's ?sort values (a field, "-"
 -- prefixed when descending), validated by the handler; id breaks ties.
 SELECT n.id, n.title, n.body, n.created_by, n.created_at, n.updated_at,
        u.name  AS creator_name,
@@ -9,9 +10,9 @@ FROM notes n
 JOIN users u ON u.id = n.created_by
 WHERE n.created_by = sqlc.arg('user_id')
   AND n.deleted_at IS NULL
-  AND (sqlc.narg('q')::varchar IS NULL
-    OR n.title ILIKE '%' || sqlc.narg('q')::varchar || '%'
-    OR n.body ILIKE '%' || sqlc.narg('q')::varchar || '%')
+  AND (sqlc.narg('q_pattern')::varchar IS NULL
+    OR n.title ILIKE sqlc.narg('q_pattern')::varchar
+    OR n.body ILIKE sqlc.narg('q_pattern')::varchar)
 ORDER BY CASE WHEN sqlc.arg('sort')::text = 'title' THEN n.title END,
          CASE WHEN sqlc.arg('sort')::text = '-title' THEN n.title END DESC,
          CASE WHEN sqlc.arg('sort')::text = 'created_at' THEN n.created_at END,
@@ -28,6 +29,6 @@ SELECT count(*)
 FROM notes n
 WHERE n.created_by = sqlc.arg('user_id')
   AND n.deleted_at IS NULL
-  AND (sqlc.narg('q')::varchar IS NULL
-    OR n.title ILIKE '%' || sqlc.narg('q')::varchar || '%'
-    OR n.body ILIKE '%' || sqlc.narg('q')::varchar || '%');
+  AND (sqlc.narg('q_pattern')::varchar IS NULL
+    OR n.title ILIKE sqlc.narg('q_pattern')::varchar
+    OR n.body ILIKE sqlc.narg('q_pattern')::varchar);

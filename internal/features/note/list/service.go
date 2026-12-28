@@ -3,7 +3,6 @@ package list
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/list/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/note/shared"
@@ -31,15 +30,15 @@ func NewService(querier sqlc.Querier) S {
 
 func (s *service) List(ctx context.Context, req Request, userID int64) ([]shared.NoteResource, pagination.Meta, error) {
 	page, pageSize, limit, offset := req.Resolve()
-	q := utility.NullString(strings.TrimSpace(req.Q))
+	q := utility.ContainsPattern(req.Q)
 
-	rows, err := s.querier.ListNotes(ctx, sqlc.ListNotesParams{UserID: userID, Q: q, Sort: req.Sort, Limit: limit, Offset: offset})
+	rows, err := s.querier.ListNotes(ctx, sqlc.ListNotesParams{UserID: userID, QPattern: q, Sort: req.Sort, Limit: limit, Offset: offset})
 	if err != nil {
 		return nil, pagination.Meta{}, apperror.New(apperror.CodeInternal, loadErrorMessage,
 			fmt.Errorf("querier.ListNotes() (%s): %w", feature, err))
 	}
 
-	total, err := s.querier.CountNotes(ctx, sqlc.CountNotesParams{UserID: userID, Q: q})
+	total, err := s.querier.CountNotes(ctx, sqlc.CountNotesParams{UserID: userID, QPattern: q})
 	if err != nil {
 		return nil, pagination.Meta{}, apperror.New(apperror.CodeInternal, loadErrorMessage,
 			fmt.Errorf("querier.CountNotes() (%s): %w", feature, err))

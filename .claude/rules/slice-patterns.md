@@ -328,9 +328,9 @@ SELECT n.id, n.title, n.body, n.created_by, n.created_at, n.updated_at,
 FROM notes n JOIN users u ON u.id = n.created_by
 WHERE n.created_by = sqlc.arg('user_id')
   AND n.deleted_at IS NULL
-  AND (sqlc.narg('q')::varchar IS NULL
-    OR n.title ILIKE '%' || sqlc.narg('q')::varchar || '%'
-    OR n.body ILIKE '%' || sqlc.narg('q')::varchar || '%')
+  AND (sqlc.narg('q_pattern')::varchar IS NULL
+    OR n.title ILIKE sqlc.narg('q_pattern')::varchar
+    OR n.body ILIKE sqlc.narg('q_pattern')::varchar)
 ORDER BY CASE WHEN sqlc.arg('sort')::text = 'title' THEN n.title END,
          CASE WHEN sqlc.arg('sort')::text = '-title' THEN n.title END DESC,
          CASE WHEN sqlc.arg('sort')::text = 'created_at' THEN n.created_at END,
@@ -343,15 +343,21 @@ LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
 -- name: CountNotes :one
 -- Same filters as ListNotes.
-SELECT count(*) FROM notes n WHERE n.created_by = sqlc.arg('user_id') AND n.deleted_at IS NULL AND (...same q...);
+SELECT count(*) FROM notes n WHERE n.created_by = sqlc.arg('user_id') AND n.deleted_at IS NULL AND (...same q_pattern...);
 ```
+
+**A search is a literal substring** (decision 0034): the query takes a ready pattern, never the raw text inside
+`'%' || q || '%'` — there `%` and `_` would be wildcards and `\` LIKE's escape, so `50%` matched `500` and `%` alone
+matched everything. `utility.ContainsPattern(q)` trims, makes blank SQL NULL (no filter), escapes `\` `%` `_` with a
+backslash (LIKE's default escape: no `ESCAPE` clause) and wraps it in `%…%`. Integration cases: a `%`, a `%` alone,
+an `_`, a `\` and a trailing `\` in the search each match only themselves.
 
 Service:
 
 ```go
 page, pageSize, limit, offset := req.Resolve()
-q := utility.NullString(strings.TrimSpace(req.Q))
-rows, err := s.querier.ListNotes(ctx, sqlc.ListNotesParams{UserID: userID, Q: q, Sort: req.Sort, Limit: limit, Offset: offset})
+q := utility.ContainsPattern(req.Q) // trimmed, blank = NULL, wildcards escaped, wrapped in %…%
+rows, err := s.querier.ListNotes(ctx, sqlc.ListNotesParams{UserID: userID, QPattern: q, Sort: req.Sort, Limit: limit, Offset: offset})
 // ... CountNotes with the same filters; each error → CodeInternal with one shared loadErrorMessage
 notes := make([]shared.NoteResource, 0, len(rows)) // never nil: an empty page is "data": []
 // ... map each row onto shared.NoteFields → NewNoteResource

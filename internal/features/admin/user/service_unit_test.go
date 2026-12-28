@@ -29,11 +29,11 @@ func TestService_List_U(t *testing.T) {
 			name: "filters passed through",
 			req:  ListRequest{Q: " jane ", IsActive: &active, Sort: "name"},
 			stub: func(q *sqlc.MockQuerier) {
-				search := sql.NullString{String: "jane", Valid: true}
+				search := sql.NullString{String: "%jane%", Valid: true} // trimmed, wrapped for ILIKE
 				flag := sql.NullBool{Bool: true, Valid: true}
-				q.EXPECT().ListUsers(gomock.Any(), sqlc.ListUsersParams{Q: search, IsActive: flag, Sort: "name", Limit: 20}).
+				q.EXPECT().ListUsers(gomock.Any(), sqlc.ListUsersParams{QPattern: search, IsActive: flag, Sort: "name", Limit: 20}).
 					Return([]sqlc.ListUsersRow{{ID: 3, Name: "Jane", IsActive: true}}, nil)
-				q.EXPECT().CountUsers(gomock.Any(), sqlc.CountUsersParams{Q: search, IsActive: flag}).Return(int64(1), nil)
+				q.EXPECT().CountUsers(gomock.Any(), sqlc.CountUsersParams{QPattern: search, IsActive: flag}).Return(int64(1), nil)
 			},
 			wantItems: []UserResource{{ID: "3", Name: "Jane", IsActive: true}},
 			wantMeta:  pagination.Meta{Page: 1, PageSize: 20, Total: 1, TotalPage: 1},

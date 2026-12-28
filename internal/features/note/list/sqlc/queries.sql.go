@@ -17,18 +17,18 @@ FROM notes n
 WHERE n.created_by = $1
   AND n.deleted_at IS NULL
   AND ($2::varchar IS NULL
-    OR n.title ILIKE '%' || $2::varchar || '%'
-    OR n.body ILIKE '%' || $2::varchar || '%')
+    OR n.title ILIKE $2::varchar
+    OR n.body ILIKE $2::varchar)
 `
 
 type CountNotesParams struct {
-	UserID int64          `json:"user_id"`
-	Q      sql.NullString `json:"q"`
+	UserID   int64          `json:"user_id"`
+	QPattern sql.NullString `json:"q_pattern"`
 }
 
 // Same filters as ListNotes.
 func (q *Queries) CountNotes(ctx context.Context, arg CountNotesParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countNotes, arg.UserID, arg.Q)
+	row := q.db.QueryRowContext(ctx, countNotes, arg.UserID, arg.QPattern)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -43,8 +43,8 @@ JOIN users u ON u.id = n.created_by
 WHERE n.created_by = $1
   AND n.deleted_at IS NULL
   AND ($2::varchar IS NULL
-    OR n.title ILIKE '%' || $2::varchar || '%'
-    OR n.body ILIKE '%' || $2::varchar || '%')
+    OR n.title ILIKE $2::varchar
+    OR n.body ILIKE $2::varchar)
 ORDER BY CASE WHEN $3::text = 'title' THEN n.title END,
          CASE WHEN $3::text = '-title' THEN n.title END DESC,
          CASE WHEN $3::text = 'created_at' THEN n.created_at END,
@@ -57,11 +57,11 @@ LIMIT $5 OFFSET $4
 `
 
 type ListNotesParams struct {
-	UserID int64          `json:"user_id"`
-	Q      sql.NullString `json:"q"`
-	Sort   string         `json:"sort"`
-	Offset int32          `json:"offset"`
-	Limit  int32          `json:"limit"`
+	UserID   int64          `json:"user_id"`
+	QPattern sql.NullString `json:"q_pattern"`
+	Sort     string         `json:"sort"`
+	Offset   int32          `json:"offset"`
+	Limit    int32          `json:"limit"`
 }
 
 type ListNotesRow struct {
@@ -75,13 +75,14 @@ type ListNotesRow struct {
 	CreatorEmail string    `json:"creator_email"`
 }
 
-// The caller's live notes. q matches title or body (substring,
-// case-insensitive). sort is one of the list's ?sort values (a field, "-"
+// The caller's live notes. q_pattern (utility.ContainsPattern of filter[q];
+// NULL = no filter) matches title or body as a literal, case-insensitive
+// substring. sort is one of the list's ?sort values (a field, "-"
 // prefixed when descending), validated by the handler; id breaks ties.
 func (q *Queries) ListNotes(ctx context.Context, arg ListNotesParams) ([]ListNotesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listNotes,
 		arg.UserID,
-		arg.Q,
+		arg.QPattern,
 		arg.Sort,
 		arg.Offset,
 		arg.Limit,
