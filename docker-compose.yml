@@ -9,10 +9,39 @@
 #
 # Run the migrations first (`make migrate_up`), then `./build.sh && ./deploy.sh`.
 #
+# Two ways to deploy (DEPLOY_STRATEGY in .env): recreate (the default) stops the service `app` and starts it again
+# with the new image; bluegreen (decision 0035) starts the idle one of `app_blue` / `app_green` (profile
+# bluegreen), moves nginx to it and then stops the other. All three share the settings in x-app below.
+#
 # Every published port binds 127.0.0.1 only (decision 0022 item 8): Redis and the app (and the shared Postgres) are
 # reachable from this host (make run, make migrate_*, the host's nginx, an SSH tunnel) but never from another
 # machine. Docker writes its own iptables rules, so a host firewall (ufw) doesn't close a port published on
 # 0.0.0.0. Only the reverse proxy is public; it proxies to 127.0.0.1:${LOCAL_ADDRESS}.
+
+# What app, app_blue and app_green share: the image, its environment and key mounts, logging and networks.
+x-app: &app
+  image: go_boilerplate_vs_api:${VERSION}
+  restart: "no"
+  env_file:
+    - .env
+  # The app runs as uid 10001 (Dockerfile USER), so on the host the keys belong to it:
+  # `sudo chown 10001:10001 internal/platform/config/ec-*.pem`, private `chmod 400`,
+  # public `chmod 444` (decision 0022 item 7; full steps in CLAUDE.md Gotchas) —
+  # otherwise startup fails with "permission denied".
+  volumes:
+    - ./internal/platform/config/ec-private.pem:/app/internal/platform/config/ec-private.pem:ro
+    - ./internal/platform/config/ec-public.pem:/app/internal/platform/config/ec-public.pem:ro
+  depends_on:
+    redis:
+      condition: service_healthy
+  logging:
+    driver: "json-file"
+    options:
+      max-size: "50m"
+      max-file: "15"
+  networks:
+    - go_boilerplate_vs_network
+    - internal_network
 
 services:
   # The rate limits' store (REDIS_URL, see .env.example). With REDIS_URL empty the app keeps them in memory and
@@ -41,6 +70,7 @@ services:
       - go_boilerplate_vs_network
 
   app:
+    <<: *app
     build:
       context: .
       dockerfile: Dockerfile
@@ -55,32 +85,26 @@ services:
       labels:
         - "project=go_boilerplate_vs_api_label"
     container_name: go_boilerplate_vs_api
-    image: go_boilerplate_vs_api:${VERSION}
     # LOCAL_ADDRESS = the host port (on 127.0.0.1: nginx on the host proxies to it), ADDRESS = the port of
     # SERVER_ADDRESS inside the container.
     ports:
       - "127.0.0.1:${LOCAL_ADDRESS}:${ADDRESS}"
-    restart: "no"
-    env_file:
-      - .env
-    # The app runs as uid 10001 (Dockerfile USER), so on the host the keys belong to it:
-    # `sudo chown 10001:10001 internal/platform/config/ec-*.pem`, private `chmod 400`,
-    # public `chmod 444` (decision 0022 item 7; full steps in CLAUDE.md Gotchas) —
-    # otherwise startup fails with "permission denied".
-    volumes:
-      - ./internal/platform/config/ec-private.pem:/app/internal/platform/config/ec-private.pem:ro
-      - ./internal/platform/config/ec-public.pem:/app/internal/platform/config/ec-public.pem:ro
-    depends_on:
-      redis:
-        condition: service_healthy
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "15"
-    networks:
-      - go_boilerplate_vs_network
-      - internal_network
+
+  # Blue-green (decision 0035): the same image and settings as app, each slot on its own host port. Only
+  # deploy.sh starts them (DEPLOY_STRATEGY=bluegreen); nginx proxies to the one its upstream file names.
+  app_blue:
+    <<: *app
+    profiles: ["bluegreen"]
+    container_name: go_boilerplate_vs_api_blue
+    ports:
+      - "127.0.0.1:${LOCAL_ADDRESS_BLUE}:${ADDRESS}"
+
+  app_green:
+    <<: *app
+    profiles: ["bluegreen"]
+    container_name: go_boilerplate_vs_api_green
+    ports:
+      - "127.0.0.1:${LOCAL_ADDRESS_GREEN}:${ADDRESS}"
 
 networks:
   go_boilerplate_vs_network:

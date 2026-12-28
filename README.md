@@ -74,8 +74,36 @@ make sqlc                # regenerate */sqlc after editing query/*.sql or a migr
 docker network create go_boilerplate_vs_network   # once per host: the service's own network
 docker network create internal_network            # once per host: shared with the reverse proxy / other services
 ./build.sh     # docker compose build → go_boilerplate_vs_api:$(cat VERSION), prunes this project's dangling images
-./deploy.sh    # SIGTERM the running container (30s grace, then stop), then `docker compose up -d app`
+./deploy.sh    # DEPLOY_STRATEGY=recreate (default): SIGTERM the running container (30s grace, then stop), then
+               # `docker compose up -d app`; bluegreen: see below
+./deploy.sh rollback   # bluegreen only: back to the slot that ran before
 ```
+
+### Blue-green deploy (optional, decision 0035)
+
+For a service that can't take the few seconds a stop-start deploy has no app behind nginx (a public one, or one other
+apps sign in through). With `DEPLOY_STRATEGY=bluegreen`, `./deploy.sh` starts the idle slot (`app_blue` on
+`LOCAL_ADDRESS_BLUE` / `app_green` on `LOCAL_ADDRESS_GREEN`, compose profile `bluegreen`), waits for its `/healthz`
+to report the new version on that port, rewrites nginx's upstream file (`NGINX_UPSTREAM_FILE`, one line
+`server 127.0.0.1:<port>;`), runs `nginx -t` and reloads, waits `DEPLOY_DRAIN_SECONDS` (35) for the old slot's last
+requests, then stops it — stopped, not removed, so `./deploy.sh rollback` goes back to it. Any failed step leaves the
+live slot serving and removes the new one (it never served, so it is never a rollback). nginx is reloaded with `sudo`: the password is asked once at the start at a terminal; a CI runner
+needs a sudoers line for `nginx -t` and `nginx -s reload` (the script prints it). The site file includes the
+upstream file:
+
+```nginx
+upstream go_boilerplate_vs_api {
+    include /etc/nginx/upstreams/go_boilerplate_vs_api.conf;   # written by deploy.sh
+}
+# in the server block:
+location / {
+    proxy_pass http://go_boilerplate_vs_api;
+}
+```
+
+It asks for `DB_SERVICE_CONNECTION_LIMIT=50` (two pools during the drain) and migrations the release before still
+runs on (drop or rename a column only a release after the code stopped using it). Setup on a server: decision 0035,
+*Adopting it*.
 
 Bump `VERSION` before building. Two variables: `APP_VERSION` is baked into the binary (`-ldflags -X main.Version`,
 shown by `GET /healthz`; `dev` when the image wasn't built by `build.sh`), `VERSION` is only the image tag (a dev

@@ -126,7 +126,8 @@ make ec_private && make ec_public
 make test_account EMAIL=qa@app.test NAME=QA  # login-OTP test account (password on stdin, hidden at a terminal) → prints its env entry
 ./build.sh && ./deploy.sh      # image go_boilerplate_vs_api:$(cat VERSION); deploy = graceful SIGTERM swap
                                # (APP_VERSION = /healthz version via compose build args, VERSION = image tag;
-                               # decision 0022)
+                               # decision 0022); DEPLOY_STRATEGY=bluegreen = blue-green instead, with
+                               # `./deploy.sh rollback` (decision 0035)
 make sec                       # gosec (medium+, no generated code), semgrep (p/golang + .semgrep/), govulncheck,
                                # gitleaks (git history), trivy (OS packages of a throwaway image built from the
                                # Dockerfile, MEDIUM+); runs all five, fails at the end if any failed.
@@ -353,6 +354,16 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   `chown` / `chmod` again. `.dockerignore` must keep `**/*.pem` (decision 0022 item 7), or `docker
   build` itself fails once the host user can't read the keys. `docker exec -u 0 -it <app> sh` gives a root shell
   for debugging; the app process stays 10001.
+- **Blue-green deploy is optional** (decision 0035, `DEPLOY_STRATEGY=bluegreen`; default `recreate`, the stop-start
+  swap): two slots `app_blue` / `app_green` (compose profile `bluegreen`, the `x-app` anchor), nginx's upstream file
+  (`NGINX_UPSTREAM_FILE`) is the only record of the live one, the new slot gets traffic only after its `/healthz`
+  reports the new version on its own port, the old one is drained (`DEPLOY_DRAIN_SECONDS`, 35) and stopped, not
+  removed (`./deploy.sh rollback`); a new slot that failed is removed, so a rollback only ever starts a release that
+  served. A service that turns it on: `DB_SERVICE_CONNECTION_LIMIT` 50 (two pools during the
+  drain), and **every migration runs under the release before too** (expand, then contract: drop / rename only what
+  no running release reads) — true for stop-start as well, since migrations run before the rebuild. `deploy.sh` finds
+  containers by exact name (`name=^…$`: a plain filter also matches `_blue`). Tests: `internal/platform/deploy`
+  (both scripts in a container with stub docker / curl / sudo / sleep).
 - **Compose publishes every port on `127.0.0.1` only** (decision 0022 item 8): Redis and the app (and the shared
   Postgres' own `docker run`). Never
   a bare `"${PORT}:${PORT}"` — Docker opens it on every interface, past ufw. Only the reverse proxy is public (nginx

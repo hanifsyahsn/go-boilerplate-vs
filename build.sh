@@ -17,7 +17,15 @@ DANGLING=$(docker images -f "dangling=true" -f "label=project=go_boilerplate_vs_
 
 if [ -n "$DANGLING" ]; then
     echo "Found dangling: $DANGLING"
-    docker rmi $DANGLING
+    # One at a time, and never fatal: an image a container still uses — the stopped blue-green slot, the rollback
+    # (decision 0035) — is refused by docker and kept.
+    for image in $DANGLING; do
+        if docker rmi "$image" >/dev/null 2>&1; then
+            echo "🧹 Removed $image"
+        else
+            echo "ℹ️  Kept $image: a container still uses it (a stopped blue-green slot is the rollback)"
+        fi
+    done
 else
     echo "ℹ️  No dangling images to clean up."
 fi
