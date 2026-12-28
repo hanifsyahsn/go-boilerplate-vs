@@ -229,6 +229,28 @@ func TestRolesScript_FreshDatabase_I(t *testing.T) {
 			})
 		}
 	})
+	t.Run("a superuser whose name needs quotes (capitals, a hyphen) sets up the database and owns it", func(t *testing.T) {
+		const superuser, database = "Ops-Admin", testhelper.RolesPrefix + "_ops"
+		_, err := r.Super.Exec(`CREATE ROLE "` + superuser + `" SUPERUSER LOGIN`)
+		require.NoError(t, err)
+		_, err = r.Super.Exec(`CREATE DATABASE ` + database)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = r.Super.Exec(`DROP DATABASE IF EXISTS ` + database + ` WITH (FORCE)`)
+			_, _ = r.Super.Exec(`DROP ROLE IF EXISTS "` + superuser + `"`)
+		})
+
+		// The first run moves the database to it; the second finds it the owner already.
+		for run := 1; run <= 2; run++ {
+			code, out := r.RunRolesScript(t, map[string]string{"POSTGRES_USER": superuser, "DB_ROLE_DATABASE": database})
+			require.Equal(t, 0, code, "run %d: %s", run, out)
+			require.Equal(t, []string{`"` + superuser + `" "` + superuser + `"=CTc/"` + superuser +
+				`",app_migrator=c/"` + superuser + `",app_service=c/"` + superuser + `",app_readonly=c/"` + superuser + `"`},
+				queryStrings(t, r.Super, `SELECT datdba::regrole::text || ' ' || array_to_string(datacl, ',')
+					FROM pg_database WHERE datname = $1`, database), "run %d", run)
+			require.NoError(t, r.TryConnect(t, testhelper.RolesService, "service-pw", database), "run %d", run)
+		}
+	})
 }
 
 // A server: Postgres is shared with another service and the database already
@@ -276,6 +298,8 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 			SELECT x FROM (
 			  SELECT 'relation ' || relname || ' ' || relowner::regrole || ' ' || (SELECT coalesce(string_agg(a::text, ',' ORDER BY a::text), '') FROM unnest(relacl) a) AS x
 			  FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind <> 'i'
+			  UNION ALL SELECT 'column ' || attrelid::regclass::text || '.' || attname || ' ' || (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(attacl) a)
+			  FROM pg_attribute WHERE attacl IS NOT NULL AND attrelid IN (SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace)
 			  UNION ALL SELECT 'type ' || typname || ' ' || typowner::regrole FROM pg_type
 			  WHERE typnamespace = 'public'::regnamespace AND typtype IN ('e', 'd')
 			  UNION ALL SELECT 'function ' || proname || ' ' || proowner::regrole FROM pg_proc WHERE pronamespace = 'public'::regnamespace
@@ -445,6 +469,9 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 			GRANT TRUNCATE, MAINTAIN ON legacy TO app_service;
 			GRANT CREATE ON SCHEMA public TO app_service, app_readonly;
 			GRANT UPDATE ON schema_migrations TO app_service`},
+		{"a privilege on a column only, to a role with no grant on its table", `
+			GRANT UPDATE (dirty) ON schema_migrations TO app_service, person;
+			GRANT UPDATE (name) ON legacy TO person, PUBLIC`},
 		{"the database, to another login or as its owner", `
 			GRANT ALL ON DATABASE app_db TO other_service;
 			ALTER DATABASE app_db OWNER TO app_service`},
@@ -459,6 +486,26 @@ func TestRolesScript_SharedPostgres_I(t *testing.T) {
 			SET ROLE app_readonly; GRANT SELECT ON legacy TO other_granted; RESET ROLE;
 			SET ROLE app_service; GRANT USAGE ON SEQUENCE legacy_counter TO other_granted;
 			GRANT CREATE ON SCHEMA public TO other_granted; RESET ROLE`},
+		{"the schema's USAGE with a grant option, and what was passed on with it", `
+			GRANT USAGE ON SCHEMA public TO app_migrator, app_service, app_readonly WITH GRANT OPTION;
+			SET ROLE app_service; GRANT USAGE ON SCHEMA public TO other_granted; RESET ROLE`},
+		{"a privilege passed on by a role that isn't the app's, to the app and to PUBLIC", `
+			CREATE ROLE grantor;
+			GRANT USAGE, CREATE ON SCHEMA public TO grantor WITH GRANT OPTION;
+			GRANT ALL ON legacy TO grantor WITH GRANT OPTION;
+			GRANT ALL ON SEQUENCE legacy_counter TO grantor WITH GRANT OPTION;
+			SET ROLE grantor;
+			GRANT CREATE ON SCHEMA public TO app_service, PUBLIC;
+			GRANT USAGE ON SCHEMA public TO app_readonly WITH GRANT OPTION;
+			GRANT TRUNCATE ON legacy TO app_service; GRANT DELETE ON legacy TO PUBLIC;
+			GRANT UPDATE ON SEQUENCE legacy_counter TO app_readonly;
+			RESET ROLE`},
+		{"a privilege for a person's own login in the read-only role", `
+			GRANT CREATE ON SCHEMA public TO person;
+			GRANT INSERT ON legacy TO person;
+			GRANT USAGE ON SEQUENCE legacy_counter TO person;
+			ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator IN SCHEMA public GRANT INSERT ON TABLES TO person;
+			ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator GRANT USAGE ON SEQUENCES TO person`},
 		{"more on the tables of future migrations", `
 			ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator IN SCHEMA public GRANT ALL ON TABLES TO app_service, PUBLIC;
 			ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator IN SCHEMA public GRANT ALL ON SEQUENCES TO app_readonly`},

@@ -177,10 +177,11 @@ WHERE member.rolname IN (:'migrator', :'service', :'readonly')
 \gexec
 
 -- The database: the superuser owns it (its owner could drop it and create in public) and only the three roles
--- connect. Whoever else was let in, PUBLIC (the default) or a role by hand, is taken back.
+-- connect. Whoever else was let in, PUBLIC (the default) or a role by hand, is taken back. The superuser by its oid:
+-- current_user::regrole would read a name like Ops-Admin as an unquoted identifier and fail.
 SELECT format('ALTER DATABASE %I OWNER TO %I', d.datname, current_user)
 FROM pg_database d
-WHERE d.datname = current_database() AND d.datdba <> current_user::regrole
+WHERE d.datname = current_database() AND d.datdba <> (SELECT oid FROM pg_roles WHERE rolname = current_user)
 \gexec
 SELECT DISTINCT format('REVOKE ALL ON DATABASE %I FROM %s CASCADE', d.datname,
                        CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END)
@@ -191,8 +192,15 @@ SELECT format('GRANT CONNECT ON DATABASE %I TO %I, %I, %I',
               current_database(), :'migrator', :'service', :'readonly')
 \gexec
 
--- Schema public: only the migrator (and the superuser) creates objects in it.
-REVOKE CREATE ON SCHEMA public FROM PUBLIC, :"service", :"readonly" CASCADE;
+-- Schema public: only the migrator (and the superuser) creates objects in it. Every grant but the owner's own is
+-- taken back first, whoever holds it (the three roles, a person's login, a group) and whoever gave it: a superuser's
+-- REVOKE acts as the owner and only takes back the owner's grants, so a grant passed on by another role goes with
+-- that role's CASCADE. PUBLIC keeps its USAGE (Postgres' default), never CREATE. Then exactly these.
+SELECT DISTINCT format('REVOKE ALL ON SCHEMA public FROM %s CASCADE', a.grantee::regrole)
+FROM pg_namespace n, aclexplode(n.nspacl) a
+WHERE n.nspname = 'public' AND a.grantee NOT IN (0, n.nspowner)
+\gexec
+REVOKE CREATE ON SCHEMA public FROM PUBLIC CASCADE;
 GRANT USAGE, CREATE ON SCHEMA public TO :"migrator";
 GRANT USAGE ON SCHEMA public TO :"service", :"readonly";
 
@@ -236,11 +244,20 @@ WHERE t.typnamespace = 'public'::regnamespace
                   WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
 \gexec
 
--- Grants on what exists now: everything taken back first (whatever was granted by hand, MAINTAIN since
--- Postgres 17, a GRANT OPTION and what was passed on with it, a grant to PUBLIC), then exactly these. One
--- transaction: no session sees the gap.
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, :"service", :"readonly" CASCADE;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, :"service", :"readonly" CASCADE;
+-- Grants on what exists now: everything but the owner's own taken back first, from every grantee as on the schema
+-- (whatever was granted by hand, MAINTAIN since Postgres 17, a GRANT OPTION and what was passed on with it, a grant to
+-- PUBLIC or to a person's login), then exactly these. A grantee of one column only counts too: revoking on the table
+-- takes back its column privileges. One transaction: no session sees the gap.
+SELECT DISTINCT format('REVOKE ALL ON %s %s FROM %s CASCADE', CASE c.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END,
+                       c.oid::regclass, CASE g.grantee WHEN 0 THEN 'PUBLIC' ELSE g.grantee::regrole::text END)
+FROM pg_class c
+CROSS JOIN LATERAL (SELECT a.grantee FROM aclexplode(c.relacl) a
+                    UNION
+                    SELECT a.grantee FROM pg_attribute att, aclexplode(att.attacl) a WHERE att.attrelid = c.oid) g
+WHERE c.relnamespace = 'public'::regnamespace
+  AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+  AND g.grantee <> c.relowner
+\gexec
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"service";
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"service";
@@ -249,16 +266,18 @@ REVOKE ALL ON public.schema_migrations FROM :"service";
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO :"readonly";
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO :"readonly";
 
--- The same for every object the migrator creates from now on (the next migrations): taken back first, both the
--- defaults of schema public and those of every schema.
-ALTER DEFAULT PRIVILEGES FOR ROLE :"migrator" IN SCHEMA public
-    REVOKE ALL ON TABLES FROM PUBLIC, :"service", :"readonly";
-ALTER DEFAULT PRIVILEGES FOR ROLE :"migrator" IN SCHEMA public
-    REVOKE ALL ON SEQUENCES FROM PUBLIC, :"service", :"readonly";
-ALTER DEFAULT PRIVILEGES FOR ROLE :"migrator"
-    REVOKE ALL ON TABLES FROM PUBLIC, :"service", :"readonly";
-ALTER DEFAULT PRIVILEGES FOR ROLE :"migrator"
-    REVOKE ALL ON SEQUENCES FROM PUBLIC, :"service", :"readonly";
+-- The same for every table and sequence the migrator creates from now on (the next migrations): its default
+-- privileges taken back first, from every grantee, both the defaults of schema public and those of any schema.
+SELECT DISTINCT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I%s REVOKE ALL ON %s FROM %s', :'migrator',
+                       CASE WHEN d.defaclnamespace = 0 THEN ''
+                            ELSE ' IN SCHEMA ' || d.defaclnamespace::regnamespace::text END,
+                       CASE d.defaclobjtype WHEN 'S' THEN 'SEQUENCES' ELSE 'TABLES' END,
+                       CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END)
+FROM pg_default_acl d, aclexplode(d.defaclacl) a
+WHERE d.defaclrole = :'migrator'::regrole
+  AND d.defaclobjtype IN ('r', 'S')
+  AND a.grantee <> d.defaclrole
+\gexec
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migrator" IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"service";
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migrator" IN SCHEMA public

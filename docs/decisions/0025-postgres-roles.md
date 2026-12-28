@@ -23,14 +23,20 @@ and idle-in-transaction timeouts per role, checked by the guard)
 2. **One idempotent script, `scripts/postgres/roles.sh`**, run by the superuser inside the Postgres container. Each
    run creates the roles that are missing; sets their attributes and passwords (so a re-run rotates a changed
    password); removes membership between them (a member of the migrator would own the tables too); revokes
-   `CREATE` on `public` from `PUBLIC` and from the service and read-only roles; creates golang-migrate's `schema_migrations` with its own definition when
+   `CREATE` on `public` from `PUBLIC` and everything on it from every role but its owner (a hand grant, a `GRANT
+   OPTION` and what was passed on with it), then grants the migrator `USAGE, CREATE` and the other two `USAGE`; creates golang-migrate's `schema_migrations` with its own definition when
    missing (so the version table is the migrator's and outside the default privileges); moves ownership of every
    object in `public` to the migrator — table by table, never `REASSIGN OWNED BY postgres`, which fails on the
    system catalogs (sequences owned by a column move with their table, partitions move one by one, extension
-   objects stay); revokes **everything** on the tables and sequences from the service and read-only roles (a
-   hand grant, Postgres 17's `MAINTAIN`, a `GRANT OPTION`) and grants exactly the above, in one transaction; and sets
+   objects stay); revokes **everything** on the tables and sequences (their columns too) from every role but their owner (a
+   hand grant, Postgres 17's `MAINTAIN`, a `GRANT OPTION`, a grant to a person's login) and grants exactly the above, in
+   one transaction; and, after taking back every other default on tables and sequences, sets
    `ALTER DEFAULT PRIVILEGES FOR ROLE <prefix>_migrator`, so every table a later migration creates is the app's
-   to use at once. Passwords reach `psql` through the environment (`\getenv`), never a command line. A prefix
+   to use at once. Passwords reach `psql` through the environment (`\getenv`), never a command line.
+   (*Fixed 2026-12-28*: only the three roles' and `PUBLIC`'s grants used to be taken back, and only those the owner
+   had given — a superuser's `REVOKE` acts as the owner — so a hand `USAGE … WITH GRANT OPTION` on `public`, a grant
+   passed on by another role, or one to a person's login in the read-only role survived a run;
+   `TestRolesScript_SharedPostgres_I`, *given by hand*.) A prefix
    other than lowercase letters, digits and `_`, or a missing password, stops it before anything changes.
 3. **Compose** (*replaced by 0032*: Postgres is no longer in the service's compose, the script runs only through
    `make db_roles`, `.env.db` holds the superuser's name but no password): the Postgres service mounts the script into `/docker-entrypoint-initdb.d` (a fresh volume runs it

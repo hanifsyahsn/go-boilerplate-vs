@@ -24,7 +24,8 @@ merged migration is never edited, `CHECK` lists hold a column's fixed values, ev
 4. **The database is closed to every other login.** Roles are cluster-wide and by default every login may connect
    to every database (`CONNECT` for `PUBLIC`), so another service's role (or a leaked password of one) reached
    this service's tables wherever its grants allowed. Each run: the superuser owns the database (its owner could
-   drop it and create in `public`), every grant on the database is taken back (`PUBLIC`, a role let in by hand,
+   drop it and create in `public`; found by its oid, so a superuser named `Ops-Admin` works too — *fixed 2026-12-28*,
+   the name was read as an unquoted identifier and the script stopped), every grant on the database is taken back (`PUBLIC`, a role let in by hand,
    with `CASCADE`), and only the three roles get `CONNECT`. A person's own login that is a member of
    `<prefix>_readonly` still connects (through the membership).
 5. **A connection limit per role** (`CONNECTION LIMIT`), from `.env.db`: `DB_MIGRATOR_CONNECTION_LIMIT` (5),
