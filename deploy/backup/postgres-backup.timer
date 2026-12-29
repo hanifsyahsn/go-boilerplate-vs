@@ -1,0 +1,11 @@
+# Decision 0039: the Postgres backup every night. Persistent: a night the host was off runs at the next boot.
+[Unit]
+Description=Nightly backup of the shared Postgres
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

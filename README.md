@@ -196,6 +196,14 @@ rules run once per host from [`deploy/observability`](deploy/observability/READM
 127.0.0.1 only, reached through an SSH tunnel); its README is the runbook. `make obs_check` checks its configs and
 runs the alert rules' tests.
 
+## Backup
+
+The shared Postgres is backed up once per host from [`deploy/backup`](deploy/backup/README.md) (decision 0039): every
+night a systemd timer dumps each database (`pg_dump -Fc`) and the roles without their passwords, keeps 7 daily /
+4 weekly / 3 monthly, and mirrors them to `BACKUP_REMOTE` — without one the backup is on the database's own disk,
+not safe. `restore.sh` restores a dump into a new database only. Its README is the runbook, with the monthly restore
+drill; `internal/platform/backup` tests both scripts on real dumps.
+
 ## Endpoints
 
 | Method | Path | Auth | Slice |

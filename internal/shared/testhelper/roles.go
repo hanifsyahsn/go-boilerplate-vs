@@ -218,3 +218,33 @@ func (r *RolesDB) RunRolesScript(t *testing.T, override map[string]string) (int,
 	require.NoError(t, err)
 	return code, string(b)
 }
+
+// CopyFile copies a file of the repo (a path from its root) into the container, for a test of a script that runs
+// next to the server (deploy/backup).
+func (r *RolesDB) CopyFile(t *testing.T, repoPath, containerPath string, mode int64) {
+	t.Helper()
+	require.NoError(t, r.container.CopyFileToContainer(context.Background(),
+		filepath.Join(utility.ProjectRoot(), repoPath), containerPath, mode))
+}
+
+// Bash runs script with bash in the container, as root, with the container's environment (POSTGRES_USER and
+// the rest, as docker exec gives it), and returns its exit code and output (stdout and stderr together).
+func (r *RolesDB) Bash(t *testing.T, script string) (int, string) {
+	t.Helper()
+	code, out, err := r.container.Exec(context.Background(), []string{"bash", "-c", script}, tcexec.Multiplexed())
+	require.NoError(t, err)
+	b, err := io.ReadAll(out)
+	require.NoError(t, err)
+	return code, string(b)
+}
+
+// OpenRole opens a connection as one of the three roles (RolesMigrator, RolesService, RolesReadonly) to database,
+// with the password the script gave it.
+func (r *RolesDB) OpenRole(t *testing.T, role, database string) *sql.DB {
+	t.Helper()
+	secrets := map[string]string{RolesMigrator: rolesMigratorSecret, RolesService: rolesServiceSecret,
+		RolesReadonly: rolesReadonlySecret}
+	secret, ok := secrets[role]
+	require.True(t, ok, "not a role of the script: %s", role)
+	return r.Open(t, role, secret, database)
+}

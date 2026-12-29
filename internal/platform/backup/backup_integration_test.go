@@ -1,0 +1,529 @@
+// Package backup holds the tests of deploy/backup/backup.sh and restore.sh (decision 0039). The scripts run inside
+// a Postgres container shared by two services (testhelper.SetupRolesDB), with a stub docker on PATH that runs
+// `docker exec -i <container> …` right there, and stub curl / rsync that only log: every case makes real dumps and
+// restores them.
+package backup
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	copyDB   = "app_db_copy"
+	botToken = "123456:bot-token-under-test" // #nosec G101 -- a stub curl's input, sent nowhere
+)
+
+// scripts is a RolesDB (app_db migrated, other_db with one row) with the scripts in /src and the stubs in /stubs.
+func scripts(t *testing.T) *testhelper.RolesDB {
+	t.Helper()
+	r := testhelper.SetupRolesDB(t)
+	r.CopyFile(t, "deploy/backup/backup.sh", "/src/backup.sh", 0o755)
+	r.CopyFile(t, "deploy/backup/restore.sh", "/src/restore.sh", 0o755)
+	for _, stub := range []string{"docker", "curl", "rsync"} {
+		r.CopyFile(t, "internal/platform/backup/testdata/stubs/"+stub+".sh", "/stubs/"+stub, 0o755)
+	}
+	other := r.OpenSuper(t, testhelper.RolesOtherDatabase)
+	_, err := other.Exec(`CREATE TABLE marker (v text); INSERT INTO marker VALUES ('other service')`)
+	require.NoError(t, err)
+	return r
+}
+
+// result is one case's run: the command's exit code and output, the stubs' calls, every path under the backup
+// folder with its mode (`drwx------ daily/2026-12-02`), and the output of the case's check lines.
+type result struct {
+	code   int
+	out    string
+	calls  string
+	tree   []string
+	checks string
+}
+
+// run runs command in a fresh folder $W: settings in $W/backup.env (PG_CONTAINER=pg, BACKUP_DIR=$W/backups, then
+// env), the case's setup lines first (helper: backup DATE = one good run on that day; $S the stub state), then
+// command, then the check lines (in $W/backups).
+func run(t *testing.T, r *testhelper.RolesDB, env, setup, command, check string) result {
+	t.Helper()
+	script := `set -e
+W=$(mktemp -d)
+S=$W/state
+mkdir -p "$S"
+touch "$S"/calls
+cat >"$W"/backup.env <<EOF
+PG_CONTAINER=pg
+BACKUP_DIR=$W/backups
+EOF
+cat >>"$W"/backup.env <<'EOF'
+` + env + `
+EOF
+export PATH=/stubs:$PATH STATE=$S BACKUP_ENV_FILE=$W/backup.env
+backup() { BACKUP_DATE=$1 /src/backup.sh >/dev/null 2>&1; }
+` + setup + `
+: >"$S"/calls
+cd "$W"
+set +e
+( ` + command + ` ) >"$S"/out 2>&1
+echo "code=$?"
+echo "==out=="; cat "$S"/out
+echo "==calls=="; cat "$S"/calls
+echo "==tree=="
+if [ -d backups ]; then (cd backups && find . -mindepth 1 -not -name .lock -printf '%M %P\n' | LC_ALL=C sort -k2); fi
+echo "==checks=="
+if [ -d backups ]; then cd backups; fi
+` + check + `
+`
+	code, all := r.Bash(t, script)
+	require.Equal(t, 0, code, all)
+	m := regexp.MustCompile(`(?s)^code=(\d+)\n==out==\n(.*)==calls==\n(.*)==tree==\n(.*)==checks==\n(.*)$`).
+		FindStringSubmatch(all)
+	require.NotNil(t, m, all)
+	var res result
+	_, err := fmt.Sscan(m[1], &res.code)
+	require.NoError(t, err)
+	res.out, res.calls, res.checks = m[2], m[3], m[5]
+	for _, line := range strings.Split(strings.TrimSpace(m[4]), "\n") {
+		if line != "" {
+			res.tree = append(res.tree, line)
+		}
+	}
+	return res
+}
+
+// dirs is the tree's folders of one kind (daily, weekly, monthly), by name.
+func dirs(tree []string, kind string) []string {
+	var out []string
+	for _, line := range tree {
+		mode, path, _ := strings.Cut(line, " ")
+		if strings.HasPrefix(mode, "d") && strings.HasPrefix(path, kind+"/") && strings.Count(path, "/") == 1 {
+			out = append(out, strings.TrimPrefix(path, kind+"/"))
+		}
+	}
+	return out
+}
+
+func databaseExists(t *testing.T, r *testhelper.RolesDB, name string) bool {
+	t.Helper()
+	var n int
+	require.NoError(t, r.OpenSuper(t, testhelper.RolesOtherDatabase).
+		QueryRow(`SELECT count(*) FROM pg_database WHERE datname = $1`, name).Scan(&n))
+	return n == 1
+}
+
+func TestBackup_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	r := scripts(t)
+	userID := testhelper.SeedUser(t, r.Super, testhelper.SeedUserParams{Email: "kept@example.com"})
+	seeded := testhelper.GetUser(t, r.Super, userID)
+
+	testCases := []struct {
+		name    string
+		env     string
+		setup   string
+		command string
+		check   string
+		assert  func(t *testing.T, res result)
+	}{
+		{
+			name:    "a run dumps every database and the roles without passwords, root-only, with checksums",
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			check: `(cd daily/2026-12-02 && sha256sum -c --quiet SHA256SUMS) && echo sums-ok
+pg_restore --list daily/2026-12-02/app_db.dump | grep -c 'TABLE DATA public users'
+pg_restore --list daily/2026-12-02/other_db.dump | grep -c 'TABLE DATA public marker'
+grep -c 'CREATE ROLE app_service' daily/2026-12-02/globals.sql
+grep -ciE 'password|scram-sha-256|md5[0-9a-f]{32}' daily/2026-12-02/globals.sql || true`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Equal(t, []string{
+					"drwx------ daily",
+					"drwx------ daily/2026-12-02",
+					"-rw------- daily/2026-12-02/SHA256SUMS",
+					"-rw------- daily/2026-12-02/app_db.dump",
+					"-rw------- daily/2026-12-02/globals.sql",
+					"-rw------- daily/2026-12-02/other_db.dump",
+					"drwx------ monthly",
+					"drwx------ weekly",
+				}, res.tree, "every database but postgres and the templates; a Wednesday is no week's or month's")
+				require.Equal(t, "sums-ok\n1\n1\n1\n0\n", res.checks, "readable dumps of both services, roles, no password")
+				require.Contains(t, res.out, "WARNING: no BACKUP_REMOTE")
+				require.Contains(t, res.out, "done: 2 databases in daily/2026-12-02")
+				require.NotContains(t, res.calls, "rsync")
+				require.NotContains(t, res.calls, "curl", "a good run sends no alert")
+			},
+		},
+		{
+			name:    "a Sunday the 1st is also the week's and the month's backup, the same files hard-linked",
+			command: `BACKUP_DATE=2026-11-01 /src/backup.sh`,
+			check: `stat -c %i daily/2026-11-01/app_db.dump weekly/2026-11-01/app_db.dump monthly/2026-11-01/app_db.dump |
+sort -u | wc -l`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Equal(t, []string{"2026-11-01"}, dirs(res.tree, "daily"))
+				require.Equal(t, []string{"2026-11-01"}, dirs(res.tree, "weekly"))
+				require.Equal(t, []string{"2026-11-01"}, dirs(res.tree, "monthly"))
+				require.Equal(t, "1\n", res.checks, "one inode: no second copy on the disk")
+			},
+		},
+		{
+			name: "the newest of each kind are kept, older ones pruned, a week's backup outlives its day's",
+			env:  "KEEP_DAILY=2\nKEEP_WEEKLY=2\nKEEP_MONTHLY=1",
+			command: `for d in 2026-11-01 2026-11-08 2026-11-15 2026-12-01 2026-12-02 2026-12-03; do
+BACKUP_DATE=$d /src/backup.sh || exit 1; done`,
+			check: `(cd weekly/2026-11-15 && sha256sum -c --quiet SHA256SUMS) && echo sums-ok`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Equal(t, []string{"2026-12-02", "2026-12-03"}, dirs(res.tree, "daily"))
+				require.Equal(t, []string{"2026-11-08", "2026-11-15"}, dirs(res.tree, "weekly"), "Sundays")
+				require.Equal(t, []string{"2026-12-01"}, dirs(res.tree, "monthly"), "1sts")
+				require.Equal(t, "sums-ok\n", res.checks)
+				require.Contains(t, res.out, "pruned daily/2026-11-01")
+				require.Contains(t, res.out, "pruned monthly/2026-11-01")
+			},
+		},
+		{
+			name:    "a dump that fails leaves no part of the day, keeps the earlier backups and alerts, the token off argv",
+			env:     "TELEGRAM_BOT_TOKEN=" + botToken + "\nTELEGRAM_CHAT_ID=-100200\nHOST_LABEL=db-host-1",
+			setup:   `backup 2026-12-01; echo 'pg_dump .*other_db' >"$S"/fail`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			check:   `(cd daily/2026-12-01 && sha256sum -c --quiet SHA256SUMS) && echo earlier-ok`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Equal(t, []string{"2026-12-01"}, dirs(res.tree, "daily"), "no 2026-12-02, no .tmp left")
+				require.NotContains(t, strings.Join(res.tree, "\n"), ".tmp")
+				require.Equal(t, "earlier-ok\n", res.checks)
+				require.Contains(t, res.out, "FAILED")
+				require.Contains(t, res.calls, "curl -fsS -m 10 -o /dev/null -K - --data-urlencode chat_id=-100200 "+
+					"--data-urlencode text=[db-host-1] postgres backup — FAILED on 2026-12-02: the run stopped, "+
+					"the earlier backups are untouched.")
+				require.Contains(t, res.calls, `curl stdin: url = "https://api.telegram.org/bot`+botToken+`/sendMessage"`)
+				for _, line := range strings.Split(res.calls, "\n") {
+					if strings.HasPrefix(line, "curl ") && !strings.HasPrefix(line, "curl stdin:") {
+						require.NotContains(t, line, botToken, "the token is never on a command line")
+					}
+				}
+			},
+		},
+		{
+			name:    "a dump pg_restore can't read fails the night: it never counts as a backup",
+			setup:   `echo 'pg_dump .*app_db' >"$S"/garble`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Empty(t, dirs(res.tree, "daily"))
+				require.Contains(t, res.out, "FAILED")
+			},
+		},
+		{
+			name:    "a stopped Postgres fails the run before anything is written",
+			setup:   `echo . >"$S"/fail`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Empty(t, dirs(res.tree, "daily"))
+				require.Contains(t, res.out, "FAILED")
+				require.NotContains(t, res.calls, "curl", "no alert without the Telegram settings")
+			},
+		},
+		{
+			name:    "a remote is mirrored with rsync after the run, the lock and temp folders left out",
+			env:     "BACKUP_REMOTE=backup@backup-host:/srv/backups/db-host-1",
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			check:   `echo "$PWD"`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				dir := strings.TrimSpace(res.checks)
+				require.Contains(t, res.calls, "rsync -aH --delete-delay --exclude .* -- "+dir+"/ backup@backup-host:/srv/backups/db-host-1/")
+				require.Contains(t, res.out, "copied to backup@backup-host:/srv/backups/db-host-1")
+				require.NotContains(t, res.out, "WARNING")
+			},
+		},
+		{
+			name: "a second run while one holds the lock is refused, writes nothing and alerts",
+			env:  "TELEGRAM_BOT_TOKEN=" + botToken + "\nTELEGRAM_CHAT_ID=-100200",
+			setup: `mkdir -p "$W"/backups
+( exec 9>"$W"/backups/.lock; flock 9; sleep 20 ) >/dev/null 2>&1 &
+echo $! >"$S"/holder
+sleep 1`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh; c=$?; kill "$(cat "$S"/holder)"; exit $c`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "another run still holds")
+				require.Empty(t, dirs(res.tree, "daily"))
+				require.NotContains(t, res.calls, "pg_dump")
+				require.Contains(t, res.calls, "FAILED on 2026-12-02: another run still holds")
+			},
+		},
+		{
+			name:    "a refused copy to the remote fails the night and alerts, the day itself kept",
+			env:     "BACKUP_REMOTE=backup@backup-host:/srv/backups/db-host-1\nTELEGRAM_BOT_TOKEN=" + botToken + "\nTELEGRAM_CHAT_ID=-100200",
+			setup:   `touch "$S"/rsync_fail`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			check:   `(cd daily/2026-12-02 && sha256sum -c --quiet SHA256SUMS) && echo day-ok`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "Permission denied (publickey)")
+				require.Contains(t, res.calls, "FAILED on 2026-12-02: the run stopped")
+				require.Equal(t, "day-ok\n", res.checks, "the local backup is good, only the copy failed")
+			},
+		},
+		{
+			name:    "a disk the run can't write to fails before any dump and alerts",
+			env:     "TELEGRAM_BOT_TOKEN=" + botToken + "\nTELEGRAM_CHAT_ID=-100200",
+			setup:   `touch "$W"/backups # a file where the folder should be: root can't write into it either`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.NotContains(t, res.calls, "docker")
+				require.Contains(t, res.calls, "FAILED on 2026-12-02: can't write to ")
+			},
+		},
+		{
+			name:    "a day that doesn't exist is refused before anything is written",
+			command: `BACKUP_DATE=2026-02-30 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "BACKUP_DATE must be a day, YYYY-MM-DD")
+				require.Empty(t, res.tree)
+			},
+		},
+		{
+			name:    "a failed second run on the same day keeps that day's first backup",
+			setup:   `backup 2026-12-02; echo 'pg_dump .*other_db' >"$S"/fail`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			check:   `(cd daily/2026-12-02 && sha256sum -c --quiet SHA256SUMS) && echo first-ok`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Equal(t, []string{"2026-12-02"}, dirs(res.tree, "daily"))
+				require.Equal(t, "first-ok\n", res.checks)
+			},
+		},
+		{
+			name:    "a killed run's temp folder of another day is removed by the next run",
+			setup:   `mkdir -p "$W"/backups/daily/.2026-11-30.tmp && touch "$W"/backups/daily/.2026-11-30.tmp/app_db.dump`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.NotContains(t, strings.Join(res.tree, "\n"), ".tmp")
+				require.Equal(t, []string{"2026-12-02"}, dirs(res.tree, "daily"))
+			},
+		},
+		{
+			name: "prune alone keeps the newest of each kind and dumps nothing",
+			env:  "KEEP_DAILY=1\nKEEP_WEEKLY=1\nKEEP_MONTHLY=1",
+			setup: `mkdir -p "$W"/backups/daily/2026-12-01 "$W"/backups/daily/2026-12-02 "$W"/backups/weekly/2026-11-22 \
+"$W"/backups/weekly/2026-11-29 "$W"/backups/monthly/2026-12-01 "$W"/backups/daily/notes`,
+			command: `/src/backup.sh prune`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Equal(t, []string{"2026-12-02", "notes"}, dirs(res.tree, "daily"), "a folder not named by a day is left alone")
+				require.Equal(t, []string{"2026-11-29"}, dirs(res.tree, "weekly"))
+				require.Equal(t, []string{"2026-12-01"}, dirs(res.tree, "monthly"))
+				require.NotContains(t, res.calls, "docker")
+			},
+		},
+		{
+			name:    "a keep count of 0 is refused before any dump: it would prune every backup",
+			env:     "KEEP_WEEKLY=0",
+			setup:   ``,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "must be 1 or more")
+				require.NotContains(t, res.calls, "docker")
+			},
+		},
+		{
+			name:    "restore puts a dump into a new database with its rows, owners and grants",
+			setup:   `backup 2026-12-02`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump ` + copyDB,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Contains(t, res.out, "restored app_db.dump into "+copyDB)
+				restored := r.OpenSuper(t, copyDB)
+				require.Equal(t, seeded, testhelper.GetUser(t, restored, userID))
+				var owner string
+				require.NoError(t, restored.QueryRow(`SELECT tableowner FROM pg_tables WHERE tablename = 'users'`).Scan(&owner))
+				require.Equal(t, testhelper.RolesMigrator, owner)
+				var email string
+				require.NoError(t, r.OpenRole(t, testhelper.RolesService, copyDB).
+					QueryRow(`SELECT email FROM users WHERE id = $1`, userID).Scan(&email), "the service's grants came back")
+				require.Equal(t, "kept@example.com", email)
+			},
+		},
+		{
+			name:    "restore refuses a database that exists and leaves it as it was",
+			setup:   `backup 2026-12-02`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump ` + testhelper.RolesOtherDatabase,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "database other_db exists")
+				var v string
+				require.NoError(t, r.OpenSuper(t, testhelper.RolesOtherDatabase).QueryRow(`SELECT v FROM marker`).Scan(&v))
+				require.Equal(t, "other service", v)
+				var users int
+				require.NoError(t, r.OpenSuper(t, testhelper.RolesOtherDatabase).
+					QueryRow(`SELECT count(*) FROM pg_tables WHERE tablename = 'users'`).Scan(&users))
+				require.Zero(t, users, "nothing restored into it")
+			},
+		},
+		{
+			name: "restore refuses a dump that doesn't match its checksum, and creates nothing",
+			setup: `backup 2026-12-02
+printf X | dd of="$W"/backups/daily/2026-12-02/app_db.dump bs=1 seek=200 conv=notrunc 2>/dev/null`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump ` + copyDB,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "app_db.dump doesn't match its SHA256SUMS")
+				require.False(t, databaseExists(t, r, copyDB))
+			},
+		},
+		{
+			name: "restore refuses a dump with no checksum line of its own",
+			setup: `backup 2026-12-02
+cp "$W"/backups/daily/2026-12-02/app_db.dump "$W"/backups/daily/2026-12-02/extra.dump`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/extra.dump ` + copyDB,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "extra.dump doesn't match its SHA256SUMS")
+				require.False(t, databaseExists(t, r, copyDB))
+			},
+		},
+		{
+			name: "restore refuses a dump with no SHA256SUMS next to it",
+			setup: `backup 2026-12-02
+mkdir "$W"/loose && cp "$W"/backups/daily/2026-12-02/app_db.dump "$W"/loose/`,
+			command: `/src/restore.sh "$W"/loose/app_db.dump ` + copyDB,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "no SHA256SUMS next to app_db.dump")
+				require.False(t, databaseExists(t, r, copyDB))
+			},
+		},
+		{
+			name: "a dump that fails to restore leaves no database behind",
+			setup: `backup 2026-12-02
+cd "$W"/backups/daily/2026-12-02 && head -c 3000 app_db.dump >cut && mv cut app_db.dump &&
+sha256sum -- *.dump globals.sql >SHA256SUMS`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump ` + copyDB,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "pg_restore failed: "+copyDB+" dropped, nothing restored")
+				require.False(t, databaseExists(t, r, copyDB))
+			},
+		},
+		{
+			name:    "restore refuses a database name that isn't a plain identifier",
+			setup:   `backup 2026-12-02`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump 'x; DROP DATABASE other_db'`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "must be lowercase letters, digits and _")
+				require.True(t, databaseExists(t, r, testhelper.RolesOtherDatabase))
+			},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				_, err := r.OpenSuper(t, testhelper.RolesOtherDatabase).Exec(`DROP DATABASE IF EXISTS ` + copyDB + ` WITH (FORCE)`)
+				require.NoError(t, err)
+			}()
+			tc.assert(t, run(t, r, tc.env, tc.setup, tc.command, tc.check))
+		})
+	}
+}
+
+// TestRestore_Drill_I is the runbook's restore end to end (deploy/backup/README.md *Restore*): the database is
+// lost, the backup is restored into a new name, renamed into place, the roles script is run again, and the service
+// reads its rows and writes new ones.
+func TestRestore_Drill_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	testCases := []struct {
+		name string
+	}{
+		{name: "a lost database comes back from last night's backup and the service works on it"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scripts(t)
+			userID := testhelper.SeedUser(t, r.Super, testhelper.SeedUserParams{Email: "drill@example.com"})
+			seeded := testhelper.GetUser(t, r.Super, userID)
+
+			res := run(t, r, "", `backup 2026-12-02
+docker exec -i pg psql -U "$POSTGRES_USER" -d other_db -v ON_ERROR_STOP=1 -c 'DROP DATABASE app_db WITH (FORCE)' >/dev/null`,
+				`/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump app_db_restore &&
+docker exec -i pg psql -U "$POSTGRES_USER" -d other_db -v ON_ERROR_STOP=1 -c 'ALTER DATABASE app_db_restore RENAME TO app_db'`, "")
+			require.Equal(t, 0, res.code, res.out)
+			code, out := r.RunRolesScript(t, nil)
+			require.Equal(t, 0, code, out)
+
+			service := r.OpenRole(t, testhelper.RolesService, testhelper.RolesDatabase)
+			var email string
+			require.NoError(t, service.QueryRow(`SELECT email FROM users WHERE id = $1`, userID).Scan(&email))
+			require.Equal(t, "drill@example.com", email)
+			require.Equal(t, seeded, testhelper.GetUser(t, r.OpenSuper(t, testhelper.RolesDatabase), userID))
+			var newID int64
+			require.NoError(t, service.QueryRow(`INSERT INTO users (name, email, password_hash)
+				VALUES ('after', 'after@example.com', 'x') RETURNING id`).Scan(&newID), "the service writes again")
+			require.Greater(t, newID, userID, "the sequence came back with the rows")
+			var rows int
+			require.NoError(t, r.OpenRole(t, testhelper.RolesReadonly, testhelper.RolesDatabase).
+				QueryRow(`SELECT count(*) FROM users`).Scan(&rows))
+			require.Equal(t, 2, rows, "people read it again too")
+		})
+	}
+}
+
+// TestRestore_NewHost_I is the runbook's host rebuilt from nothing (deploy/backup/README.md *A host rebuilt from
+// nothing*): the service's database and its three roles are gone, the roles come back from globals.sql, the database
+// is restored under its own name, the roles script sets the passwords and grants, and the service works again.
+func TestRestore_NewHost_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	testCases := []struct {
+		name string
+	}{
+		{name: "an instance without the service's roles or database is rebuilt from one night's backup"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scripts(t)
+			userID := testhelper.SeedUser(t, r.Super, testhelper.SeedUserParams{Email: "rebuilt@example.com"})
+
+			res := run(t, r, "", `backup 2026-12-02
+psql() { docker exec -i pg psql -U "$POSTGRES_USER" -d other_db -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
+psql 'DROP DATABASE app_db WITH (FORCE)'
+psql 'DROP ROLE app_migrator, app_service, app_readonly'`,
+				`D="$W"/backups/daily/2026-12-02
+docker exec -i pg psql -U "$POSTGRES_USER" -d postgres <"$D"/globals.sql >"$W"/globals.out 2>&1
+/src/restore.sh "$D"/app_db.dump app_db`,
+				`grep -c 'ERROR' "$W"/globals.out
+grep -o 'role "test" already exists' "$W"/globals.out`)
+			require.Equal(t, 0, res.code, res.out)
+			require.Equal(t, "1\nrole \"test\" already exists\n", res.checks,
+				"the superuser's own line is the only one that fails")
+			code, out := r.RunRolesScript(t, nil)
+			require.Equal(t, 0, code, out)
+
+			service := r.OpenRole(t, testhelper.RolesService, testhelper.RolesDatabase)
+			var email string
+			require.NoError(t, service.QueryRow(`SELECT email FROM users WHERE id = $1`, userID).Scan(&email))
+			require.Equal(t, "rebuilt@example.com", email)
+			_, err := service.Exec(`UPDATE users SET name = 'after the rebuild' WHERE id = $1`, userID)
+			require.NoError(t, err, "the service writes again")
+			var owner string
+			require.NoError(t, r.OpenSuper(t, testhelper.RolesDatabase).
+				QueryRow(`SELECT tableowner FROM pg_tables WHERE tablename = 'users'`).Scan(&owner))
+			require.Equal(t, testhelper.RolesMigrator, owner)
+		})
+	}
+}

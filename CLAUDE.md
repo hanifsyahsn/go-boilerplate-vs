@@ -57,6 +57,8 @@ Cross-topic map (touching the left → also read the right):
   (the shared instance).
 - **Row level security** (a policy, `set_config('app.user_id', …)`, a `BYPASSRLS` job role) → `slice-patterns.md` §10
   + `docs/decisions/0026-row-level-security.md` + *Gotchas* here (*Database roles*).
+- **The Postgres backup / restore** (`deploy/backup`, `internal/platform/backup`) → *Gotchas* here (*Database roles*)
+  + `docs/decisions/0039-postgres-backup.md` + `deploy/backup/README.md` (the runbook).
 - **A fetch of a URL from a user, a webhook, a server-side renderer** (`internal/platform/netguard`) →
   `slice-patterns.md` §9 + `docs/decisions/0028-ssrf-netguard.md`.
 
@@ -411,6 +413,12 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   service role's 20 s `statement_timeout` raises that with `SET LOCAL statement_timeout` as the first statement of
   its transaction (0025 item 5). nginx's `client_max_body_size`
   must not be below the app's limit.
+- **The shared Postgres is backed up per host** (decision 0039, `deploy/backup`, runbook in its `README.md`): a systemd
+  timer runs `backup.sh` every night (`pg_dump -Fc` per database, the roles **without** passwords, `SHA256SUMS`, 7 / 4 /
+  3 kept, root-only), mirrored to `BACKUP_REMOTE` (none = on the same disk, not safe: warned each run). `restore.sh`
+  only restores into a **new** database; putting it in place is rename + `make db_roles` (a `pg_dump` carries no
+  database settings, `CONNECT` or role timeouts) + `make migrate_up`. A new table needs nothing; a new database on the
+  instance is picked up by itself. Tests: `internal/platform/backup` (real dumps in a shared Postgres, stub docker).
 - **gin runs in release mode except when `ENVIRONMENT=development`** (`server.GinMode`, set in `main`): no route
   dump or gin debug output on a deployed server.
 - **Rate limits are in memory unless `REDIS_URL` is set** (`internal/platform/ratelimit`): in memory they hold for

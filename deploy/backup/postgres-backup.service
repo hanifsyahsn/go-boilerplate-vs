@@ -1,0 +1,19 @@
+# Decision 0039: one run of the Postgres backup. Started by postgres-backup.timer; by hand:
+# sudo systemctl start postgres-backup.service, then journalctl -u postgres-backup.
+[Unit]
+Description=Backup of the shared Postgres (pg_dump per database)
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=BACKUP_ENV_FILE=/etc/postgres-backup/backup.env
+ExecStart=/usr/local/sbin/postgres-backup run
+# A backup must not slow the services down.
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+UMask=0077
+TimeoutStartSec=2h
