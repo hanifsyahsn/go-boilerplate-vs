@@ -5,11 +5,14 @@
 package backup
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/db/dbrole"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/stretchr/testify/require"
 )
@@ -104,6 +107,22 @@ func dirs(tree []string, kind string) []string {
 		}
 	}
 	return out
+}
+
+// migrationVersion is golang-migrate's record of the schema: its version and whether a run was left dirty.
+func migrationVersion(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var version int64
+	var dirty bool
+	require.NoError(t, db.QueryRow(`SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty))
+	return fmt.Sprintf("%d dirty=%t", version, dirty)
+}
+
+// requireServiceStarts is what the app checks at start outside development (decision 0025): the restored database
+// with its roles set up again passes dbrole.Guard.
+func requireServiceStarts(t *testing.T, service *sql.DB) {
+	t.Helper()
+	require.NoError(t, dbrole.Guard(context.Background(), service, false), "the app would start on it")
 }
 
 func databaseExists(t *testing.T, r *testhelper.RolesDB, name string) bool {
@@ -456,6 +475,7 @@ func TestRestore_Drill_I(t *testing.T) {
 			r := scripts(t)
 			userID := testhelper.SeedUser(t, r.Super, testhelper.SeedUserParams{Email: "drill@example.com"})
 			seeded := testhelper.GetUser(t, r.Super, userID)
+			version := migrationVersion(t, r.Super)
 
 			res := run(t, r, "", `backup 2026-12-02
 docker exec -i pg psql -U "$POSTGRES_USER" -d other_db -v ON_ERROR_STOP=1 -c 'DROP DATABASE app_db WITH (FORCE)' >/dev/null`,
@@ -469,7 +489,10 @@ docker exec -i pg psql -U "$POSTGRES_USER" -d other_db -v ON_ERROR_STOP=1 -c 'AL
 			var email string
 			require.NoError(t, service.QueryRow(`SELECT email FROM users WHERE id = $1`, userID).Scan(&email))
 			require.Equal(t, "drill@example.com", email)
-			require.Equal(t, seeded, testhelper.GetUser(t, r.OpenSuper(t, testhelper.RolesDatabase), userID))
+			restored := r.OpenSuper(t, testhelper.RolesDatabase)
+			require.Equal(t, seeded, testhelper.GetUser(t, restored, userID))
+			require.Equal(t, version, migrationVersion(t, restored), "the schema's version came back, not dirty")
+			requireServiceStarts(t, service)
 			var newID int64
 			require.NoError(t, service.QueryRow(`INSERT INTO users (name, email, password_hash)
 				VALUES ('after', 'after@example.com', 'x') RETURNING id`).Scan(&newID), "the service writes again")
@@ -498,6 +521,7 @@ func TestRestore_NewHost_I(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := scripts(t)
 			userID := testhelper.SeedUser(t, r.Super, testhelper.SeedUserParams{Email: "rebuilt@example.com"})
+			version := migrationVersion(t, r.Super)
 
 			res := run(t, r, "", `backup 2026-12-02
 psql() { docker exec -i pg psql -U "$POSTGRES_USER" -d other_db -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
@@ -520,10 +544,12 @@ grep -o 'role "test" already exists' "$W"/globals.out`)
 			require.Equal(t, "rebuilt@example.com", email)
 			_, err := service.Exec(`UPDATE users SET name = 'after the rebuild' WHERE id = $1`, userID)
 			require.NoError(t, err, "the service writes again")
+			restored := r.OpenSuper(t, testhelper.RolesDatabase)
 			var owner string
-			require.NoError(t, r.OpenSuper(t, testhelper.RolesDatabase).
-				QueryRow(`SELECT tableowner FROM pg_tables WHERE tablename = 'users'`).Scan(&owner))
+			require.NoError(t, restored.QueryRow(`SELECT tableowner FROM pg_tables WHERE tablename = 'users'`).Scan(&owner))
 			require.Equal(t, testhelper.RolesMigrator, owner)
+			require.Equal(t, version, migrationVersion(t, restored), "the schema's version came back, not dirty")
+			requireServiceStarts(t, service)
 		})
 	}
 }
