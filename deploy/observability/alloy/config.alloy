@@ -1,0 +1,57 @@
+// Alloy of the observability stack (decision 0038 item 3): every container's log on this host → Loki.
+// Containers come from the Docker API through docker-socket-proxy (read-only: GET on containers and networks, plus
+// ping / version), never from the socket itself.
+
+discovery.docker "containers" {
+	host             = "tcp://docker-socket-proxy:2375"
+	refresh_interval = "15s"
+}
+
+// Labels are bounded: the container, its compose project and service. Never a request id, a user or an IP
+// (each new value is a new stream); those stay in the line, found with `| json | request_id="…"`.
+discovery.relabel "containers" {
+	targets = discovery.docker.containers.targets
+
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+		target_label  = "compose_project"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "compose_service"
+	}
+}
+
+loki.source.docker "containers" {
+	host          = "tcp://docker-socket-proxy:2375"
+	targets       = discovery.docker.containers.targets
+	relabel_rules = discovery.relabel.containers.rules
+	forward_to    = [loki.process.levels.receiver]
+}
+
+// The services log JSON in production (LOG_FORMAT=json, log/slog): its level (DEBUG / INFO / WARN / ERROR)
+// becomes a label, so a query can start from the errors. A line that isn't JSON passes unchanged, with no level.
+loki.process "levels" {
+	stage.json {
+		expressions = {level = "level"}
+	}
+
+	stage.labels {
+		values = {level = ""}
+	}
+
+	forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

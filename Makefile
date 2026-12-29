@@ -224,12 +224,51 @@ ci_image:
 	docker rmi -f $$img >/dev/null 2>&1; \
 	exit $$status
 
-# actionlint on .github/workflows/ (the Jenkinsfile can only be checked by a Jenkins); a repo without workflows
-# (only a Jenkinsfile) has nothing to lint.
+# actionlint on .github/workflows/ (the Jenkinsfile can only be checked by a Jenkins; a repo without workflows, only
+# a Jenkinsfile, has nothing to lint), then the observability stack's configs (obs_check).
 ci_config:
-	@if [ -d .github/workflows ]; then \
-		MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/repo:ro" -w /repo $(ACTIONLINT_IMAGE) -color; \
-	else echo "no .github/workflows: nothing to lint"; fi
+	@status=0; \
+	if [ -d .github/workflows ]; then \
+		MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/repo:ro" -w /repo $(ACTIONLINT_IMAGE) -color || status=1; \
+	else echo "no .github/workflows: nothing to lint"; fi; \
+	"$(MAKE)" --no-print-directory obs_check || status=1; \
+	exit $$status
+
+# The observability stack (deploy/observability, decision 0038 item 3), checked with the binaries of the images it
+# runs (the same pins as its compose file): Prometheus' config and alert rules (promtool check), the rules' behaviour
+# tests (promtool test rules), Loki's config (-verify-config), Alloy's config (validate + fmt --test) and the compose
+# file itself. Every check runs; fails at the end if any did. The Go side (dashboard and rules read only metrics the
+# service serves) is a unit test in internal/platform/metrics.
+OBS_DIR := deploy/observability
+OBS_PROMETHEUS_IMAGE ?= prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+OBS_LOKI_IMAGE ?= grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+OBS_ALLOY_IMAGE ?= grafana/alloy:v1.23.0@sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
+
+obs_check:
+	@status=0; obs="$(CURDIR)/$(OBS_DIR)"; \
+	run() { MSYS_NO_PATHCONV=1 docker run --rm "$$@"; }; \
+	echo "== obs: prometheus config"; \
+	run -v "$$obs/prometheus:/etc/prometheus:ro" --entrypoint promtool $(OBS_PROMETHEUS_IMAGE) \
+		check config /etc/prometheus/prometheus.yml || status=1; \
+	echo "== obs: alert rule tests"; \
+	run -v "$$obs/prometheus:/etc/prometheus:ro" -w /etc/prometheus/tests --entrypoint promtool $(OBS_PROMETHEUS_IMAGE) \
+		test rules app_test.yml || status=1; \
+	echo "== obs: loki config"; \
+	run -v "$$obs/loki:/etc/loki:ro" $(OBS_LOKI_IMAGE) -config.file=/etc/loki/loki.yml -verify-config || status=1; \
+	echo "== obs: alloy config"; \
+	run -v "$$obs/alloy:/etc/alloy:ro" $(OBS_ALLOY_IMAGE) validate /etc/alloy/config.alloy || status=1; \
+	run -v "$$obs/alloy:/etc/alloy:ro" $(OBS_ALLOY_IMAGE) fmt --test /etc/alloy/config.alloy \
+		|| { echo "alloy/config.alloy isn't formatted: alloy fmt"; status=1; }; \
+	echo "== obs: compose file"; \
+	GRAFANA_ADMIN_PASSWORD=checked-only docker compose -f $(OBS_DIR)/docker-compose.yml \
+		--env-file $(OBS_DIR)/.env.example config -q || status=1; \
+	pins=$$(grep -h "image: " $(OBS_DIR)/docker-compose.yml | grep -v "@sha256:"); \
+	if [ -n "$$pins" ]; then echo "images not pinned by digest:"; echo "$$pins"; status=1; fi; \
+	for img in $(OBS_PROMETHEUS_IMAGE) $(OBS_LOKI_IMAGE) $(OBS_ALLOY_IMAGE); do \
+		grep -q "image: $$img$$" $(OBS_DIR)/docker-compose.yml || { echo "$$img differs from the compose file's pin"; status=1; }; \
+	done; \
+	if [ $$status -ne 0 ]; then echo "== obs_check: FAILED (see above)"; else echo "== obs_check: all clean"; fi; \
+	exit $$status
 
 # semgrep is reinstalled only when its version differs: a pipx --force under another build's running semgrep (two
 # branches on one agent) would pull it away mid-scan.
@@ -261,4 +300,4 @@ ec_public:
 test_account:
 	go run ./cmd/testaccount -email "$(EMAIL)" -name "$(or $(NAME),Test account)"
 
-.PHONY: check check_short ci ci_sec ci_image ci_config ci_tools lint fmt lint_install sec sec_guard sec_install test test_short test_race test_only test_package test_coverage coverage_report_view mock sqlc migrate_create migrate_up migrate_up1 migrate_down migrate_down1 migrate_dirty db_roles env run ec_private ec_public test_account
+.PHONY: check check_short ci ci_sec ci_image ci_config obs_check ci_tools lint fmt lint_install sec sec_guard sec_install test test_short test_race test_only test_package test_coverage coverage_report_view mock sqlc migrate_create migrate_up migrate_up1 migrate_down migrate_down1 migrate_dirty db_roles env run ec_private ec_public test_account

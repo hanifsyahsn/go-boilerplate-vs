@@ -10,6 +10,7 @@ import (
 // answers not allowed. Errors aren't refusals (the wrappers around l decide what an error means). Reset and Return
 // pass through. main wraps every limit with it, outermost, so what is counted is what the caller was told.
 func Observe(l Limiter, name string) Limiter {
+	metrics.RateLimitRejections.WithLabelValues(name) // served at 0 from the start: the first refusal is an increase
 	return &observed{Limiter: l, name: name}
 }
 

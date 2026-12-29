@@ -191,6 +191,11 @@ ops-alert drops and failures, login and login-code results (`ok` / `failed` / `l
 token reuse, sessions ended by reason, and `app_build_info{version}`. No label ever holds a user, an IP or a path. Empty
 `METRICS_ADDRESS` serves nothing (the counters still run, in memory).
 
+Prometheus, Loki (every container's log), Alloy and Grafana with the *Service overview* dashboard and example alert
+rules run once per host from [`deploy/observability`](deploy/observability/README.md) (90 days of metrics and logs,
+127.0.0.1 only, reached through an SSH tunnel); its README is the runbook. `make obs_check` checks its configs and
+runs the alert rules' tests.
+
 ## Endpoints
 
 | Method | Path | Auth | Slice |

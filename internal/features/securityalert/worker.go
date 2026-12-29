@@ -81,6 +81,15 @@ type Worker struct {
 	now      func() time.Time
 }
 
+// Every rule is served at 0 from the start in both counters, so the first alert or failure of a rule is an
+// increase to Prometheus (see metrics' init).
+func init() {
+	for _, rule := range []Rule{RuleUnauthorizedPerIP, RuleLoginFailuresPerIdentifier, RuleNotFoundPerUser, RuleAdminWritesPerUser} {
+		metrics.SecurityAlerts.WithLabelValues(string(rule))
+		metrics.SecurityAlertFailures.WithLabelValues(string(rule))
+	}
+}
+
 // NewWorker builds the worker over the thresholds; a rule whose Count is 0
 // never runs.
 func NewWorker(querier sqlc.Querier, t Thresholds) *Worker {

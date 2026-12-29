@@ -28,6 +28,15 @@ func Outcome(err error) string {
 	return metrics.ResultError
 }
 
+// Every revoke reason is served at 0 from the start, so the first session ended under it is an increase to
+// Prometheus (see metrics' init).
+func init() {
+	for _, reason := range []string{RevokeReasonLogout, RevokeReasonSignedOutRemotely, RevokeReasonPasswordChanged,
+		RevokeReasonPasswordReset, RevokeReasonTokenReused, RevokeReasonDeactivated} {
+		metrics.AuthSessionsRevoked.WithLabelValues(reason)
+	}
+}
+
 // CountSessionsRevoked adds n ended sessions under reason (a RevokeReason* constant). Call it only after the
 // transaction that revoked them committed: a rolled-back revoke ended nothing.
 func CountSessionsRevoked(reason string, n int64) {

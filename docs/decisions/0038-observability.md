@@ -1,6 +1,6 @@
 # 0038 — Observability: Prometheus metrics, logs and dashboards on the host
 
-Status: in progress (2026-12-29) — items 1 (the app's metrics) and 2 (auth counters) built; item 3 (the host stack) follows
+Status: built (2026-12-29) — items 1 (the app's metrics), 2 (auth counters) and 3 (the host stack)
 
 A service told us what happened only through its logs (`log/slog`, JSON in production) and the ops alerts (0011):
 nothing showed a trend (requests per route, latency, the DB pool filling up, a rate limit refusing more and more), and
@@ -45,9 +45,30 @@ metrics, one place to read its logs, and one dashboard.
    - `auth_sessions_revoked_total{reason}` (the `auth_sessions.revoke_reason` values): logout, a remote sign-out,
      a password change / reset, a deactivation, a reuse — **counted after the transaction committed**, by the
      number of sessions it ended (a rolled-back revoke ended nothing).
-3. **The host stack** (`deploy/observability/`, one per host): Prometheus (scrape 15 s, 90 days), Loki (90 days),
-   Alloy reading the containers' logs through a read-only docker-socket-proxy, Grafana with a dashboard and example
-   alert rules, every port on 127.0.0.1: a piece of its own.
+3. **The host stack** (`deploy/observability/`, one per host, its `README.md` is the runbook):
+   - **Prometheus** scrapes every service's `/metrics` every 15 s **over `internal_network`** by container name (the
+     services' containers are there already; one targets file per service with its `service` label), keeps 90 days
+     with a size ceiling (`PROMETHEUS_RETENTION_SIZE`, 20 GB: a small disk shortens the history instead of filling
+     up), no lifecycle or admin API.
+   - **Loki** (single process, filesystem) keeps 90 days (compactor retention), answers a query over all of them
+     (`max_query_length` past its 30-day default), and refuses lines older than 7 days at ingestion.
+   - **Alloy** (as its image's user 473) follows every container's log through **docker-socket-proxy**, the only
+     container with the socket, mounted read-only and allowing GET on containers and networks only (POST and every
+     other section refused), on a network of its own with no way out. A GET on containers includes their
+     environment and files, so Alloy is treated as a reader of every secret on the host (it can read, not write). Labels: `container`, `compose_project`,
+     `compose_service`, and `level` from a JSON line; `request_id` / `user_id` stay in the line.
+   - **Grafana** with the two data sources and the *Service overview* dashboard provisioned read-only (sign-up and
+     anonymous access off, no update checks); admin password from the stack's `.env`, first start only.
+   - **Example alert rules** (`prometheus/rules/app.yml`), each with a firing and a quiet `promtool` test; evaluated,
+     not delivered (a host adds an Alertmanager or contact point; the services' urgent events already reach Telegram,
+     0011).
+   - Every published port on `127.0.0.1` (Grafana, Prometheus), reached through an SSH tunnel; images pinned by tag
+     + digest. `make obs_check` (in `make ci` through `ci_config`) checks the configs with the images' own binaries;
+     a unit test in `internal/platform/metrics` holds the dashboard and the rules to the metric names the code
+     declares, and every declared metric to a panel.
+   - **Every known label value is served at 0 from the start** (the auth results, the activity log drop reasons, the
+     cleanup results, the revoke reasons, the security alert rules, each observed limiter): a series that first
+     appears at 1 is no increase to `increase()`, so the first dropped row or failed run would never alert.
 
 ## Consequences
 
@@ -56,3 +77,5 @@ metrics, one place to read its logs, and one dashboard.
 - `.env` gains `METRICS_ADDRESS`, `METRICS_PORT`, `LOCAL_METRICS_ADDRESS`, `LOCAL_METRICS_ADDRESS_BLUE`,
   `LOCAL_METRICS_ADDRESS_GREEN` (compose needs the last four; three different host ports).
 - `prometheus/client_golang` and `client_model` are direct dependencies (scanned by `make sec`, 0002).
+- A host runs one more stack (five containers, roughly 0.5–1 GB of memory and the disk for 90 days); a derived
+  service adds its targets file there, its new metrics to the dashboard, and an alert with its test if it needs one.

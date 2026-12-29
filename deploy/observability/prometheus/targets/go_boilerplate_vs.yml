@@ -1,0 +1,12 @@
+# This service's metrics (METRICS_ADDRESS, :9091 in the container), scraped by container name on internal_network.
+# A derived service copies this file under its own name, with its own container names and `service` label.
+#
+# DEPLOY_STRATEGY=recreate (the default): the one container `app`.
+# DEPLOY_STRATEGY=bluegreen (decision 0035): list both slots instead; the stopped one is simply down, and the
+# alert AppDown fires only when no target of the service is up.
+- targets:
+    - go_boilerplate_vs_api:9091
+    # - go_boilerplate_vs_api_blue:9091
+    # - go_boilerplate_vs_api_green:9091
+  labels:
+    service: go_boilerplate_vs

@@ -1,0 +1,162 @@
+# The observability stack (decision 0038 item 3): one per host, shared by every service on it.
+#
+#   Prometheus  scrapes each service's GET /metrics every 15 s over internal_network (the services' containers are
+#               there already), keeps 90 days, evaluates the alert rules in prometheus/rules/.
+#   Loki        keeps the containers' logs 90 days.
+#   Alloy       reads every container's log through docker-socket-proxy and pushes it to Loki.
+#   docker-socket-proxy
+#               the only container with the Docker socket, read-only, and only GET /containers and /networks:
+#               Alloy never holds the socket (it would be root on the host).
+#   Grafana     the dashboard (grafana/dashboards/) over both, with the alert rules shown under Alerting.
+#
+# Every published port binds 127.0.0.1 (decision 0022 item 8): Grafana and Prometheus are reached through an SSH
+# tunnel, never through nginx or a public port. Loki and Alloy publish nothing.
+#
+# Before the first `docker compose up -d`: internal_network exists (the services create it), .env is filled from
+# .env.example, and each service has its targets file in prometheus/targets/ (see README.md).
+#
+# Images are pinned by tag and digest; bump them on purpose (README.md *Upgrading*), then `make obs_check`.
+
+x-logging: &logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    container_name: observability_prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-90d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-20GB}
+      # No --web.enable-lifecycle / --web.enable-admin-api: nothing reaching the port can reload, delete or
+      # shut it down. A config change is `docker compose restart prometheus`.
+    ports:
+      - "127.0.0.1:${PROMETHEUS_LOCAL_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    logging: *logging
+    networks:
+      - observability
+      - internal_network
+
+  loki:
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    container_name: observability_loki
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki_data:/loki
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    logging: *logging
+    networks:
+      - observability
+
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
+    container_name: observability_docker_socket_proxy
+    restart: unless-stopped
+    environment:
+      # Only what Alloy reads: the container list, a container's details and its logs, and the network list
+      # (its discovery labels the containers with their networks). Every write (POST) and every other section
+      # (images, volumes, exec, Swarm secrets, ...) is refused with a 403. CONTAINERS=1 still allows every GET
+      # under /containers: a container's details hold its environment (DB_SOURCE, passwords, tokens) and
+      # /containers/{id}/archive reads its files. So Alloy is a reader of every secret on the host: it publishes
+      # no port, and only this network reaches the proxy (README.md *Security*).
+      CONTAINERS: "1"
+      NETWORKS: "1"
+      PING: "1"
+      VERSION: "1"
+      EVENTS: "0"
+      POST: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    logging: *logging
+    networks:
+      - socket_proxy
+
+  alloy:
+    image: grafana/alloy:v1.23.0@sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
+    container_name: observability_alloy
+    restart: unless-stopped
+    # The image's own non-root user (it runs as root by default); it needs no file of the host.
+    user: "473:473"
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - --disable-reporting
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy_data:/var/lib/alloy/data
+    depends_on:
+      - loki
+      - docker-socket-proxy
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    logging: *logging
+    networks:
+      - observability
+      - socket_proxy
+
+  grafana:
+    image: grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
+    container_name: observability_grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in deploy/observability/.env}
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    ports:
+      - "127.0.0.1:${GRAFANA_LOCAL_PORT:-3000}:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    networks:
+      - observability
+
+networks:
+  observability:
+    name: observability_network
+  # Alloy and the socket proxy only, with no way out of the host.
+  socket_proxy:
+    name: observability_socket_proxy
+    internal: true
+  # The services' shared network (their compose files create it): Prometheus reaches each service's metrics port
+  # by container name there.
+  internal_network:
+    external: true
+
+volumes:
+  prometheus_data:
+  loki_data:
+  alloy_data:
+  grafana_data:

@@ -47,7 +47,8 @@ Cross-topic map (touching the left → also read the right):
   (*Request flow*).
 - **An error shape / status code** → `jsonapi.md` (*Errors*, *Request flow* step 4) + `logging.md`.
 - **A goroutine / background worker, the activity log, an ops alert, a security alert (`securityalert`), a metric
-  (`internal/platform/metrics`)** → `logging.md`.
+  (`internal/platform/metrics`), the host observability stack (`deploy/observability`: dashboard, alert rules)** →
+  `logging.md`.
 - **A migration** → *Gotchas* here + the rule of the table's feature (`users` / `refresh_tokens` → `auth.md`,
   `api_activity_logs` / `security_alerts` → `logging.md`)
   + `slice-patterns.md` §1 for an owned, soft-deleted table. `login_otps` → `auth.md`.
@@ -136,8 +137,11 @@ make sec                       # gosec (medium+, no generated code), semgrep (p/
                                # line (a value from .env / the environment is refused)
 
 make ci                        # what CI runs (decision 0037): check, test_race, ci_sec (make sec, unlocked on its
-                               # own command line), ci_image (builds, runs as 10001), ci_config (actionlint); every
+                               # own command line), ci_image (builds, runs as 10001), ci_config (actionlint +
+                               # obs_check); every
                                # step runs, fails at the end if any did. GitHub Actions + Jenkinsfile call these targets
+make obs_check                 # deploy/observability: promtool config + alert rule tests, loki / alloy config,
+                               # compose file, image pins (decision 0038)
 make check                     # AFTER CODING: gofmt, go vet, lint, go test ./... (full); fails if any step did
 make check_short               # same with go test -short (no Docker) — for iterating, not the final run
 make test_race                 # go test -race -short in Docker (decision 0017); PACKAGE=./internal/... to narrow
@@ -331,7 +335,7 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   `// nosemgrep: <rule-id>` on the line before; a gitleaks finding in history → its exact fingerprint in
   `.gitleaksignore` with the reason. Never a blanket exclude. Current ones: the cookie names, the login, API-key and
   invalid-token messages and the `X-API-Key` header name (G101), a test fixture password (`.gitleaksignore`), the configurable `Secure` cookie (G124 + semgrep), pagination's bounded int32 offset
-  (G115).
+  (G115), `metricstest` re-running its own test binary (G204 + G702).
 - **Lint (`make lint`) stays green**, same rule: fix, or silence on its own line with the reason —
   `//nolint:<linter> // why` (golangci-lint; `nolintlint` rejects one without a linter name or a reason),
   `//lint:ignore <check> why` on the line before (standalone staticcheck; a golangci `//nolint` doesn't reach it).

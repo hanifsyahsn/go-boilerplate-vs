@@ -117,6 +117,18 @@ func init() {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
+	// Every known label value is served at 0 from the start: a series that first appears at 1 is no increase to
+	// Prometheus (increase() / rate() need two samples), so the first dropped row or failed run would never alert.
+	for _, reason := range []string{DropQueueFull, DropWriteFailed} {
+		ActivityLogDropped.WithLabelValues(reason)
+	}
+	for _, result := range []string{ResultOK, ResultFailed} {
+		CleanupRuns.WithLabelValues(result)
+	}
+	for _, result := range []string{ResultOK, ResultFailed, ResultLimited, ResultError} {
+		AuthLogins.WithLabelValues(result)
+		AuthLoginCodes.WithLabelValues(result)
+	}
 }
 
 // RegisterDB adds the pool's statistics (open / in use / idle connections, waits, closes) as go_sql_* with

@@ -1,0 +1,223 @@
+# Behaviour tests of rules/app.yml: `promtool test rules` (make obs_check). Each alert has a case where it fires and
+# one where it stays quiet. Series values: 'a+bxN' = start at a, add b, N more samples (one per minute).
+rule_files:
+  - ../rules/app.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: AppDown fires when no target of a service is up for 2 minutes
+    interval: 1m
+    input_series:
+      - series: 'up{job="app", service="svc", instance="svc_api:9091"}'
+        values: '1 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AppDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: AppDown
+        exp_alerts:
+          - exp_labels: {severity: critical, service: svc}
+            exp_annotations:
+              summary: "svc: no metrics target is up"
+              description: "Prometheus has reached none of the service's containers for 2 minutes: the service is down, or its metrics port is."
+
+  - name: AppDown stays quiet while one blue-green slot is up and the other is stopped
+    interval: 1m
+    input_series:
+      - series: 'up{job="app", service="svc", instance="svc_api_blue:9091"}'
+        values: '0x10'
+      - series: 'up{job="app", service="svc", instance="svc_api_green:9091"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AppDown
+        exp_alerts: []
+
+  - name: AppHighErrorRate fires past 5% of answers in 5xx for 10 minutes, and not at 1%
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="app", service="bad", method="GET", route="/api/notes", status="200"}'
+        values: '0+90x30'
+      - series: 'http_requests_total{job="app", service="bad", method="GET", route="/api/notes", status="500"}'
+        values: '0+10x30'
+      - series: 'http_requests_total{job="app", service="good", method="GET", route="/api/notes", status="200"}'
+        values: '0+99x30'
+      - series: 'http_requests_total{job="app", service="good", method="GET", route="/api/notes", status="500"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AppHighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: warning, service: bad}
+            exp_annotations:
+              summary: "bad: 10% of requests answered 5xx"
+              description: "More than 5% of the answers were 5xx for 10 minutes; the logs (level ERROR, `request failed`) say why."
+
+  - name: AppSlowRequests fires when p95 stays above 1 s, and not when requests are fast
+    interval: 1m
+    input_series:
+      # slow: every request lands in the 2.5 s bucket
+      - series: 'http_request_duration_seconds_bucket{job="app", service="slow", method="GET", route="/x", le="1"}'
+        values: '0x30'
+      - series: 'http_request_duration_seconds_bucket{job="app", service="slow", method="GET", route="/x", le="2.5"}'
+        values: '0+10x30'
+      - series: 'http_request_duration_seconds_bucket{job="app", service="slow", method="GET", route="/x", le="+Inf"}'
+        values: '0+10x30'
+      # fast: every request lands in the 50 ms bucket
+      - series: 'http_request_duration_seconds_bucket{job="app", service="fast", method="GET", route="/x", le="0.05"}'
+        values: '0+10x30'
+      - series: 'http_request_duration_seconds_bucket{job="app", service="fast", method="GET", route="/x", le="1"}'
+        values: '0+10x30'
+      - series: 'http_request_duration_seconds_bucket{job="app", service="fast", method="GET", route="/x", le="+Inf"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AppSlowRequests
+        exp_alerts:
+          - exp_labels: {severity: warning, service: slow}
+            exp_annotations:
+              summary: "slow: p95 latency 2.425s"
+              description: "The 95th percentile of request time stayed above 1 s for 10 minutes."
+
+  - name: DBPoolExhausted fires above 90% of the pool in use for 5 minutes, and not at 50% or for a pool with no limit
+    interval: 1m
+    input_series:
+      - series: 'go_sql_in_use_connections{job="app", service="svc", instance="a:9091", db_name="main"}'
+        values: '24x10'
+      - series: 'go_sql_max_open_connections{job="app", service="svc", instance="a:9091", db_name="main"}'
+        values: '25x10'
+      - series: 'go_sql_in_use_connections{job="app", service="svc", instance="b:9091", db_name="main"}'
+        values: '12x10'
+      - series: 'go_sql_max_open_connections{job="app", service="svc", instance="b:9091", db_name="main"}'
+        values: '25x10'
+      # a pool with no limit (SetMaxOpenConns(0)) has nothing to exhaust: never an alert
+      - series: 'go_sql_in_use_connections{job="app", service="svc", instance="c:9091", db_name="main"}'
+        values: '40x10'
+      - series: 'go_sql_max_open_connections{job="app", service="svc", instance="c:9091", db_name="main"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DBPoolExhausted
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: DBPoolExhausted
+        exp_alerts:
+          - exp_labels: {severity: warning, service: svc, instance: "a:9091"}
+            exp_annotations:
+              summary: "svc (a:9091): DB pool 96% in use"
+              description: "Over 90% of the pool's connections stayed in use for 5 minutes: requests wait for a connection (go_sql_wait_count_total)."
+
+  - name: ActivityLogRowsDropped fires on the first dropped row (the series is served at 0 from the start), and not without one
+    interval: 1m
+    input_series:
+      - series: 'activitylog_rows_dropped_total{job="app", service="svc", instance="a:9091", reason="queue_full"}'
+        values: '0 0 0 1 1 1'
+      - series: 'activitylog_rows_dropped_total{job="app", service="svc", instance="a:9091", reason="write_failed"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ActivityLogRowsDropped
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ActivityLogRowsDropped
+        exp_alerts:
+          - exp_labels: {severity: warning, service: svc, reason: queue_full}
+            exp_annotations:
+              summary: "svc: activity log rows lost (queue_full)"
+              description: "The audit trail has a gap: rows were dropped in the last 10 minutes (queue_full = the 4096 queue was full, write_failed = a batch insert failed)."
+
+  - name: CleanupFailed fires on a failed run, and not on ok runs
+    interval: 1m
+    input_series:
+      - series: 'cleanup_runs_total{job="app", service="svc", instance="a:9091", result="failed"}'
+        values: '0 0 1 1'
+      - series: 'cleanup_runs_total{job="app", service="ok", instance="b:9091", result="ok"}'
+        values: '0 1 2 3'
+      - series: 'cleanup_runs_total{job="app", service="ok", instance="b:9091", result="failed"}'
+        values: '0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: CleanupFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, service: svc}
+            exp_annotations:
+              summary: "svc: a cleanup run failed"
+              description: "A table's cleanup step failed in the last day (log `cleanup failed`, field `table`); expired rows are piling up."
+
+  - name: SecurityAlertCheckFailing fires per failing rule, and not for a rule that runs clean
+    interval: 1m
+    input_series:
+      - series: 'security_alert_failures_total{job="app", service="svc", instance="a:9091", rule="unauthorized_per_ip"}'
+        values: '0 0 2 2'
+      - series: 'security_alert_failures_total{job="app", service="svc", instance="a:9091", rule="not_found_per_user"}'
+        values: '0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SecurityAlertCheckFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, service: svc, rule: unauthorized_per_ip}
+            exp_annotations:
+              summary: "svc: security alert rule unauthorized_per_ip is failing"
+              description: "The rule's query or claim failed in the last 15 minutes: an attack it watches for would raise no alert."
+
+  - name: OpsAlertsNotDelivered fires on a failed send or a dropped alert, and not when both stay at 0
+    interval: 1m
+    input_series:
+      - series: 'notifier_send_failures_total{job="app", service="failing", instance="a:9091"}'
+        values: '0 0 1 1'
+      - series: 'notifier_alerts_dropped_total{job="app", service="failing", instance="a:9091"}'
+        values: '0 0 0 0'
+      - series: 'notifier_send_failures_total{job="app", service="dropping", instance="b:9091"}'
+        values: '0 0 0 0'
+      - series: 'notifier_alerts_dropped_total{job="app", service="dropping", instance="b:9091"}'
+        values: '0 0 3 3'
+      - series: 'notifier_send_failures_total{job="app", service="quiet", instance="c:9091"}'
+        values: '0 0 0 0'
+      - series: 'notifier_alerts_dropped_total{job="app", service="quiet", instance="c:9091"}'
+        values: '0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OpsAlertsNotDelivered
+        exp_alerts:
+          - exp_labels: {severity: warning, service: failing}
+            exp_annotations:
+              summary: "failing: ops alerts were not delivered"
+              description: "The ops alert sender failed or dropped alerts in the last 15 minutes: the service's own alerts may be missing."
+          - exp_labels: {severity: warning, service: dropping}
+            exp_annotations:
+              summary: "dropping: ops alerts were not delivered"
+              description: "The ops alert sender failed or dropped alerts in the last 15 minutes: the service's own alerts may be missing."
+
+  - name: RefreshTokenReuse fires on a reuse, and not without one
+    interval: 1m
+    input_series:
+      - series: 'auth_refresh_token_reuse_total{job="app", service="svc", instance="a:9091"}'
+        values: '0 0 1 1'
+      - series: 'auth_refresh_token_reuse_total{job="app", service="quiet", instance="b:9091"}'
+        values: '0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RefreshTokenReuse
+        exp_alerts:
+          - exp_labels: {severity: warning, service: svc}
+            exp_annotations:
+              summary: "svc: a spent refresh token was presented again"
+              description: "A refresh token was reused outside the grace window and its session ended (token_reused): a stolen token, or a client bug. The activity log says which session."
+
+  - name: LoginFailuresHigh fires past 100 failed logins in 10 minutes, and not at 50
+    interval: 1m
+    input_series:
+      - series: 'auth_login_attempts_total{job="app", service="attacked", instance="a:9091", result="failed"}'
+        values: '0+20x15'
+      - series: 'auth_login_attempts_total{job="app", service="normal", instance="b:9091", result="failed"}'
+        values: '0+5x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LoginFailuresHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, service: attacked}
+            exp_annotations:
+              summary: "attacked: 200 failed logins in 10 minutes"
+              description: "Many failed logins across accounts: credential stuffing spread over identifiers and IPs, under the per-account alerts. The activity log says from where."

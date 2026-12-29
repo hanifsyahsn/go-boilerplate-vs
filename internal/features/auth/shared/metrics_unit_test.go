@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics/metricstest"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
@@ -49,6 +50,20 @@ func TestCountSessionsRevoked_U(t *testing.T) {
 			before := testutil.ToFloat64(c)
 			CountSessionsRevoked(RevokeReasonLogout, tc.n)
 			require.InDelta(t, before+float64(tc.n), testutil.ToFloat64(c), 0)
+		})
+	}
+}
+
+func TestSessionsRevokedServedFromStart_U(t *testing.T) {
+	testCases := []struct{ name string }{
+		{name: "every revoke reason is served before the first session ends, so the first one is an increase an alert sees"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			metricstest.RequireSeriesAtStart(t,
+				`auth_sessions_revoked_total{reason="logout"}`, `auth_sessions_revoked_total{reason="signed_out_remotely"}`,
+				`auth_sessions_revoked_total{reason="password_changed"}`, `auth_sessions_revoked_total{reason="password_reset"}`,
+				`auth_sessions_revoked_total{reason="token_reused"}`, `auth_sessions_revoked_total{reason="deactivated"}`)
 		})
 	}
 }

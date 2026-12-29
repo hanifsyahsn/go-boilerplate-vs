@@ -9,6 +9,7 @@ paths:
   - "internal/platform/metrics/**"
   - "internal/platform/ratelimit/observe*"
   - "internal/features/auth/shared/metrics*"
+  - "deploy/observability/**"
   - "internal/platform/middleware/**"
   - "internal/platform/server/**"
   - "internal/shared/requestid/**"
@@ -141,5 +142,13 @@ one); `GET /metrics` is served only on `METRICS_ADDRESS` (a listener of its own,
   `RunInTx` returned nil): a rolled-back write happened nowhere. An attempt's result comes from the error the service
   returned (`authshared.Outcome`: ok / limited (429) / failed (other 4xx) / error), counted once in the exported
   method (`Login` → `login`).
+- **A known label value is served at 0 from the start** (`WithLabelValues(v)` with no `Inc`, in an `init` or where the
+  value is set up: `metrics`' init, `authshared`, `securityalert`, `ratelimit.Observe`): a series that first appears
+  at 1 is no increase to Prometheus, so an alert on `increase()` would miss the first event. A new label value from a
+  constant joins its list; a test checks it is served (`metricstest.RequireSeries`).
+- **The host stack reads the metrics by name** (`deploy/observability`, its `README.md`): a renamed metric is changed
+  in the dashboard and the alert rules in the same change; `TestObservabilityStack_*_U` fails otherwise, and also
+  when a declared metric has no panel or an alert rule no `promtool` test. A new alert rule gets a firing and a
+  quiet case in `prometheus/tests/app_test.yml`; `make obs_check` runs them.
 - **Tests read the delta**, not the value: the registry is the package's and other tests add to it —
   `before := testutil.ToFloat64(c)`, act, `require.InDelta(t, before+n, testutil.ToFloat64(c), 0)`.

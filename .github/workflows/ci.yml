@@ -69,7 +69,7 @@ jobs:
       - run: make ci_image
 
   config:
-    name: config (actionlint)
+    name: config (actionlint, observability)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

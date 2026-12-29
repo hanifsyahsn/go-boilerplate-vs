@@ -1,0 +1,101 @@
+# Example alert rules over the services' metrics (decision 0038 item 3). Every rule groups by `service` (the label of
+# its targets file), never by anything a client controls. Prometheus evaluates them; Grafana shows them under
+# Alerting (data source rules). Sending them anywhere (Alertmanager, a Grafana contact point) is a host's choice.
+# Each rule has its behaviour tests in the tests folder next to this one (`make obs_check`). The thresholds are a starting
+# point: tune them per service from what its dashboard shows.
+groups:
+  - name: app
+    rules:
+      - alert: AppDown
+        expr: sum by (service) (up{job="app"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }}: no metrics target is up"
+          description: "Prometheus has reached none of the service's containers for 2 minutes: the service is down, or its metrics port is."
+
+      - alert: AppHighErrorRate
+        expr: |
+          sum by (service) (rate(http_requests_total{job="app", status=~"5.."}[5m]))
+            / sum by (service) (rate(http_requests_total{job="app"}[5m]))
+            > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: {{ $value | humanizePercentage }} of requests answered 5xx"
+          description: "More than 5% of the answers were 5xx for 10 minutes; the logs (level ERROR, `request failed`) say why."
+
+      - alert: AppSlowRequests
+        expr: |
+          histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket{job="app"}[5m])))
+            > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: p95 latency {{ $value | humanizeDuration }}"
+          description: "The 95th percentile of request time stayed above 1 s for 10 minutes."
+
+      - alert: DBPoolExhausted
+        expr: |
+          max by (service, instance) (go_sql_in_use_connections{job="app"} / (go_sql_max_open_connections{job="app"} > 0))
+            > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} ({{ $labels.instance }}): DB pool {{ $value | humanizePercentage }} in use"
+          description: "Over 90% of the pool's connections stayed in use for 5 minutes: requests wait for a connection (go_sql_wait_count_total)."
+
+      - alert: ActivityLogRowsDropped
+        expr: sum by (service, reason) (increase(activitylog_rows_dropped_total{job="app"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: activity log rows lost ({{ $labels.reason }})"
+          description: "The audit trail has a gap: rows were dropped in the last 10 minutes (queue_full = the 4096 queue was full, write_failed = a batch insert failed)."
+
+      - alert: CleanupFailed
+        expr: sum by (service) (increase(cleanup_runs_total{job="app", result="failed"}[25h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: a cleanup run failed"
+          description: "A table's cleanup step failed in the last day (log `cleanup failed`, field `table`); expired rows are piling up."
+
+      - alert: SecurityAlertCheckFailing
+        expr: sum by (service, rule) (increase(security_alert_failures_total{job="app"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: security alert rule {{ $labels.rule }} is failing"
+          description: "The rule's query or claim failed in the last 15 minutes: an attack it watches for would raise no alert."
+
+      - alert: OpsAlertsNotDelivered
+        expr: |
+          sum by (service) (increase(notifier_send_failures_total{job="app"}[15m]))
+            + sum by (service) (increase(notifier_alerts_dropped_total{job="app"}[15m]))
+            > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: ops alerts were not delivered"
+          description: "The ops alert sender failed or dropped alerts in the last 15 minutes: the service's own alerts may be missing."
+
+      - alert: RefreshTokenReuse
+        expr: sum by (service) (increase(auth_refresh_token_reuse_total{job="app"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: a spent refresh token was presented again"
+          description: "A refresh token was reused outside the grace window and its session ended (token_reused): a stolen token, or a client bug. The activity log says which session."
+
+      - alert: LoginFailuresHigh
+        expr: sum by (service) (increase(auth_login_attempts_total{job="app", result="failed"}[10m])) > 100
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: {{ $value | humanize }} failed logins in 10 minutes"
+          description: "Many failed logins across accounts: credential stuffing spread over identifiers and IPs, under the per-account alerts. The activity log says from where."

@@ -16,6 +16,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/securityalert/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics/metricstest"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
@@ -325,6 +326,21 @@ func TestWorker_Run_U(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("Run didn't return after cancel")
 			}
+		})
+	}
+}
+
+func TestRulesServedFromStart_U(t *testing.T) {
+	testCases := []struct{ name string }{
+		{name: "every rule is served in both counters before its first alert or failure, so the first one is an increase an alert sees"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var series []string
+			for _, rule := range []string{"unauthorized_per_ip", "login_failures_per_identifier", "not_found_per_user", "admin_writes_per_user"} {
+				series = append(series, `security_alerts_total{rule="`+rule+`"}`, `security_alert_failures_total{rule="`+rule+`"}`)
+			}
+			metricstest.RequireSeriesAtStart(t, series...)
 		})
 	}
 }
