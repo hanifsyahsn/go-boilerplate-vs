@@ -197,20 +197,26 @@ func TestFitsNFC_U(t *testing.T) {
 }
 
 // TestFitsNFC_StopsEarly_U pins the CPU guard: a huge input is refused after
-// looking at about n bytes, not after normalizing all of it.
+// looking at about n bytes, not after normalizing all of it. Each side is the
+// best of 5 rounds: one round can be stretched by the scheduler on a busy
+// machine, the best one is the work itself (normalizing all 12 MB takes
+// seconds, far over the bound).
 func TestFitsNFC_StopsEarly_U(t *testing.T) {
 	huge := strings.Repeat("e\u0301", 1<<22) // 12 MB
 	small := strings.Repeat("e\u0301", 1<<10)
-	start := time.Now()
-	for range 100 {
-		require.False(t, FitsNFC(huge, 72))
+	best := func(plain string) time.Duration {
+		fastest := time.Duration(1<<63 - 1)
+		for range 5 {
+			start := time.Now()
+			for range 100 {
+				require.False(t, FitsNFC(plain, 72))
+			}
+			fastest = min(fastest, time.Since(start))
+		}
+		return fastest
 	}
-	hugeTook := time.Since(start)
-	start = time.Now()
-	for range 100 {
-		require.False(t, FitsNFC(small, 72))
-	}
-	require.Less(t, hugeTook, 20*time.Millisecond+10*time.Since(start),
+	hugeTook, smallTook := best(huge), best(small)
+	require.Less(t, hugeTook, 20*time.Millisecond+10*smallTook,
 		"refusing 12 MB costs about what refusing 3 KB does")
 }
 
