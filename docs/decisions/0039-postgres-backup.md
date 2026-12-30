@@ -50,11 +50,11 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
      its row counts compared, the scratch database dropped, the date written in the host's ops log.
 8. **Every file of a backup is encrypted with age** (amended 2026-12-29, user: "tambah ke 0039 untuk enkripsi
    dumpnya"): `<db>.dump.age` and `globals.sql.age`, to every public key in `BACKUP_AGE_RECIPIENTS_FILE`
-   (`/etc/postgres-backup/recipients.txt`, one `age1…` line per person who can restore — at least two, so one lost
-   key loses nothing). **The private keys are never on the host:** each person keeps theirs in the team's password
-   manager and brings it onto the host for a restore only (`restore.sh`'s third argument), then deletes it. So the
-   backups, on the host and on the remote, are readable by those people only — not by someone who copies the remote,
-   a backup disk or the folder.
+   (`/etc/postgres-backup/recipients.txt`, one `age1…` line per key that can restore — at least one: a team key,
+   amended 2026-12-31, kept in the team's password manager plus one offline copy so a lost copy loses nothing; more
+   keys optional). **The private key is never on the host:** it is brought onto the host for a restore only
+   (`restore.sh`'s third argument), then deleted. So the backups, on the host and on the remote, are readable by
+   whoever holds that key only — not by someone who copies the remote, a backup disk or the folder.
    - The plain dump exists only in the run's temp folder (root's, removed however the run ends — a failure, or a
      stop by the unit's timeout, a shutdown or Ctrl-C, which also alerts): it is read back
      (`pg_restore --list`) and sealed right away; the host can't decrypt it afterwards.
@@ -98,5 +98,5 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
 ## Adopting it (a derivative)
 
 Nothing in the service's code. On each of its hosts: the timer installed once per host (skip it where another service
-already installed it — one per instance), `age` installed, the recipients file with the keys of at least two people,
+already installed it — one per instance), `age` installed, the recipients file with the team key (or more),
 `BACKUP_REMOTE` set, the first drill done (with one of those keys) and written down.

@@ -1,8 +1,8 @@
 # Postgres backup and restore (decision 0039)
 
 One backup per host, of the shared Postgres (decision 0032): every night each database is dumped on its own, the
-roles without their passwords, every file encrypted with [age](https://age-encryption.org) to the people who can
-restore, kept 7 daily / 4 weekly / 3 monthly, and copied off the host to `BACKUP_REMOTE`.
+roles without their passwords, every file encrypted with [age](https://age-encryption.org) to the team's key (the
+one that can restore), kept 7 daily / 4 weekly / 3 monthly, and copied off the host to `BACKUP_REMOTE`.
 **Without `BACKUP_REMOTE` the backups live on the same disk as the database: not a safe backup.** The private keys
 are never on the host: lose every one of them and the backups are unreadable.
 
@@ -24,9 +24,11 @@ themselves.
 
 ## Install (once per host)
 
-**The keys, once per team (not per host):** each person who may restore makes a key on their own machine,
-`age-keygen -o <name>.key` (it prints the public key, `age1…`), keeps the file in the team's password manager, and
-sends the public line. At least two people: one lost key loses nothing.
+**The key, once per team (not per host):** one team key, made once on a trusted machine, `age-keygen -o backup.key`
+(it prints the public key, `age1…`). The file goes into the team's password manager **and** one offline copy, then
+off that machine: a lost key makes every backup unreadable, so two copies, never on a host. Its public line goes into
+each host's recipients file. More keys (one per person) are optional: each line is one more key that opens every
+backup.
 
 From the repo's folder on the host:
 
