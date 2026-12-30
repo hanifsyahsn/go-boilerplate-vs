@@ -10,10 +10,13 @@
 #   Grafana     the dashboard (grafana/dashboards/) over both, with the alert rules shown under Alerting.
 #
 # Every published port binds 127.0.0.1 (decision 0022 item 8): Grafana and Prometheus are reached through an SSH
-# tunnel, never through nginx or a public port. Loki and Alloy publish nothing.
+# tunnel, never through nginx or a public port. Loki and Alloy publish nothing. Prometheus asks for a login (user
+# `prometheus`, the password in secrets/): every container on internal_network can reach its port.
 #
 # Before the first `docker compose up -d`: internal_network exists (the services create it), .env is filled from
-# .env.example, and each service has its targets file in prometheus/targets/ (see README.md).
+# .env.example, ./secrets.sh has made secrets/, and each service has its targets file in prometheus/targets/ (see
+# README.md). Started without secrets/, Docker puts empty folders where the two files belong and Prometheus refuses to
+# start ("Unable to validate web configuration file"): it never runs without its login.
 #
 # Images are pinned by tag and digest; bump them on purpose (README.md *Upgrading*), then `make obs_check`.
 
@@ -33,6 +36,8 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-90d}
       - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-20GB}
+      # The login: basic auth against the bcrypt hash in secrets/prometheus_web.yml, re-read on every request.
+      - --web.config.file=/run/secrets/prometheus_web.yml
       # No --web.enable-lifecycle / --web.enable-admin-api: nothing reaching the port can reload, delete or
       # shut it down. A config change is `docker compose restart prometheus`.
     ports:
@@ -40,6 +45,9 @@ services:
     volumes:
       - ./prometheus:/etc/prometheus:ro
       - prometheus_data:/prometheus
+    secrets:
+      - prometheus_web.yml
+      - prometheus_password
     security_opt: ["no-new-privileges:true"]
     read_only: true
     logging: *logging
@@ -135,6 +143,9 @@ services:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/etc/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
+    # Its Prometheus data source signs in with this (grafana/provisioning/datasources/datasources.yml).
+    secrets:
+      - prometheus_password
     depends_on:
       - prometheus
       - loki
@@ -142,6 +153,13 @@ services:
     logging: *logging
     networks:
       - observability
+
+# Made by ./secrets.sh, gitignored. Bind-mounted read-only at /run/secrets/<name>.
+secrets:
+  prometheus_web.yml:
+    file: ./secrets/prometheus_web.yml
+  prometheus_password:
+    file: ./secrets/prometheus_password
 
 networks:
   observability:

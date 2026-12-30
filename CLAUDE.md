@@ -143,7 +143,8 @@ make ci                        # what CI runs (decision 0037): check, test_race,
                                # obs_check); every
                                # step runs, fails at the end if any did. GitHub Actions + Jenkinsfile call these targets
 make obs_check                 # deploy/observability: promtool config + alert rule tests, loki / alloy config,
-                               # compose file, image pins (decision 0038)
+                               # compose file, image pins, Prometheus' login end to end (login_test.sh;
+                               # decision 0038)
 make check                     # AFTER CODING: gofmt, go vet, lint, go test ./... (full); fails if any step did
 make check_short               # same with go test -short (no Docker) — for iterating, not the final run
 make test_race                 # go test -race -short in Docker (decision 0017); PACKAGE=./internal/... to narrow

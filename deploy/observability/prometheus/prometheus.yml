@@ -21,6 +21,10 @@ scrape_configs:
 
   # The stack itself, so a dashboard or an alert can tell a broken pipeline from a quiet service.
   - job_name: prometheus
+    # Its own port asks for the login too (--web.config.file).
+    basic_auth:
+      username: prometheus
+      password_file: /run/secrets/prometheus_password
     static_configs:
       - targets: ["localhost:9090"]
   - job_name: loki

@@ -1,6 +1,7 @@
 # 0038 — Observability: Prometheus metrics, logs and dashboards on the host
 
-Status: built (2026-12-29) — items 1 (the app's metrics), 2 (auth counters) and 3 (the host stack)
+Status: built (2026-12-29) — items 1 (the app's metrics), 2 (auth counters) and 3 (the host stack); amended
+2026-12-30: Prometheus asks for a login (item 3)
 
 A service told us what happened only through its logs (`log/slog`, JSON in production) and the ops alerts (0011):
 nothing showed a trend (requests per route, latency, the DB pool filling up, a rate limit refusing more and more), and
@@ -50,6 +51,15 @@ metrics, one place to read its logs, and one dashboard.
      services' containers are there already; one targets file per service with its `service` label), keeps 90 days
      with a size ceiling (`PROMETHEUS_RETENTION_SIZE`, 20 GB: a small disk shortens the history instead of filling
      up), no lifecycle or admin API.
+   - **Prometheus asks for a login** (amended 2026-12-30): every container on `internal_network` reaches its port, so
+     without one any of them read every service's metrics and ran any PromQL. Basic auth through
+     `--web.config.file` (user `prometheus`, a bcrypt hash, re-read on every request); `secrets.sh` makes a random
+     32-character password and its hash once per host (htpasswd from a pinned image, the password on its stdin) in
+     the gitignored `secrets/`, mounted as compose secrets: Grafana's data source reads the password with
+     `$__file{…}`, Prometheus' own scrape with `password_file`, and no `.env` holds it. Started without `secrets/`,
+     Docker mounts empty folders and Prometheus refuses to start: it never runs without the login. `make obs_check`
+     proves it end to end (`login_test.sh`: 401 without a login and with a wrong password, 200 with the right one,
+     the self-scrape up, Grafana's data source healthy).
    - **Loki** (single process, filesystem) keeps 90 days (compactor retention), answers a query over all of them
      (`max_query_length` past its 30-day default), and refuses lines older than 7 days at ingestion.
    - **Alloy** (as its image's user 473) follows every container's log through **docker-socket-proxy**, the only

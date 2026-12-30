@@ -79,3 +79,6 @@ docs/review/
 
 # make sec image scan (temporary image tar)
 /.sec-scan/
+
+# The observability stack's login (deploy/observability/secrets.sh): a password and its hash, per host
+/deploy/observability/secrets/

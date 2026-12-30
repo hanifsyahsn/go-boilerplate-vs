@@ -9,8 +9,14 @@ datasources:
     url: http://prometheus:9090
     isDefault: true
     editable: false
+    # Prometheus' login: the password is the compose secret, read when Grafana starts (a new password needs
+    # `docker compose up -d --force-recreate prometheus grafana`).
+    basicAuth: true
+    basicAuthUser: prometheus
     jsonData:
       timeInterval: 15s
+    secureJsonData:
+      basicAuthPassword: $__file{/run/secrets/prometheus_password}
 
   - name: Loki
     uid: loki

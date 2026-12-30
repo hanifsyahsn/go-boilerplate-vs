@@ -17,6 +17,8 @@ service containers ──/metrics (internal_network)──► Prometheus ──�
 | --- | --- |
 | `docker-compose.yml` | the five containers, images pinned by tag + digest |
 | `.env.example` | copy to `.env`: Grafana's admin password, the two host ports, retention |
+| `secrets.sh` | makes `secrets/` once per host: Prometheus' password and its bcrypt hash (gitignored) |
+| `login_test.sh` | `make obs_check`'s end-to-end check of that login |
 | `prometheus/prometheus.yml` | scrape jobs: `app` (from `targets/`), the stack itself |
 | `prometheus/targets/<service>.yml` | one file per service: its containers' `name:METRICS_PORT` and its `service` label |
 | `prometheus/rules/app.yml` | the example alert rules |
@@ -31,11 +33,20 @@ service containers ──/metrics (internal_network)──► Prometheus ──�
 1. The services' shared network exists (their own compose files say `docker network create internal_network`).
 2. `cp .env.example .env`, set `GRAFANA_ADMIN_PASSWORD` (16+ random characters, kept in the team's password
    manager). Grafana reads it on its **first** start only; later changes are made in Grafana.
-3. Each service on the host has its targets file (next section).
-4. `docker compose up -d`, then check:
+3. `./secrets.sh` (as the user that runs compose; needs Docker): makes `secrets/prometheus_password` and
+   `secrets/prometheus_web.yml` (folder `700`). Copy the password into the team's password manager (`cat
+   secrets/prometheus_password`): it is the login to Prometheus' own UI (user `prometheus`). Run it **before** the
+   first `docker compose up`: compose started without the files makes empty folders in their place and Prometheus
+   refuses to start; then `docker compose down`,
+   `sudo rmdir secrets/prometheus_password secrets/prometheus_web.yml secrets` (Docker made those empty folders as
+   root; `rmdir` removes nothing that isn't empty), `./secrets.sh`.
+4. Each service on the host has its targets file (next section).
+5. `docker compose up -d`, then check:
    - `docker compose ps`: five containers up;
-   - Prometheus targets (tunnel below, `http://localhost:9090/targets`): every `app` target of a running service
-     `UP`, and `prometheus`, `loki`, `alloy` `UP`;
+   - Prometheus targets (tunnel below, `http://localhost:9090/targets`, user `prometheus`): every `app` target of a
+     running service `UP`, and `prometheus`, `loki`, `alloy` `UP`;
+   - `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9090/-/ready` on the host → `401` (no login, no
+     answer);
    - Grafana (`http://localhost:3000`, `admin`): *Services → Service overview* shows the service, its logs panel
      shows lines.
 
@@ -44,8 +55,11 @@ On the first start Alloy reads each container's whole log: Loki refuses lines ol
 is expected; newer lines are kept.
 
 Reaching it from a laptop: `ssh -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 <host>`. Never publish these ports
-on another interface or put them behind the public nginx: Prometheus has no login, and the metrics say how the
-services are doing to anyone who reads them.
+on another interface or put them behind the public nginx: Prometheus' login is basic auth over plain HTTP, and the
+metrics say how the services are doing to anyone who reads them.
+
+Changing Prometheus' password: `rm secrets/prometheus_password secrets/prometheus_web.yml`, `./secrets.sh`, then
+`docker compose up -d --force-recreate prometheus grafana` (Grafana reads the password when it starts).
 
 ## Adding a service
 
@@ -83,15 +97,19 @@ and one that stays quiet), `make obs_check`, then `docker compose restart promet
 ## Checks
 
 - `make obs_check` (also part of `make ci` through `ci_config`): promtool checks the config and runs the rules'
-  tests, Loki verifies its config, Alloy validates and format-checks its config, compose parses the file, and every
-  image is pinned by digest with the same pin as the Makefile's.
+  tests, Loki verifies its config, Alloy validates and format-checks its config, compose parses the file, every
+  image is pinned by digest with the same pin as the Makefile's, and `login_test.sh` runs Prometheus and Grafana on a
+  throwaway network with a throwaway `secrets/`: no login and a wrong password get `401`, the right one `200`,
+  Prometheus scrapes itself with the password file, Grafana's Prometheus data source is healthy, and a second
+  `secrets.sh` is refused without touching the files.
 - `go test ./internal/platform/metrics/`: the dashboard and the rules read only metrics a service serves, every
   metric the code declares has a panel, every rule has a test.
 
 ## Upgrading an image
 
 Pick the new release, `docker pull <image>:<tag>`, take its digest (`docker image inspect -f '{{index .RepoDigests
-0}}'`), put tag + digest in `docker-compose.yml` **and** in the Makefile's `OBS_*_IMAGE` (Prometheus, Loki, Alloy),
+0}}'`), put tag + digest in `docker-compose.yml` **and** in the Makefile's `OBS_*_IMAGE` (Prometheus, Loki, Alloy,
+Grafana; htpasswd's image is pinned in `secrets.sh`),
 `make obs_check`, read the release notes for config changes (Loki and Alloy rename settings between minors), then
 `docker compose up -d` on the host. One image per change, so a broken one is easy to roll back (the old pin).
 
@@ -104,9 +122,15 @@ Pick the new release, `docker pull <image>:<tag>`, take its digest (`docker imag
   non-root user with a read-only filesystem, and only its own `socket_proxy` network (internal, no way out) reaches
   the proxy.
 - **Prometheus sits on `internal_network`** to reach the services' metrics ports by name: every container on that
-  network (the services, the shared Postgres) can reach its port 9090 (no login: every service's metrics, PromQL),
-  and it can reach theirs. A host that wants it narrower gives the metrics a network of their own.
-- **Grafana** is the only login: sign-up and anonymous access are off; the admin password comes from `.env` on the
+  network (the services, the shared Postgres) can reach its port 9090, so it **asks for a login** (basic auth, user
+  `prometheus`, a bcrypt hash in `secrets/prometheus_web.yml`); without it they get `401`, not the metrics or PromQL.
+  It can reach their metrics ports too (those have no login, 0038 item 1). A host that wants it narrower gives the
+  metrics a network of their own.
+- **`secrets/`** holds the password in clear (Grafana and Prometheus' own scrape need it) and its hash: the folder is
+  `700`, the files `644` because they are mounted into containers that run as other users (Prometheus 65534,
+  Grafana 472); no `.env` holds them, and the folder is gitignored.
+- **Grafana** and **Prometheus** ask for a login (Prometheus' one user is `prometheus`, its password in `secrets/`);
+  Grafana's sign-up and anonymous access are off; the admin password comes from `.env` on the
   first start. Give each person their own Grafana user (Viewer by default) instead of sharing `admin`.
 - Published ports are on `127.0.0.1` only; images are pinned by digest; every container runs with
   `no-new-privileges`, all but Grafana with a read-only root filesystem.

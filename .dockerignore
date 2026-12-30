@@ -13,6 +13,8 @@
 **/*.key
 **/*.crt
 **/*.p12
+# The observability stack's login (deploy/observability/secrets.sh)
+deploy/observability/secrets/
 
 # Build artifacts
 main
