@@ -136,3 +136,70 @@ func TestObservabilityStack_EveryAlertTested_U(t *testing.T) {
 		})
 	}
 }
+
+// composeService matches a service's first line under `services:` (two spaces, a name, a colon).
+var composeService = regexp.MustCompile(`^  ([a-z][a-z0-9_-]*):\s*$`)
+
+// composeServices cuts the compose file's `services:` section into one block of lines per service.
+func composeServices(t *testing.T, compose string) map[string]string {
+	t.Helper()
+	services := map[string]string{}
+	in, current := false, ""
+	for line := range strings.SplitSeq(compose, "\n") {
+		line = strings.TrimRight(line, "\r")
+		switch {
+		case line == "services:":
+			in = true
+			continue
+		case !in:
+			continue
+		case line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "#"):
+			return services // the next top-level key
+		}
+		if m := composeService.FindStringSubmatch(line); m != nil {
+			current = m[1]
+			continue
+		}
+		if current != "" {
+			services[current] += line + "\n"
+		}
+	}
+	return services
+}
+
+func TestObservabilityStack_ContainersHardened_U(t *testing.T) {
+	testCases := []struct {
+		name    string
+		line    *regexp.Regexp
+		present bool
+	}{
+		{name: "every container drops every Linux capability", line: regexp.MustCompile(`(?m)^    cap_drop: \[ALL\]$`), present: true},
+		{name: "every container has a read-only root filesystem", line: regexp.MustCompile(`(?m)^    read_only: true$`), present: true},
+		{name: "no container can gain privileges (setuid binaries)", line: regexp.MustCompile(`(?m)^    security_opt: \["no-new-privileges:true"\]$`), present: true},
+		{name: "no container adds a capability back", line: regexp.MustCompile(`(?m)^\s+cap_add:`), present: false},
+		{name: "no container runs privileged", line: regexp.MustCompile(`(?m)^\s+privileged:`), present: false},
+	}
+	services := composeServices(t, readRepoFile(t, "deploy/observability/docker-compose.yml"))
+	require.Len(t, services, 5, "the stack's five containers not found: the pattern no longer matches the compose file")
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var wrong []string
+			for name, block := range services {
+				if tc.line.MatchString(block) != tc.present {
+					wrong = append(wrong, name)
+				}
+			}
+			sort.Strings(wrong)
+			require.Empty(t, wrong, "containers in deploy/observability/docker-compose.yml")
+		})
+	}
+	t.Run("Grafana keeps a writable /tmp on its read-only filesystem (its plugin processes start there)", func(t *testing.T) {
+		require.Regexp(t, `(?m)^    tmpfs:\n      - /tmp$`, services["grafana"])
+	})
+	t.Run("the socket proxy keeps a writable /run and /tmp (its pid file and the config its entrypoint renders)", func(t *testing.T) {
+		require.Regexp(t, `(?m)^    tmpfs:\n      - /run\n      - /tmp$`, services["docker-socket-proxy"])
+	})
+	t.Run("Alloy runs as its image's own non-root user, not the image's default root", func(t *testing.T) {
+		require.Regexp(t, `(?m)^    user: "473:473"$`, services["alloy"])
+	})
+}

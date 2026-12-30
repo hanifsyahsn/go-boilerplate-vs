@@ -8,7 +8,10 @@
 #     encoded or dotted;
 #   - the container a refused stop named is still running;
 #   - Alloy, through the proxy, gets that container's log line into Loki, and none of its requests was refused;
-#   - the compose file mounts this template over the image's (the test mounts it itself).
+#   - the compose file mounts this template over the image's (the test mounts it itself);
+#   - none of the three logged a write to its read-only filesystem.
+# The proxy, Loki and Alloy run as compose runs them: read-only root filesystem, no capability, no-new-privileges, a
+# volume for their data (internal/platform/metrics checks the compose file declares the same).
 # Everything it starts is removed at the end, pass or fail. Needs docker and curl.
 set -euo pipefail
 
@@ -24,6 +27,7 @@ export MSYS_NO_PATHCONV=1
 cleanup() {
 	docker rm -f "${run}_proxy" "${run}_target" "${run}_loki" "${run}_alloy" >/dev/null 2>&1 || true
 	docker network rm "$run" >/dev/null 2>&1 || true
+	docker volume rm "${run}_loki_data" "${run}_alloy_data" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -48,7 +52,7 @@ grep -qF -- './socket-proxy/haproxy.cfg.template:/usr/local/etc/haproxy/haproxy.
 
 docker network create "$run" >/dev/null
 docker run -d --name "${run}_proxy" --network "$run" --network-alias docker-socket-proxy -p 127.0.0.1::2375 \
-	--read-only --tmpfs /run --tmpfs /tmp \
+	--read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /run --tmpfs /tmp \
 	-v /var/run/docker.sock:/var/run/docker.sock:ro \
 	-v "$mount_here/socket-proxy/haproxy.cfg.template:/usr/local/etc/haproxy/haproxy.cfg.template:ro" \
 	"$OBS_SOCKET_PROXY_IMAGE" >/dev/null
@@ -100,10 +104,12 @@ before=$(refused)
 
 echo "-- alloy: reads the container's log through the proxy into loki"
 docker run -d --name "${run}_loki" --network "$run" --network-alias loki -p 127.0.0.1::3100 \
+	--read-only --cap-drop ALL --security-opt no-new-privileges:true -v "${run}_loki_data:/loki" \
 	-v "$mount_here/loki:/etc/loki:ro" "$OBS_LOKI_IMAGE" -config.file=/etc/loki/loki.yml >/dev/null
-docker run -d --name "${run}_alloy" --network "$run" \
+docker run -d --name "${run}_alloy" --network "$run" --user 473:473 \
+	--read-only --cap-drop ALL --security-opt no-new-privileges:true -v "${run}_alloy_data:/var/lib/alloy/data" \
 	-v "$mount_here/alloy:/etc/alloy:ro" \
-	"$OBS_ALLOY_IMAGE" run --storage.path=/tmp/alloy --disable-reporting /etc/alloy/config.alloy >/dev/null
+	"$OBS_ALLOY_IMAGE" run --storage.path=/var/lib/alloy/data --disable-reporting /etc/alloy/config.alloy >/dev/null
 loki=http://$(docker port "${run}_loki" 3100/tcp | head -1)
 in_loki() {
 	local answer
@@ -116,5 +122,9 @@ sleep 16 # one more discovery refresh (refresh_interval 15s)
 after=$(refused)
 [ "$after" = "$before" ] || fail "the proxy refused $((after - before)) of Alloy's requests: $(docker logs "${run}_proxy" 2>&1 |
 	grep ' 403 ' | tail -n $((after - before)) | grep -oE '"[A-Z]+ [^ ]+' | sort -u | tr '\n' ' ')"
+for c in proxy loki alloy; do
+	erofs=$(docker logs "${run}_$c" 2>&1 | grep -i 'read-only file system' || true)
+	[ -z "$erofs" ] || fail "$c tried to write outside its volume / tmpfs: $(head -1 <<<"$erofs")"
+done
 
 echo "-- socket proxy check: all clean"

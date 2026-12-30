@@ -5,7 +5,11 @@
 #   - secrets.sh refuses to run a second time and leaves the first files as they were;
 #   - Prometheus answers 401 without a login and with a wrong password, 200 with the right one;
 #   - Prometheus scrapes itself with the password file (up{job="prometheus"} = 1);
-#   - Grafana's Prometheus data source signs in (its health check says OK).
+#   - Grafana's Prometheus data source signs in (its health check says OK);
+#   - Grafana starts every plugin on its read-only filesystem (a plugin process starts from /tmp, a tmpfs), and
+#     neither container logged a write to its read-only filesystem.
+# Both run as compose runs them: read-only root filesystem, no capability, no-new-privileges, a volume for their data
+# (internal/platform/metrics checks the compose file declares the same).
 # Everything it starts is removed at the end, pass or fail. Needs docker and curl.
 set -euo pipefail
 
@@ -20,6 +24,7 @@ export MSYS_NO_PATHCONV=1
 
 cleanup() {
 	docker rm -f "${run}_prometheus" "${run}_grafana" >/dev/null 2>&1 || true
+	docker volume rm "${run}_prometheus_data" "${run}_grafana_data" >/dev/null 2>&1 || true
 	docker network rm "$run" >/dev/null 2>&1 || true
 	rm -rf -- "$work"
 }
@@ -60,6 +65,7 @@ flag=$(grep -o -- '--web.config.file=[^ ]*' "$here/docker-compose.yml") || fail 
 
 docker network create "$run" >/dev/null
 docker run -d --name "${run}_prometheus" --network "$run" --network-alias prometheus -p 127.0.0.1::9090 \
+	--read-only --cap-drop ALL --security-opt no-new-privileges:true -v "${run}_prometheus_data:/prometheus" \
 	-v "$mount_here/prometheus:/etc/prometheus:ro" \
 	-v "$secrets/prometheus_web.yml:/run/secrets/prometheus_web.yml:ro" \
 	-v "$secrets/prometheus_password:/run/secrets/prometheus_password:ro" \
@@ -85,6 +91,7 @@ wait_for 'up{job="prometheus"} = 1' 60 self_up
 echo "-- grafana: the Prometheus data source signs in"
 admin=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24) || true
 docker run -d --name "${run}_grafana" --network "$run" -p 127.0.0.1::3000 \
+	--read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp -v "${run}_grafana_data:/var/lib/grafana" \
 	-e GF_SECURITY_ADMIN_PASSWORD="$admin" -e GF_PLUGINS_PREINSTALL_DISABLED=true \
 	-e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false \
 	-v "$mount_here/grafana/provisioning:/etc/grafana/provisioning:ro" \
@@ -96,5 +103,11 @@ grafana_up() { [ "$(code "$graf/api/health")" = 200 ]; }
 wait_for "grafana up" 120 grafana_up
 health=$(curl -s -m 15 -u "admin:$admin" "$graf/api/datasources/uid/prometheus/health" || true)
 grep -q '"status":"OK"' <<<"$health" || fail "grafana's Prometheus data source: $health"
+plugin_errors=$(docker logs "${run}_grafana" 2>&1 | grep 'plugin init error' || true)
+[ -z "$plugin_errors" ] || fail "grafana couldn't start a plugin (a writable /tmp?): $(head -1 <<<"$plugin_errors")"
+for c in prometheus grafana; do
+	erofs=$(docker logs "${run}_$c" 2>&1 | grep -i 'read-only file system' || true)
+	[ -z "$erofs" ] || fail "$c tried to write outside its volume / tmpfs: $(head -1 <<<"$erofs")"
+done
 
 echo "-- login check: all clean"

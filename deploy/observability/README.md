@@ -106,9 +106,13 @@ and one that stays quiet), `make obs_check`, then `docker compose restart promet
   `secrets.sh` is refused without touching the files; `socket_proxy_test.sh` runs the proxy over the real Docker
   socket: Alloy's five requests pass, a container's files (`/archive`, `/export`), its stdin (`/attach/ws`), every
   other section and every write get `403` (also encoded or with `/../`), and Alloy gets a container's line into Loki
-  through it.
+  through it. Both run the five images as compose does (read-only, no capability, `no-new-privileges`, Alloy as
+  473) and fail on a container that logged a write to its read-only filesystem, or a Grafana plugin that didn't
+  start.
 - `go test ./internal/platform/metrics/`: the dashboard and the rules read only metrics a service serves, every
-  metric the code declares has a panel, every rule has a test.
+  metric the code declares has a panel, every rule has a test, and every container in the compose file drops every
+  capability, has a read-only root filesystem and `no-new-privileges`, adds no capability back, isn't privileged
+  (plus Grafana's and the proxy's tmpfs, Alloy's user).
 
 ## Upgrading an image
 
@@ -141,7 +145,12 @@ Alloy that needs another Docker API request fails `socket_proxy_test.sh` — add
   Grafana's sign-up and anonymous access are off; the admin password comes from `.env` on the
   first start. Give each person their own Grafana user (Viewer by default) instead of sharing `admin`.
 - Published ports are on `127.0.0.1` only; images are pinned by digest; every container runs with
-  `no-new-privileges`, all but Grafana with a read-only root filesystem.
+  `no-new-privileges`, with no Linux capability at all (`cap_drop: [ALL]`) and a read-only root filesystem (tmpfs:
+  Grafana's `/tmp`, the proxy's `/run` and `/tmp`); data lives only in the named volumes. The socket proxy is the one
+  container that runs as root: it opens the socket (`root:docker` 660) as its owner, so it needs no capability, and
+  with every one dropped root there can't override a file's permissions (a file that is readable by everyone stays
+  readable), change owners or bind below 1024. On rootless Docker or a socket another user owns, check the proxy
+  still reaches it.
 
 ## Backup
 

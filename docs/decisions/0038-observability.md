@@ -2,7 +2,7 @@
 
 Status: built (2026-12-29) — items 1 (the app's metrics), 2 (auth counters) and 3 (the host stack); amended
 2026-12-30: Prometheus asks for a login (item 3); amended 2026-12-31: the socket proxy allows only Alloy's
-requests (item 3)
+requests, and every container drops all capabilities with a read-only root filesystem (item 3)
 
 A service told us what happened only through its logs (`log/slog`, JSON in production) and the ops alerts (0011):
 nothing showed a trend (requests per route, latency, the DB pool filling up, a rate limit refusing more and more), and
@@ -80,7 +80,10 @@ metrics, one place to read its logs, and one dashboard.
      not delivered (a host adds an Alertmanager or contact point; the services' urgent events already reach Telegram,
      0011).
    - Every published port on `127.0.0.1` (Grafana, Prometheus), reached through an SSH tunnel; images pinned by tag
-     + digest. `make obs_check` (in `make ci` through `ci_config`) checks the configs with the images' own binaries;
+     + digest. **Every container runs with no Linux capability, a read-only root filesystem and `no-new-privileges`**
+     (amended 2026-12-31: `cap_drop: [ALL]` on all five, Grafana read-only too with a tmpfs `/tmp`); data only in the
+     named volumes. A unit test holds the compose file to it; `login_test.sh` and `socket_proxy_test.sh` run the five
+     images with the same flags. `make obs_check` (in `make ci` through `ci_config`) checks the configs with the images' own binaries;
      a unit test in `internal/platform/metrics` holds the dashboard and the rules to the metric names the code
      declares, and every declared metric to a panel.
    - **Every known label value is served at 0 from the start** (the auth results, the activity log drop reasons, the
