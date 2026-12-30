@@ -1,6 +1,6 @@
 # 0039 — Postgres backup and restore: nightly dumps per host, a tested restore, a monthly drill
 
-Status: built (2026-12-29)
+Status: built (2026-12-29); amended and built the same day — item 8, the dumps are encrypted (age)
 
 Every service keeps its data in one Postgres per host, shared by the services (0032). Nothing backed it up: a lost
 disk, a wrong `DELETE` or a bad migration lost the data for good, and nobody had ever restored a database. Tier S:
@@ -34,7 +34,8 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
    read-only disk, a run still holding the lock, a refused rsync. The token reaches `curl` on its standard input,
    never its command line (every user of the host can read that); a refused alert is logged (`curl -f`). One run or
    prune at a time (`flock`); a killed run's temp folder is removed by the next one.
-6. **Restore never writes over a database:** `restore.sh <dump> <new database>` checks the dump against its
+6. **Restore never writes over a database:** `restore.sh <dump>.age <new database> <age key file>` checks the dump
+   against its
    `SHA256SUMS`, refuses a database that exists, and stops at the first error (`--exit-on-error`) and drops the new
    database: a dump that can't be restored whole leaves nothing. Owners and
    grants come back as dumped. Putting the copy in place of a lost database (rename, then `make db_roles` for the
@@ -47,6 +48,23 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
      service reading its rows and writing new ones);
    - on each host: **a monthly drill** (README *Monthly drill*): last night's dump restored into a scratch database,
      its row counts compared, the scratch database dropped, the date written in the host's ops log.
+8. **Every file of a backup is encrypted with age** (amended 2026-12-29, user: "tambah ke 0039 untuk enkripsi
+   dumpnya"): `<db>.dump.age` and `globals.sql.age`, to every public key in `BACKUP_AGE_RECIPIENTS_FILE`
+   (`/etc/postgres-backup/recipients.txt`, one `age1…` line per person who can restore — at least two, so one lost
+   key loses nothing). **The private keys are never on the host:** each person keeps theirs in the team's password
+   manager and brings it onto the host for a restore only (`restore.sh`'s third argument), then deletes it. So the
+   backups, on the host and on the remote, are readable by those people only — not by someone who copies the remote,
+   a backup disk or the folder.
+   - The plain dump exists only in the run's temp folder (root's, removed however the run ends — a failure, or a
+     stop by the unit's timeout, a shutdown or Ctrl-C, which also alerts): it is read back
+     (`pg_restore --list`) and sealed right away; the host can't decrypt it afterwards.
+   - `SHA256SUMS` is over the encrypted files: the host and the remote check a day without a key.
+   - A run refuses to start without a recipient (a dump is never kept unencrypted) or when the recipients file, or
+     any folder above it, is not root's or is writable by others, or the path holds a symlink: whoever adds a key
+     there — or swaps the file while a dump runs — reads every backup after it.
+   - `restore.sh` decrypts the whole file once before it creates anything: a key the dump isn't encrypted to, or a
+     damaged file (age authenticates every chunk), stops there.
+   - The monthly drill uses a different person's key each time: a key nobody can find is a backup nobody can read.
 
 ## Why
 
@@ -58,8 +76,13 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
 
 ## Not chosen
 
-- **Encrypting the dumps** (gpg / age before rsync): the remote is our own host over ssh, root-only on both ends. A
-  remote someone else runs (object storage, another company's server) needs it first — amend this decision then.
+- **gpg instead of age:** a keyring, trust settings and subkeys for what is one public key per person here; age takes
+  a file of keys and nothing else. age is a Debian / Ubuntu package (`apt-get install age`).
+- **A key on the host that decrypts** (symmetric encryption, a passphrase in the settings): whoever takes the host
+  takes the key with the backups — only the remote copy would be protected.
+- **A remote the host can't delete from** (object lock, an append-only pull from the backup host): the push with
+  `--delete` lets root on a taken host wipe the remote too. Encryption keeps the data private, not there. A service
+  whose data must outlive a taken host needs this as well — a decision of its own.
 - **A backup per service in its own compose:** the instance is shared (0032); one job sees every database.
 - **Dumping from inside the app container or CI:** the backup must run while the app is down, and CI has no data.
 
@@ -68,11 +91,12 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
 - Each host installs it once (README *Install*) and keeps the settings in `/etc/postgres-backup/backup.env`
   (root, `600`).
 - The disk holds about 7 + 4 + 3 days of dumps at worst (less: hard links); the README says how to check the size.
-- A restore needs the roles first. A host rebuilt from nothing: Postgres, the roles from the day's `globals.sql`, each
+- A restore needs the roles first. A host rebuilt from nothing: Postgres, the roles from the day's `globals.sql.age`, each
   database restored under its own name, then `make db_roles` per service (the script needs its database to exist)
   and `make migrate_up` — README *A host rebuilt from nothing*, proven by `TestRestore_NewHost_I`.
 
 ## Adopting it (a derivative)
 
 Nothing in the service's code. On each of its hosts: the timer installed once per host (skip it where another service
-already installed it — one per instance), `BACKUP_REMOTE` set, the first drill done and written down.
+already installed it — one per instance), `age` installed, the recipients file with the keys of at least two people,
+`BACKUP_REMOTE` set, the first drill done (with one of those keys) and written down.

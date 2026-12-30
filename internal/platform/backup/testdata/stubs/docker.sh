@@ -15,4 +15,11 @@ if [ -f "$STATE/garble" ] && grep -qE -- "$(cat "$STATE/garble")" <<<"$*"; then
 	echo "not a dump"
 	exit 0
 fi
+# When $STATE/hang holds a pattern, a matching call runs, then hangs (a dump that takes the night): $STATE/hung holds
+# the pid of the hanging process once it got there.
+if [ -f "$STATE/hang" ] && grep -qE -- "$(cat "$STATE/hang")" <<<"$*"; then
+	"$@"
+	echo $$ >"$STATE/hung.tmp" && mv "$STATE/hung.tmp" "$STATE/hung"
+	exec sleep 60
+fi
 exec "$@"

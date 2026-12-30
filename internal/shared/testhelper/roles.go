@@ -1,12 +1,15 @@
 package testhelper
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
 	"io"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +56,26 @@ type RolesDB struct {
 // container is terminated by t.Cleanup; a failure stops the test.
 func SetupRolesDB(t *testing.T) *RolesDB {
 	t.Helper()
-	r := startRolesContainer(t)
+	return setupRolesDB(t, nil)
+}
+
+// SetupRolesDBWithPackages is SetupRolesDB on the pinned Postgres image with Debian packages added (a tool a
+// script next to the server needs, like age for deploy/backup). The image is built once per package list and kept.
+func SetupRolesDBWithPackages(t *testing.T, packages ...string) *RolesDB {
+	t.Helper()
+	dockerfile := "FROM " + postgresImage + "\nRUN apt-get update && apt-get install -y --no-install-recommends " +
+		strings.Join(packages, " ") + " && rm -rf /var/lib/apt/lists/*\n"
+	return setupRolesDB(t, &testcontainers.FromDockerfile{
+		ContextArchive: dockerfileArchive(t, dockerfile),
+		Repo:           "go_boilerplate_vs-test-postgres",
+		Tag:            strings.Join(packages, "-"),
+		KeepImage:      true,
+	})
+}
+
+func setupRolesDB(t *testing.T, image *testcontainers.FromDockerfile) *RolesDB {
+	t.Helper()
+	r := startRolesContainer(t, image)
 	code, out := r.RunRolesScript(t, nil)
 	require.Equal(t, 0, code, out)
 	r.migrate(t, RolesMigrator, rolesMigratorSecret)
@@ -66,7 +88,7 @@ func SetupRolesDB(t *testing.T) *RolesDB {
 // has not run yet.
 func SetupSharedPostgres(t *testing.T) *RolesDB {
 	t.Helper()
-	r := startRolesContainer(t)
+	r := startRolesContainer(t, nil)
 	r.migrate(t, rolesSuperuser, rolesSuperuser)
 	return r
 }
@@ -85,15 +107,28 @@ func rolesEnv() map[string]string {
 
 // startRolesContainer starts a Postgres shared between services: made for
 // another one (its POSTGRES_DB is RolesOtherDatabase, it knows none of the
-// script's settings), with an empty RolesDatabase next to it.
-func startRolesContainer(t *testing.T) *RolesDB {
+// script's settings), with an empty RolesDatabase next to it. image nil = the
+// pinned image as it is.
+func startRolesContainer(t *testing.T, image *testcontainers.FromDockerfile) *RolesDB {
 	t.Helper()
 	ctx := context.Background()
+	req := testcontainers.ContainerRequest{Image: postgresImage}
+	if image != nil {
+		req = testcontainers.ContainerRequest{FromDockerfile: *image}
+	}
 	container, err := startContainer("postgres (roles)", func() (testcontainers.Container, error) {
+		// A retry builds again from the archive's start: the attempt before read it to its end, and testcontainers
+		// doesn't rewind it.
+		if archive := req.ContextArchive; archive != nil {
+			if _, err := archive.Seek(0, io.SeekStart); err != nil {
+				return nil, err
+			}
+		}
 		return testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 			ContainerRequest: testcontainers.ContainerRequest{
-				Image:        postgresImage,
-				ExposedPorts: []string{"5432/tcp"},
+				Image:          req.Image,
+				FromDockerfile: req.FromDockerfile,
+				ExposedPorts:   []string{"5432/tcp"},
 				Env: map[string]string{
 					"POSTGRES_USER":     rolesSuperuser,
 					"POSTGRES_PASSWORD": rolesSuperuser,
@@ -247,4 +282,16 @@ func (r *RolesDB) OpenRole(t *testing.T, role, database string) *sql.DB {
 	secret, ok := secrets[role]
 	require.True(t, ok, "not a role of the script: %s", role)
 	return r.Open(t, role, secret, database)
+}
+
+// dockerfileArchive is a build context holding only a Dockerfile.
+func dockerfileArchive(t *testing.T, dockerfile string) io.ReadSeeker {
+	t.Helper()
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	require.NoError(t, w.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o600, Size: int64(len(dockerfile))}))
+	_, err := w.Write([]byte(dockerfile))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	return bytes.NewReader(buf.Bytes())
 }

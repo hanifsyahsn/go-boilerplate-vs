@@ -1,6 +1,7 @@
 #!/bin/bash
 # Daily backup of the host's shared Postgres (decision 0039): every database as its own pg_dump custom-format file,
-# the roles without their passwords, kept 7 daily / 4 weekly / 3 monthly, copied to BACKUP_REMOTE when it is set.
+# the roles without their passwords, each encrypted with age to the people who can restore, kept 7 daily / 4 weekly
+# / 3 monthly, copied to BACKUP_REMOTE when it is set.
 #
 #   backup.sh          one run (the systemd timer starts it every night)
 #   backup.sh prune    apply the retention only
@@ -22,6 +23,8 @@ fi
 BACKUP_DIR=${BACKUP_DIR:-/var/backups/postgres}
 PG_CONTAINER=${PG_CONTAINER:-}
 BACKUP_REMOTE=${BACKUP_REMOTE:-}
+# The age public keys (age1…, one per line) of the people who can restore; their private keys never are on the host.
+BACKUP_AGE_RECIPIENTS_FILE=${BACKUP_AGE_RECIPIENTS_FILE:-/etc/postgres-backup/recipients.txt}
 KEEP_DAILY=${KEEP_DAILY:-7}
 KEEP_WEEKLY=${KEEP_WEEKLY:-4}
 KEEP_MONTHLY=${KEEP_MONTHLY:-3}
@@ -69,6 +72,37 @@ prune() {
 
 pg() { docker exec -i "$PG_CONTAINER" "$@"; }
 
+# root_only PATH: PATH is absolute with no symlink on the way, and it and every folder above it are root's and
+# writable by root only (whoever can write to a folder can swap a file in it for another).
+root_only() {
+	local p m
+	p=$(realpath -e -- "$1" 2>/dev/null) && [ "$p" = "$1" ] || return 1
+	while :; do
+		[ "$(stat -c %u -- "$p")" = 0 ] || return 1
+		m=$(stat -c %a -- "$p")
+		((8#$m & 8#022)) && return 1
+		[ "$p" = / ] && return 0
+		p=${p%/*}
+		p=${p:-/}
+	done
+}
+
+# check_recipients: at least one age key, in a file only root can change (whoever adds a key there reads every backup
+# after it). A dump is never kept unencrypted.
+check_recipients() {
+	local f=$BACKUP_AGE_RECIPIENTS_FILE
+	[ -f "$f" ] && grep -qE '^age1[0-9a-z]+$' "$f" ||
+		{ log "no age key in $f: a dump is never kept unencrypted"; return 1; }
+	root_only "$f" ||
+		{ log "$f must be root's and writable by root only, as every folder above it, with no symlink on the way"; return 1; }
+}
+
+# seal FILE: encrypts it to every recipient as FILE.age and removes the plain file.
+seal() {
+	age -R "$BACKUP_AGE_RECIPIENTS_FILE" -o "$1.age" "$1"
+	rm -f -- "$1"
+}
+
 # fail TEXT: logs it, alerts and exits 1.
 fail() {
 	log "FAILED: $1"
@@ -79,6 +113,7 @@ fail() {
 run() {
 	[ -n "$PG_CONTAINER" ] || { log "PG_CONTAINER is not set"; return 1; }
 	check_keep
+	check_recipients
 	mkdir -p "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly" "$BACKUP_DIR/monthly"
 	chmod 700 "$BACKUP_DIR"
 
@@ -93,14 +128,19 @@ run() {
 	databases=$(pg sh -c 'psql -U "${POSTGRES_USER:-postgres}" -d postgres -AtX -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname <> '"'postgres'"' ORDER BY datname"')
 	[ -n "$databases" ] || { log "no database found in $PG_CONTAINER"; return 1; }
 
+	# Plain only in the temp folder (root's, removed on any failure), sealed one by one.
 	pg sh -c 'pg_dumpall -U "${POSTGRES_USER:-postgres}" --globals-only --no-role-passwords' >"$tmp/globals.sql"
+	seal "$tmp/globals.sql"
 	for db in $databases; do
 		pg sh -c 'pg_dump -U "${POSTGRES_USER:-postgres}" -Fc -d "$1"' sh "$db" >"$tmp/$db.dump"
-		# A dump pg_restore can't read is no backup: list its contents before it counts.
+		# A dump pg_restore can't read is no backup: list its contents before it counts (the host can't decrypt it
+		# afterwards).
 		pg pg_restore --list <"$tmp/$db.dump" >/dev/null
-		log "dumped $db ($(du -h "$tmp/$db.dump" | cut -f1))"
+		seal "$tmp/$db.dump"
+		log "dumped $db ($(du -h "$tmp/$db.dump.age" | cut -f1), encrypted)"
 	done
-	(cd "$tmp" && sha256sum -- *.dump globals.sql >SHA256SUMS)
+	# Over the encrypted files: checked on the host or the remote without a key.
+	(cd "$tmp" && sha256sum -- *.dump.age globals.sql.age >SHA256SUMS)
 
 	rm -rf -- "$day"
 	mv "$tmp" "$day"
@@ -147,6 +187,11 @@ prune)
 	prune
 	;;
 run)
+	# However the run ends, its temp folder goes with it: no plain dump outlives the run. A stop (the unit's
+	# timeout, a shutdown, Ctrl-C) alerts as well. Set only now, under the lock: a refused second run must not
+	# remove the folder of the run that holds it.
+	trap 'rm -rf -- "$BACKUP_DIR/daily/.$BACKUP_DATE.tmp"' EXIT
+	trap 'fail "the run was stopped (a timeout, a shutdown or a stop), the earlier backups are untouched"' INT TERM HUP
 	# In a subshell, not `if ! run`: bash ignores set -e inside a function called as a condition, so a failed
 	# pg_dump would go unnoticed.
 	# set -e again inside: the subshell inherits the set +e around it.
@@ -157,9 +202,6 @@ run)
 	)
 	status=$?
 	set -e
-	if [ "$status" -ne 0 ]; then
-		rm -rf -- "$BACKUP_DIR/daily/.$BACKUP_DATE.tmp"
-		fail "the run stopped, the earlier backups are untouched"
-	fi
+	[ "$status" -eq 0 ] || fail "the run stopped, the earlier backups are untouched"
 	;;
 esac

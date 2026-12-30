@@ -22,15 +22,23 @@ const (
 	botToken = "123456:bot-token-under-test" // #nosec G101 -- a stub curl's input, sent nowhere
 )
 
-// scripts is a RolesDB (app_db migrated, other_db with one row) with the scripts in /src and the stubs in /stubs.
+// scripts is a RolesDB (app_db migrated, other_db with one row) with age installed, the scripts in /src, the stubs
+// in /stubs and three age keys in /keys: a and b are the recipients (/keys/recipients.txt, root's, 644), stranger
+// is not.
 func scripts(t *testing.T) *testhelper.RolesDB {
 	t.Helper()
-	r := testhelper.SetupRolesDB(t)
+	r := testhelper.SetupRolesDBWithPackages(t, "age")
 	r.CopyFile(t, "deploy/backup/backup.sh", "/src/backup.sh", 0o755)
 	r.CopyFile(t, "deploy/backup/restore.sh", "/src/restore.sh", 0o755)
 	for _, stub := range []string{"docker", "curl", "rsync"} {
 		r.CopyFile(t, "internal/platform/backup/testdata/stubs/"+stub+".sh", "/stubs/"+stub, 0o755)
 	}
+	code, out := r.Bash(t, `set -e
+mkdir -p /keys
+for k in a b stranger; do age-keygen -o /keys/$k.txt 2>/dev/null; done
+{ echo "# the people who can restore"; age-keygen -y /keys/a.txt; age-keygen -y /keys/b.txt; } >/keys/recipients.txt
+chmod 644 /keys/recipients.txt`)
+	require.Equal(t, 0, code, out)
 	other := r.OpenSuper(t, testhelper.RolesOtherDatabase)
 	_, err := other.Exec(`CREATE TABLE marker (v text); INSERT INTO marker VALUES ('other service')`)
 	require.NoError(t, err)
@@ -47,8 +55,8 @@ type result struct {
 	checks string
 }
 
-// run runs command in a fresh folder $W: settings in $W/backup.env (PG_CONTAINER=pg, BACKUP_DIR=$W/backups, then
-// env), the case's setup lines first (helper: backup DATE = one good run on that day; $S the stub state), then
+// run runs command in a fresh folder $W: settings in $W/backup.env (PG_CONTAINER=pg, BACKUP_DIR=$W/backups, the
+// recipients a and b, then env), the case's setup lines first (helper: backup DATE = one good run on that day; $S the stub state), then
 // command, then the check lines (in $W/backups).
 func run(t *testing.T, r *testhelper.RolesDB, env, setup, command, check string) result {
 	t.Helper()
@@ -60,6 +68,7 @@ touch "$S"/calls
 cat >"$W"/backup.env <<EOF
 PG_CONTAINER=pg
 BACKUP_DIR=$W/backups
+BACKUP_AGE_RECIPIENTS_FILE=/keys/recipients.txt
 EOF
 cat >>"$W"/backup.env <<'EOF'
 ` + env + `
@@ -150,26 +159,30 @@ func TestBackup_I(t *testing.T) {
 		assert  func(t *testing.T, res result)
 	}{
 		{
-			name:    "a run dumps every database and the roles without passwords, root-only, with checksums",
+			name:    "a run dumps every database and the roles without passwords, encrypted to every recipient, root-only",
 			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
-			check: `(cd daily/2026-12-02 && sha256sum -c --quiet SHA256SUMS) && echo sums-ok
-pg_restore --list daily/2026-12-02/app_db.dump | grep -c 'TABLE DATA public users'
-pg_restore --list daily/2026-12-02/other_db.dump | grep -c 'TABLE DATA public marker'
-grep -c 'CREATE ROLE app_service' daily/2026-12-02/globals.sql
-grep -ciE 'password|scram-sha-256|md5[0-9a-f]{32}' daily/2026-12-02/globals.sql || true`,
+			check: `D=daily/2026-12-02
+(cd $D && sha256sum -c --quiet SHA256SUMS) && echo sums-ok
+age -d -i /keys/a.txt $D/app_db.dump.age | pg_restore --list | grep -c 'TABLE DATA public users'
+age -d -i /keys/b.txt $D/other_db.dump.age | pg_restore --list | grep -c 'TABLE DATA public marker'
+age -d -i /keys/b.txt $D/globals.sql.age | grep -c 'CREATE ROLE app_service'
+age -d -i /keys/a.txt $D/globals.sql.age | grep -ciE 'password|scram-sha-256|md5[0-9a-f]{32}' || true
+age -d -i /keys/stranger.txt $D/app_db.dump.age >/dev/null 2>&1 || echo stranger-refused
+grep -c 'CREATE ROLE' $D/globals.sql.age || true`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 0, res.code, res.out)
 				require.Equal(t, []string{
 					"drwx------ daily",
 					"drwx------ daily/2026-12-02",
 					"-rw------- daily/2026-12-02/SHA256SUMS",
-					"-rw------- daily/2026-12-02/app_db.dump",
-					"-rw------- daily/2026-12-02/globals.sql",
-					"-rw------- daily/2026-12-02/other_db.dump",
+					"-rw------- daily/2026-12-02/app_db.dump.age",
+					"-rw------- daily/2026-12-02/globals.sql.age",
+					"-rw------- daily/2026-12-02/other_db.dump.age",
 					"drwx------ monthly",
 					"drwx------ weekly",
-				}, res.tree, "every database but postgres and the templates; a Wednesday is no week's or month's")
-				require.Equal(t, "sums-ok\n1\n1\n1\n0\n", res.checks, "readable dumps of both services, roles, no password")
+				}, res.tree, "every database but postgres and the templates, no plain file; a Wednesday is no week's or month's")
+				require.Equal(t, "sums-ok\n1\n1\n1\n0\nstranger-refused\n0\n", res.checks,
+					"both keys open readable dumps of both services and the roles, no password, no other key, no plain text")
 				require.Contains(t, res.out, "WARNING: no BACKUP_REMOTE")
 				require.Contains(t, res.out, "done: 2 databases in daily/2026-12-02")
 				require.NotContains(t, res.calls, "rsync")
@@ -179,7 +192,7 @@ grep -ciE 'password|scram-sha-256|md5[0-9a-f]{32}' daily/2026-12-02/globals.sql 
 		{
 			name:    "a Sunday the 1st is also the week's and the month's backup, the same files hard-linked",
 			command: `BACKUP_DATE=2026-11-01 /src/backup.sh`,
-			check: `stat -c %i daily/2026-11-01/app_db.dump weekly/2026-11-01/app_db.dump monthly/2026-11-01/app_db.dump |
+			check: `stat -c %i daily/2026-11-01/app_db.dump.age weekly/2026-11-01/app_db.dump.age monthly/2026-11-01/app_db.dump.age |
 sort -u | wc -l`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 0, res.code, res.out)
@@ -347,6 +360,118 @@ sleep 1`,
 			},
 		},
 		{
+			name:    "a run without an age key refuses before any dump: a dump is never kept unencrypted",
+			env:     "BACKUP_AGE_RECIPIENTS_FILE=/keys/none.txt\nTELEGRAM_BOT_TOKEN=" + botToken + "\nTELEGRAM_CHAT_ID=-100200",
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "no age key in /keys/none.txt")
+				require.NotContains(t, res.calls, "docker")
+				require.Contains(t, res.calls, "FAILED on 2026-12-02: the run stopped")
+				require.Empty(t, dirs(res.tree, "daily"))
+			},
+		},
+		{
+			name:    "a recipients file others can change is refused: whoever adds a key there reads every backup",
+			env:     "BACKUP_AGE_RECIPIENTS_FILE=/keys/open.txt",
+			setup:   `cp /keys/recipients.txt /keys/open.txt && chmod 666 /keys/open.txt`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "/keys/open.txt must be root's and writable by root only")
+				require.NotContains(t, res.calls, "docker")
+			},
+		},
+		{
+			name:    "a recipients file others can write to as a group is refused",
+			env:     "BACKUP_AGE_RECIPIENTS_FILE=/keys/group.txt",
+			setup:   `cp /keys/recipients.txt /keys/group.txt && chmod 664 /keys/group.txt`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "/keys/group.txt must be root's and writable by root only, as every folder above it")
+				require.NotContains(t, res.calls, "docker")
+			},
+		},
+		{
+			name:    "a recipients file owned by another user is refused",
+			env:     "BACKUP_AGE_RECIPIENTS_FILE=/keys/theirs.txt",
+			setup:   `cp /keys/recipients.txt /keys/theirs.txt && chmod 644 /keys/theirs.txt && chown 1000 /keys/theirs.txt`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "/keys/theirs.txt must be root's and writable by root only, as every folder above it")
+				require.NotContains(t, res.calls, "docker")
+			},
+		},
+		{
+			name:    "a recipients file in a folder others can write to is refused: the file could be swapped while a dump runs",
+			env:     "BACKUP_AGE_RECIPIENTS_FILE=/keys/open/recipients.txt",
+			setup:   `mkdir -p /keys/open && chmod 777 /keys/open && cp /keys/recipients.txt /keys/open/ && chmod 644 /keys/open/recipients.txt`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "/keys/open/recipients.txt must be root's and writable by root only, as every folder above it")
+				require.NotContains(t, res.calls, "docker")
+			},
+		},
+		{
+			name:    "a recipients path through a symlink is refused: the link could point elsewhere tomorrow",
+			env:     "BACKUP_AGE_RECIPIENTS_FILE=/keys/link.txt",
+			setup:   `ln -sfn /keys/recipients.txt /keys/link.txt`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "/keys/link.txt must be root's and writable by root only, as every folder above it")
+				require.NotContains(t, res.calls, "docker")
+			},
+		},
+		{
+			name:    "a relative recipients path is refused: only an absolute one names the same file wherever the run starts",
+			env:     "BACKUP_AGE_RECIPIENTS_FILE=rel/recipients.txt",
+			setup:   `mkdir -p "$W"/rel && cp /keys/recipients.txt "$W"/rel/ && chmod 644 "$W"/rel/recipients.txt`,
+			command: `BACKUP_DATE=2026-12-02 timeout 20 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "rel/recipients.txt must be root's and writable by root only, as every folder above it")
+				require.NotContains(t, res.calls, "docker")
+			},
+		},
+		{
+			name:    "a recipients file with comments and no key is refused before any dump",
+			env:     "BACKUP_AGE_RECIPIENTS_FILE=/keys/comments.txt",
+			setup:   `echo '# nobody yet' >/keys/comments.txt && chmod 644 /keys/comments.txt`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "no age key in /keys/comments.txt")
+				require.NotContains(t, res.calls, "docker")
+			},
+		},
+		{
+			name:  "a run stopped by a signal mid-dump leaves no plain dump behind and alerts",
+			env:   "TELEGRAM_BOT_TOKEN=" + botToken + "\nTELEGRAM_CHAT_ID=-100200",
+			setup: `backup 2026-12-01; echo 'pg_dump .*app_db' >"$S"/hang`,
+			// The signal reaches the script, then the step it waits on, as a stop of the unit sends it to both. One by
+			// one, not to the whole process group: in this container Postgres is PID 1, and a stub process orphaned
+			// by the group's death would be reaped by it as a crashed backend.
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh & pid=$!
+for _ in $(seq 300); do [ -f "$S"/hung ] && break; sleep 0.1; done
+echo "plain while running:" $(ls "$W"/backups/daily/.2026-12-02.tmp)
+kill -TERM "$pid"
+kill -TERM "$(cat "$S"/hung)"
+wait "$pid"`,
+			check: `(cd daily/2026-12-01 && sha256sum -c --quiet SHA256SUMS) && echo earlier-ok`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "plain while running: app_db.dump globals.sql.age", "the dump was there, plain")
+				require.NotContains(t, strings.Join(res.tree, "\n"), ".tmp")
+				require.Equal(t, []string{"2026-12-01"}, dirs(res.tree, "daily"))
+				require.Equal(t, "earlier-ok\n", res.checks)
+				require.Contains(t, res.calls, "FAILED on 2026-12-02: the run was stopped (a timeout, a shutdown or a stop)")
+			},
+		},
+		{
 			name:    "a keep count of 0 is refused before any dump: it would prune every backup",
 			env:     "KEEP_WEEKLY=0",
 			setup:   ``,
@@ -360,10 +485,10 @@ sleep 1`,
 		{
 			name:    "restore puts a dump into a new database with its rows, owners and grants",
 			setup:   `backup 2026-12-02`,
-			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump ` + copyDB,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump.age ` + copyDB + ` /keys/a.txt`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 0, res.code, res.out)
-				require.Contains(t, res.out, "restored app_db.dump into "+copyDB)
+				require.Contains(t, res.out, "restored app_db.dump.age into "+copyDB)
 				restored := r.OpenSuper(t, copyDB)
 				require.Equal(t, seeded, testhelper.GetUser(t, restored, userID))
 				var owner string
@@ -378,7 +503,7 @@ sleep 1`,
 		{
 			name:    "restore refuses a database that exists and leaves it as it was",
 			setup:   `backup 2026-12-02`,
-			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump ` + testhelper.RolesOtherDatabase,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump.age ` + testhelper.RolesOtherDatabase + ` /keys/a.txt`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 1, res.code, res.out)
 				require.Contains(t, res.out, "database other_db exists")
@@ -394,42 +519,75 @@ sleep 1`,
 		{
 			name: "restore refuses a dump that doesn't match its checksum, and creates nothing",
 			setup: `backup 2026-12-02
-printf X | dd of="$W"/backups/daily/2026-12-02/app_db.dump bs=1 seek=200 conv=notrunc 2>/dev/null`,
-			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump ` + copyDB,
+printf X | dd of="$W"/backups/daily/2026-12-02/app_db.dump.age bs=1 seek=200 conv=notrunc 2>/dev/null`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump.age ` + copyDB + ` /keys/a.txt`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 1, res.code, res.out)
-				require.Contains(t, res.out, "app_db.dump doesn't match its SHA256SUMS")
+				require.Contains(t, res.out, "app_db.dump.age doesn't match its SHA256SUMS")
 				require.False(t, databaseExists(t, r, copyDB))
 			},
 		},
 		{
 			name: "restore refuses a dump with no checksum line of its own",
 			setup: `backup 2026-12-02
-cp "$W"/backups/daily/2026-12-02/app_db.dump "$W"/backups/daily/2026-12-02/extra.dump`,
-			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/extra.dump ` + copyDB,
+cp "$W"/backups/daily/2026-12-02/app_db.dump.age "$W"/backups/daily/2026-12-02/extra.dump.age`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/extra.dump.age ` + copyDB + ` /keys/a.txt`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 1, res.code, res.out)
-				require.Contains(t, res.out, "extra.dump doesn't match its SHA256SUMS")
+				require.Contains(t, res.out, "extra.dump.age doesn't match its SHA256SUMS")
 				require.False(t, databaseExists(t, r, copyDB))
 			},
 		},
 		{
 			name: "restore refuses a dump with no SHA256SUMS next to it",
 			setup: `backup 2026-12-02
-mkdir "$W"/loose && cp "$W"/backups/daily/2026-12-02/app_db.dump "$W"/loose/`,
-			command: `/src/restore.sh "$W"/loose/app_db.dump ` + copyDB,
+mkdir "$W"/loose && cp "$W"/backups/daily/2026-12-02/app_db.dump.age "$W"/loose/`,
+			command: `/src/restore.sh "$W"/loose/app_db.dump.age ` + copyDB + ` /keys/a.txt`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 1, res.code, res.out)
-				require.Contains(t, res.out, "no SHA256SUMS next to app_db.dump")
+				require.Contains(t, res.out, "no SHA256SUMS next to app_db.dump.age")
 				require.False(t, databaseExists(t, r, copyDB))
+			},
+		},
+		{
+			name: "restore works when pg_restore stops reading before the end of the decrypted dump",
+			setup: `backup 2026-12-02
+cd "$W"/backups/daily/2026-12-02 && { age -d -i /keys/a.txt app_db.dump.age; head -c 1048576 /dev/zero; } |
+age -R /keys/recipients.txt -o long.age && mv long.age app_db.dump.age &&
+sha256sum -- *.dump.age globals.sql.age >SHA256SUMS`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump.age ` + copyDB + ` /keys/a.txt`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Equal(t, seeded, testhelper.GetUser(t, r.OpenSuper(t, copyDB), userID))
+			},
+		},
+		{
+			name:    "restore with a key the dump isn't encrypted to creates nothing",
+			setup:   `backup 2026-12-02`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump.age ` + copyDB + ` /keys/stranger.txt`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Contains(t, res.out, "app_db.dump.age can't be opened with this key")
+				require.False(t, databaseExists(t, r, copyDB))
+				require.NotContains(t, res.calls, "CREATE DATABASE")
+			},
+		},
+		{
+			name:    "restore with the other recipient's key works as well",
+			setup:   `backup 2026-12-02`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump.age ` + copyDB + ` /keys/b.txt`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Equal(t, seeded, testhelper.GetUser(t, r.OpenSuper(t, copyDB), userID))
 			},
 		},
 		{
 			name: "a dump that fails to restore leaves no database behind",
 			setup: `backup 2026-12-02
-cd "$W"/backups/daily/2026-12-02 && head -c 3000 app_db.dump >cut && mv cut app_db.dump &&
-sha256sum -- *.dump globals.sql >SHA256SUMS`,
-			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump ` + copyDB,
+cd "$W"/backups/daily/2026-12-02 && age -d -i /keys/a.txt app_db.dump.age | head -c 3000 |
+age -R /keys/recipients.txt -o short.age && mv short.age app_db.dump.age &&
+sha256sum -- *.dump.age globals.sql.age >SHA256SUMS`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump.age ` + copyDB + ` /keys/a.txt`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 1, res.code, res.out)
 				require.Contains(t, res.out, "pg_restore failed: "+copyDB+" dropped, nothing restored")
@@ -439,7 +597,7 @@ sha256sum -- *.dump globals.sql >SHA256SUMS`,
 		{
 			name:    "restore refuses a database name that isn't a plain identifier",
 			setup:   `backup 2026-12-02`,
-			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump 'x; DROP DATABASE other_db'`,
+			command: `/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump.age 'x; DROP DATABASE other_db' /keys/a.txt`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 1, res.code, res.out)
 				require.Contains(t, res.out, "must be lowercase letters, digits and _")
@@ -479,7 +637,7 @@ func TestRestore_Drill_I(t *testing.T) {
 
 			res := run(t, r, "", `backup 2026-12-02
 docker exec -i pg psql -U "$POSTGRES_USER" -d other_db -v ON_ERROR_STOP=1 -c 'DROP DATABASE app_db WITH (FORCE)' >/dev/null`,
-				`/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump app_db_restore &&
+				`/src/restore.sh "$W"/backups/daily/2026-12-02/app_db.dump.age app_db_restore /keys/b.txt &&
 docker exec -i pg psql -U "$POSTGRES_USER" -d other_db -v ON_ERROR_STOP=1 -c 'ALTER DATABASE app_db_restore RENAME TO app_db'`, "")
 			require.Equal(t, 0, res.code, res.out)
 			code, out := r.RunRolesScript(t, nil)
@@ -528,8 +686,8 @@ psql() { docker exec -i pg psql -U "$POSTGRES_USER" -d other_db -v ON_ERROR_STOP
 psql 'DROP DATABASE app_db WITH (FORCE)'
 psql 'DROP ROLE app_migrator, app_service, app_readonly'`,
 				`D="$W"/backups/daily/2026-12-02
-docker exec -i pg psql -U "$POSTGRES_USER" -d postgres <"$D"/globals.sql >"$W"/globals.out 2>&1
-/src/restore.sh "$D"/app_db.dump app_db`,
+age -d -i /keys/a.txt "$D"/globals.sql.age | docker exec -i pg psql -U "$POSTGRES_USER" -d postgres >"$W"/globals.out 2>&1
+/src/restore.sh "$D"/app_db.dump.age app_db /keys/a.txt`,
 				`grep -c 'ERROR' "$W"/globals.out
 grep -o 'role "test" already exists' "$W"/globals.out`)
 			require.Equal(t, 0, res.code, res.out)
