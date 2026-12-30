@@ -37,7 +37,11 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
    `middleware.MaxBody(n)` again on itself: it rewraps the original body, replacing the engine's limit. `AccessLog`
    writes one `request` record (method, path, status, latency_ms, client_ip, bytes; `user_id` comes from the
    handler once auth has put the caller on the request context): warn with `cancelled=true` when the client went away (request context cancelled), else error
-   for a 5xx, info for the rest; a successful `/healthz` (the healthcheck's probe, every 10 s) writes none.
+   for a 5xx, info for the rest; a probe that passed (`/healthz`, `/readyz`: polled every few seconds) writes none.
+   `/healthz` is liveness (process + build version, nothing else); `/readyz` readiness: it pings the DB through
+   `Handlers.Ready` (required by `NewRouter`, main passes `server.DBReady(conn)`: a `SELECT 1` retried past dead idle
+   connections; one check at a time on its own ctx, its result shared for 1 s, the answer within 2 s) → 200 or a 503
+   `not_ready`, the cause in the log only (decision 0042). Both sit outside `/api`.
    `CORS(ALLOWED_ORIGINS)` is on the engine (not `/api`) so a browser preflight, an `OPTIONS` no route declares,
    gets its 204 / 403 instead of the 405: exactly one listed origin is echoed with credentials (never `*`), an
    unlisted one (empty, two `Origin` headers) gets no CORS header (its preflight a 403 on `source.header` `Origin`); empty list = off (development only), `none` = on with no
@@ -80,7 +84,7 @@ The whole API is JSON:API 1.1; keep it that way in a new slice.
 - **Media type** (`middleware.JSONAPIMediaType`, on `/api`): a request body must be
   `Content-Type: application/vnd.api+json` with no parameter but `profile` (else 415); an `Accept` that lists the
   JSON:API type only with other parameters is a 406. No extensions are supported. Every response has
-  `Vary: Accept`. `/healthz` sits outside `/api`.
+  `Vary: Accept`. `/healthz` and `/readyz` sit outside `/api`.
 - **Request documents** (`handlerutil.BindResource` → `DecodeResource`): `{"data": {"type", "id"?,
   "attributes"}}`; the attributes decode into the slice's `Request` and are validated with gin binding tags.
   A body over the route's limit → 413 (above); no `data` / not one object → 400; wrong `type` → 409; an `id` on a create (client-generated) → 403; on an

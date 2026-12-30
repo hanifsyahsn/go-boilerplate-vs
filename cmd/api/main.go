@@ -286,6 +286,8 @@ func main() {
 		DeleteNote: deletenotesvc.NewHandler(deletenotesvc.NewService(deletenotesvc.NewStore(conn))),
 
 		AdminUser: adminusersvc.NewHandler(adminusersvc.NewService(adminusersqlc.New(conn), adminusersvc.NewStore(conn))),
+		// GET /readyz (decision 0042): ready while the pool reaches the database.
+		Ready: server.DBReady(conn),
 	}
 
 	gin.SetMode(server.GinMode(conf.Environment))

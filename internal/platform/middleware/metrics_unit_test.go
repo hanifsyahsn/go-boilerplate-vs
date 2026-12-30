@@ -71,13 +71,16 @@ func TestMetrics_U(t *testing.T) {
 	}
 }
 
-func TestMetrics_HealthzNotCounted_U(t *testing.T) {
+func TestMetrics_ProbesNotCounted_U(t *testing.T) {
 	testCases := []struct {
 		name   string
+		path   string
 		status int
 	}{
-		{name: "a healthy /healthz is neither counted nor timed", status: http.StatusOK},
-		{name: "a failing /healthz isn't counted either (the healthcheck reports it, not the request metrics)", status: http.StatusServiceUnavailable},
+		{name: "a healthy /healthz is neither counted nor timed", path: healthzPath, status: http.StatusOK},
+		{name: "a failing /healthz isn't counted either (the healthcheck reports it, not the request metrics)", path: healthzPath, status: http.StatusServiceUnavailable},
+		{name: "a ready /readyz is neither counted nor timed", path: readyzPath, status: http.StatusOK},
+		{name: "a not-ready /readyz isn't counted either", path: readyzPath, status: http.StatusServiceUnavailable},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,21 +88,21 @@ func TestMetrics_HealthzNotCounted_U(t *testing.T) {
 			r := gin.New()
 			r.Use(Metrics())
 			inFlight := -1.0
-			r.GET(healthzPath, func(c *gin.Context) {
+			r.GET(tc.path, func(c *gin.Context) {
 				inFlight = testutil.ToFloat64(metrics.HTTPInFlight)
 				c.Status(tc.status)
 			})
 
-			counter := metrics.HTTPRequests.WithLabelValues(http.MethodGet, healthzPath, strconv.Itoa(tc.status))
+			counter := metrics.HTTPRequests.WithLabelValues(http.MethodGet, tc.path, strconv.Itoa(tc.status))
 			before := testutil.ToFloat64(counter)
-			samplesBefore := durationSamples(t, http.MethodGet, healthzPath)
+			samplesBefore := durationSamples(t, http.MethodGet, tc.path)
 
 			w := httptest.NewRecorder()
-			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, healthzPath, nil))
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
 
 			require.Equal(t, tc.status, w.Code, "the handler still ran")
 			require.InDelta(t, before, testutil.ToFloat64(counter), 0)
-			require.Equal(t, samplesBefore, durationSamples(t, http.MethodGet, healthzPath))
+			require.Equal(t, samplesBefore, durationSamples(t, http.MethodGet, tc.path))
 			require.InDelta(t, 0, inFlight, 0, "not counted in flight while it runs")
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -132,6 +133,7 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 		DeleteNote: deletenote.NewHandler(deletenote.NewService(deletenote.NewStore(db))),
 
 		AdminUser: adminuser.NewHandler(adminuser.NewService(adminusersqlc.New(db), adminuser.NewStore(db))),
+		Ready:     DBReady(db),
 	}
 
 	r, err := NewRouter("test-version", tokenMaker, middlewaresqlc.New(db), handlers,
@@ -917,4 +919,79 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 			tc.run(t, apiClient{t: t, router: router, mail: mail})
 		})
 	}
+}
+
+// TestRouter_Readyz_I: GET /readyz with main's check (DBReady) on a real Postgres, also after it ended the pool's
+// connections, and on a pool whose server doesn't answer (decision 0042).
+func TestRouter_Readyz_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	// Nothing listens on port 1: lib/pq's dial is refused at once.
+	unreachable, err := sql.Open("postgres", "postgres://nobody:x@127.0.0.1:1/nothing?sslmode=disable&connect_timeout=1")
+	require.NoError(t, err)
+	defer func() { _ = unreachable.Close() }()
+
+	testCases := []struct {
+		name      string
+		db        *sql.DB
+		staleIdle bool // Postgres ended the pool's idle connections first (a restart, pg_terminate_backend)
+		wantCode  int
+		wantJSON  string
+	}{
+		{name: "the database answers: 200 ready", db: testDB, wantCode: http.StatusOK,
+			wantJSON: `{"jsonapi":{"version":"1.1"},"meta":{"status":"ready"},"links":{"self":"/readyz"}}`},
+		{name: "after Postgres ended the pooled connections, the first probe is ready (a stale connection is retried)",
+			db: testDB, staleIdle: true, wantCode: http.StatusOK,
+			wantJSON: `{"jsonapi":{"version":"1.1"},"meta":{"status":"ready"},"links":{"self":"/readyz"}}`},
+		{name: "the database can't be reached: 503 not_ready, nothing about why", db: unreachable,
+			wantCode: http.StatusServiceUnavailable},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.staleIdle {
+				endPooledConnections(t, tc.db)
+			}
+			r, _, _ := newIntegrationRouter(t, tc.db)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+
+			require.Equal(t, tc.wantCode, w.Code, w.Body.String())
+			if tc.wantJSON != "" {
+				require.JSONEq(t, tc.wantJSON, w.Body.String())
+				return
+			}
+			require.Contains(t, w.Body.String(), `"code":"not_ready"`)
+			require.Contains(t, w.Body.String(), NotReadyMessage)
+			require.NotContains(t, w.Body.String(), "127.0.0.1")
+			require.NotContains(t, w.Body.String(), "refused")
+		})
+	}
+}
+
+// endPooledConnections leaves db's pool holding idle connections that Postgres has ended, as after a restart: it fills
+// the pool, then ends every other client backend of the database from one connection, which it then drops.
+func endPooledConnections(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	conns := make([]*sql.Conn, 0, 4)
+	for range 4 {
+		c, err := db.Conn(ctx)
+		require.NoError(t, err)
+		require.NoError(t, c.PingContext(ctx))
+		conns = append(conns, c)
+	}
+	for _, c := range conns {
+		require.NoError(t, c.Close()) // back to the pool, idle
+	}
+	killer, err := db.Conn(ctx)
+	require.NoError(t, err)
+	var ended int
+	require.NoError(t, killer.QueryRowContext(ctx, `SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+		WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'`).Scan(&ended))
+	require.Positive(t, ended, "the pool had idle connections to end")
+	// Drop the killer instead of returning it: the pool keeps only the ended ones.
+	_ = killer.Raw(func(any) error { return driver.ErrBadConn })
+	_ = killer.Close()
+	time.Sleep(100 * time.Millisecond) // let the backends exit
 }

@@ -209,6 +209,7 @@ drill; `internal/platform/backup` tests both scripts on real dumps.
 | Method | Path | Auth | Slice |
 |---|---|---|---|
 | GET | `/healthz` | – | router (liveness) |
+| GET | `/readyz` | – | router (readiness: the database answers, decision 0042) |
 | POST | `/api/auth/register` | – | `auth/register` |
 | POST | `/api/auth/login` | – | `auth/login` — step 1: the password; answers 202 `login-challenges` and emails a 6-digit code |
 | POST | `/api/auth/login-otp-verifications` | – | `auth/loginotpverification` — step 2: the code; sets the cookies, tokens also in `meta` |

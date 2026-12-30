@@ -44,7 +44,7 @@ func RequestID() gin.HandlerFunc {
 // (its context cancelled) is warn with cancelled=true whatever the status;
 // otherwise error level for a 5xx, info for the rest. Mount it after
 // RequestID (so the record carries request_id) and before the recovery (so it
-// sees a panic's 500). A successful /healthz is not logged (the healthcheck polls it).
+// sees a panic's 500). A probe that passed (/healthz, /readyz) is not logged: they are polled every few seconds.
 func AccessLog() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -54,9 +54,9 @@ func AccessLog() gin.HandlerFunc {
 
 		ctx := c.Request.Context()
 		status := c.Writer.Status()
-		if path == healthzPath && status < 300 {
-			// The healthcheck's probe every 10 s (decision 0022 item 10): a line a minute per container says nothing.
-			// A failed one is still logged.
+		if isProbe(path) && status < 300 {
+			// A probe polled every few seconds (decisions 0022 item 10, 0042): six lines a minute per container say
+			// nothing. A failed one is still logged.
 			return
 		}
 		args := []any{

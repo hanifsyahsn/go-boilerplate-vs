@@ -4,7 +4,7 @@ HTTP API of the boilerplate: local accounts (bcrypt passwords, ES256 JWTs with r
 tokens), a personal **notes** CRUD, and a small admin user directory. The whole API speaks
 **JSON:API 1.1** — request documents, content negotiation, query parameters and errors.
 
-- **Base path:** `/api` (plus the unauthenticated `GET /healthz`)
+- **Base path:** `/api` (plus the unauthenticated `GET /healthz` and `GET /readyz`)
 - **Host:** value of `SERVER_ADDRESS` (e.g. `http://localhost:8080`)
 - **Media type:** `application/vnd.api+json` for every request body and every response — see
   [Content negotiation](#content-negotiation).
@@ -21,6 +21,7 @@ tokens), a personal **notes** CRUD, and a small admin user directory. The whole 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | — | Liveness probe + build version |
+| `GET` | `/readyz` | — | Readiness probe: the database answers |
 | `POST` | `/api/auth/register` | — | [Create an account](#post-apiauthregister) (role `user`); the same `202` for a taken email |
 | `POST` | `/api/auth/login` | — | [Log in, step 1](#post-apiauthlogin): the password; emails a 6-digit code |
 | `POST` | `/api/auth/login-otp-verifications` | — | [Log in, step 2](#post-apiauthlogin-otp-verifications): the code; sets the auth cookies, returns the tokens |
@@ -70,7 +71,7 @@ Checked first on every `/api` route, before authentication.
 | `Accept`, when it lists `application/vnd.api+json`, must list it at least once **without** parameters other than `profile` (`Accept: */*`, `application/json` or no `Accept` at all are fine) | **406** `not_acceptable` |
 | No JSON:API extensions (`ext=…`) are supported | 415 / 406 |
 
-Every response carries `Vary: Accept`. `/healthz` sits outside `/api` and skips these checks.
+Every response carries `Vary: Accept`. `/healthz` and `/readyz` sit outside `/api` and skip these checks.
 
 ```json
 {
@@ -120,7 +121,7 @@ app) passes; `Origin: null` doesn't.
 
 ## Authentication
 
-Every endpoint except `/healthz` and `/api/auth/*` sits behind the access-token middleware. The
+Every endpoint except `/healthz`, `/readyz` and `/api/auth/*` sits behind the access-token middleware. The
 access token comes from [logging in](#post-apiauthlogin) (or [refreshing](#post-apiauthrefresh))
 and is sent one of two ways:
 
@@ -742,7 +743,7 @@ plus `included` and `meta` when there are any.
 - **Timestamps** are RFC 3339; resource timestamps are UTC (`2026-10-09T10:12:59.318351Z`).
 - **`included`** carries each related resource **once**, and never one that's also primary data.
 - A **create** is `201` with a `Location` header; a **delete** / **logout** is `204` with no body.
-- A response with no primary data (refresh, `/healthz`) is **meta-only**.
+- A response with no primary data (refresh, `/healthz`, `/readyz`) is **meta-only**.
 
 ### Error
 
@@ -792,7 +793,7 @@ curl -i "$BASE/api/notes/999" -H "Authorization: Bearer $TOKEN"
 
 ### Security headers
 
-**Every response** — success, error, `404` / `405`, a crash, a CORS preflight, `/healthz` — carries:
+**Every response** — success, error, `404` / `405`, a crash, a CORS preflight, `/healthz`, `/readyz` — carries:
 
 | Header | Value |
 | --- | --- |
@@ -928,6 +929,7 @@ The links keep the request's other parameters (filters, sort, fields) — follow
 | `unprocessable_entity` | 422 | A field failed validation / has the wrong JSON type |
 | `too_many_requests` | 429 | A rate limit (per IP, failed logins per email / per IP, sign-in codes sent / wrong codes per account, wrong current passwords, verification links); always with a `Retry-After` header (seconds) |
 | `internal_error` | 500 | Unexpected server error (`Something went wrong, please try again.`) — also a panic |
+| `not_ready` | 503 | `GET /readyz` only: the instance can't reach its database (`The service can't reach its database.`) → take it out of rotation, retry later |
 
 ---
 
@@ -1346,6 +1348,37 @@ curl "$BASE/healthz"
   "links": { "self": "/healthz" }
 }
 ```
+
+It checks nothing but the process: it stays `200` while the database is down (restarting the app wouldn't fix
+that). Ask `/readyz` whether the instance can serve.
+
+### `GET /readyz`
+
+Unauthenticated readiness probe, outside `/api` (no content negotiation, no rate limit): can this instance serve
+requests now? It runs a `SELECT 1` through the app's own pool and answers within 2 s. One check runs at a time and
+its result answers every probe for 1 s, so polling it often (or a flood of it) costs the database one query a
+second at most; a status can therefore be up to 1 s old. For a load balancer or an orchestrator taking an instance
+out of rotation, and for a person checking a host.
+
+```bash
+curl "$BASE/readyz"
+```
+
+**Response — `200 OK`**
+
+```json
+{
+  "jsonapi": { "version": "1.1" },
+  "meta": { "status": "ready" },
+  "links": { "self": "/readyz" }
+}
+```
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 503 | `not_ready` | The database can't be reached, or didn't answer within 2 s. Detail: "The service can't reach its database." Why is in the server log only. |
 
 ---
 

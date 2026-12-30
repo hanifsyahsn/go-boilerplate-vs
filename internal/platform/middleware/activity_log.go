@@ -86,21 +86,28 @@ const (
 	apiClientMaxRunes = 100 // config.MaxAPIClientNameLength refuses longer names
 )
 
-// healthzPath is the liveness probe, polled too often to be worth a row.
-const healthzPath = "/healthz"
+// The probes: polled every few seconds (compose's healthcheck, a load balancer), so they get no activity row, no count
+// in the request metrics and, when they pass, no access log line (decisions 0022 item 10, 0042).
+const (
+	healthzPath = "/healthz"
+	readyzPath  = "/readyz"
+)
+
+// isProbe reports whether path is one of the probes.
+func isProbe(path string) bool { return path == healthzPath || path == readyzPath }
 
 // ActivityLog hands every request (404 / 405 / panics included: it runs right
 // after AccessLog, outside recovery) to rec once it is answered. The caller
 // comes from the gin keys AccessTokenMiddleware sets, a machine caller from
 // the one APIKey sets. Values longer than
 // their column are cut to that many runes; latency and size clamp to int32.
-// /healthz isn't recorded. The request's code adds to its row through the
+// The probes (/healthz, /readyz) aren't recorded. The request's code adds to its row through the
 // ActivityNote left under ActivityNoteKey (NoteLoginIdentifier).
 func ActivityLog(rec ActivityRecorder) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		path := c.Request.URL.Path
-		if path == healthzPath {
+		if isProbe(path) {
 			c.Next()
 			return
 		}

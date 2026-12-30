@@ -70,7 +70,7 @@ func TestRequestID_U(t *testing.T) {
 	}
 }
 
-func TestAccessLog_Healthz_U(t *testing.T) {
+func TestAccessLog_Probes_U(t *testing.T) {
 	testCases := []struct {
 		name      string
 		path      string
@@ -81,6 +81,8 @@ func TestAccessLog_Healthz_U(t *testing.T) {
 			status: http.StatusOK, wantLines: 0},
 		{name: "a failing /healthz is still logged", path: "/healthz", status: http.StatusServiceUnavailable, wantLines: 1},
 		{name: "another path answering 200 is logged as always", path: "/healthzx", status: http.StatusOK, wantLines: 1},
+		{name: "a ready /readyz writes no line", path: "/readyz", status: http.StatusOK, wantLines: 0},
+		{name: "a not-ready /readyz is logged", path: "/readyz", status: http.StatusServiceUnavailable, wantLines: 1},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

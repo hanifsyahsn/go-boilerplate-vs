@@ -176,7 +176,8 @@ Windows".
   job's last alert still goes out; one 20 s deadline over both) → the DB pool closes (see *Logging*).
 - `internal/platform` — infrastructure: `config` (viper, `.env` optional), `logging` (`log/slog` setup: `New` /
   `Setup` / `Check` / `Fatal`, a handler adding `request_id`), `server` (`server.go` + `router.go` with the
-  `Handlers` and `Security` structs), `middleware` (`RequestID`, `SecurityHeaders`, `MaxBody`, `AccessLog`, `Metrics`, `ActivityLog`, `Recovery` (our own: no request header in a panic's log, decision 0040), `CORS`, `OriginGuard`, `JSONAPIMediaType`, `APIKey`,
+  `Handlers` and `Security` structs; `/healthz` = liveness, `/readyz` = readiness through the required
+  `Handlers.Ready`, decision 0042), `middleware` (`RequestID`, `SecurityHeaders`, `MaxBody`, `AccessLog`, `Metrics`, `ActivityLog`, `Recovery` (our own: no request header in a panic's log, decision 0040), `CORS`, `OriginGuard`, `JSONAPIMediaType`, `APIKey`,
   `RateLimitByIP`, `AccessTokenMiddleware`, `RequireRole`, its own sqlc for `GetAccessStatus` — user active + stored role + session live, decision 0041), `ratelimit`
   (token-bucket `Limiter` interface + in-memory `NewMemory` — see *Rate limits and the client IP*; `Observe` counts
   refusals), `metrics` (Prometheus collectors on their own registry, the `/metrics` listener — decision 0038,

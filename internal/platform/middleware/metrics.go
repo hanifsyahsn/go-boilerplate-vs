@@ -25,11 +25,12 @@ var knownMethods = map[string]bool{
 // metrics.HTTPDuration by method and route template, metrics.HTTPInFlight while it runs. It runs on the engine with
 // the access and activity logs, outside recovery, so a 404, a 405 and a panic's 500 are counted as answered.
 //
-// /healthz is not counted: compose's healthcheck polls it every 10 s (decision 0022 item 10), and those instant 200s
-// would dilute the error rate and the latency of a quiet service until its alerts could never fire.
+// The probes (/healthz, /readyz) are not counted: compose's healthcheck polls /healthz every 10 s (decision 0022 item
+// 10), a load balancer /readyz (0042), and those instant 200s would dilute the error rate and the latency of a quiet
+// service until its alerts could never fire.
 func Metrics() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.Request.URL.Path == healthzPath {
+		if isProbe(c.Request.URL.Path) {
 			c.Next()
 			return
 		}

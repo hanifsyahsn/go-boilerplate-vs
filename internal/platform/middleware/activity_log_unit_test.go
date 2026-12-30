@@ -119,6 +119,9 @@ func TestActivityLog_U(t *testing.T) {
 		{name: "healthz is not recorded", method: http.MethodGet, target: "/healthz", check: func(t *testing.T, got []Activity) {
 			require.Empty(t, got)
 		}},
+		{name: "readyz is not recorded either (a probe)", method: http.MethodGet, target: "/readyz", check: func(t *testing.T, got []Activity) {
+			require.Empty(t, got)
+		}},
 	}
 
 	for _, tc := range testCases {
@@ -147,6 +150,7 @@ func TestActivityLog_U(t *testing.T) {
 			}
 			r.GET("/api/long/*rest", handler)
 			r.GET("/healthz", handler)
+			r.GET("/readyz", handler)
 
 			req := httptest.NewRequest(tc.method, tc.target, nil)
 			req.RemoteAddr = "192.0.2.1:1234"

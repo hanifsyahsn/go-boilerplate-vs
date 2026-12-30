@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -472,6 +473,89 @@ func TestNewRouter_SecurityErrors_U(t *testing.T) {
 			require.Nil(t, r)
 		})
 	}
+	t.Run("no readiness check: refused, /readyz must never be missing or answer ready blind", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h := newMocks(ctrl).handlers()
+		h.Ready = nil
+		limit := ratelimit.NewMemory(ratelimit.Rate{Burst: 1, Per: time.Minute})
+		r, err := NewRouter("v", jwttoken.NewMockM(ctrl), middlewaresqlc.NewMockQuerier(ctrl), h,
+			Security{AuthIPLimit: limit, PublicIPLimit: limit})
+		require.ErrorContains(t, err, "Handlers.Ready is required")
+		require.Nil(t, r)
+	})
+}
+
+func TestNewRouter_Readyz_U(t *testing.T) {
+	cause := errors.New("dial tcp 10.0.0.9:5432: connect: connection refused")
+	testCases := []struct {
+		name     string
+		ready    func(ctx context.Context) error
+		wantCode int
+		wantBody string
+		wantLog  string // a substring of the log; "" = no error record
+	}{
+		{name: "the database answers: 200 ready", ready: func(context.Context) error { return nil },
+			wantCode: http.StatusOK, wantBody: `{"jsonapi":{"version":"1.1"},"meta":{"status":"ready"},"links":{"self":"/readyz"}}`},
+		{name: "the database doesn't answer: 503 not_ready, the cause in the log only", ready: func(context.Context) error { return cause },
+			wantCode: http.StatusServiceUnavailable, wantLog: "connection refused"},
+		{name: "the check is bounded: it gets a deadline of at most readyTimeout", ready: func(ctx context.Context) error {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > readyTimeout {
+				return errors.New("no deadline, or a longer one")
+			}
+			return nil
+		}, wantCode: http.StatusOK},
+		{name: "a check that runs into its deadline is a 503", ready: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}, wantCode: http.StatusServiceUnavailable, wantLog: "context deadline exceeded"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			l, err := logging.New(&buf, logging.FormatJSON, "debug")
+			require.NoError(t, err)
+			prev := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prev)
+
+			ctrl := gomock.NewController(t)
+			h := newMocks(ctrl).handlers()
+			h.Ready = tc.ready
+			limit := ratelimit.NewMemory(ratelimit.Rate{Burst: 10, Per: time.Minute})
+			r, err := NewRouter("v", jwttoken.NewMockM(ctrl), middlewaresqlc.NewMockQuerier(ctrl), h,
+				Security{AuthIPLimit: limit, PublicIPLimit: limit})
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithTimeout(context.Background(), readyTimeout+3*time.Second)
+			defer cancel()
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil).WithContext(ctx))
+
+			require.Equal(t, tc.wantCode, w.Code)
+			require.NotEmpty(t, w.Header().Get("X-Request-ID"))
+			require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+			if tc.wantBody != "" {
+				require.JSONEq(t, tc.wantBody, w.Body.String())
+			}
+			if tc.wantCode == http.StatusServiceUnavailable {
+				var doc struct {
+					Errors []struct{ Status, Code, Detail string } `json:"errors"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &doc))
+				require.Len(t, doc.Errors, 1)
+				require.Equal(t, "503", doc.Errors[0].Status)
+				require.Equal(t, "not_ready", doc.Errors[0].Code)
+				require.Equal(t, NotReadyMessage, doc.Errors[0].Detail)
+				require.NotContains(t, w.Body.String(), "10.0.0.9", "the cause never reaches the client")
+				require.NotContains(t, w.Body.String(), "deadline")
+				require.Contains(t, buf.String(), `"msg":"request failed"`)
+				require.Contains(t, buf.String(), tc.wantLog)
+			} else {
+				require.NotContains(t, buf.String(), `"level":"ERROR"`)
+			}
+		})
+	}
 }
 
 type mocks struct {
@@ -544,6 +628,7 @@ func (m *mocks) handlers() Handlers {
 		UpdateNote:               m.update,
 		DeleteNote:               m.delete,
 		AdminUser:                m.adminUser,
+		Ready:                    func(context.Context) error { return nil },
 	}
 }
 

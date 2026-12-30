@@ -72,7 +72,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   the login service through `middleware.NoteLoginIdentifier(ctx, folded)` on the `*ActivityNote` that `ActivityLog`
   leaves under `ActivityNoteKey`; `''` = none, never the email). **No body or query
   string** (they can hold passwords and tokens). `middleware.ActivityLog` runs on the engine right after
-  `AccessLog`, outside recovery (404 / 405 / panics recorded too), skips `/healthz`, cuts values to the column
+  `AccessLog`, outside recovery (404 / 405 / panics recorded too), skips the probes (`/healthz`, `/readyz`), cuts values to the column
   sizes in runes.
 - `activitylog.Recorder`: `Record` never blocks (a 4096 queue; full → dropped, counted, logged as `activity log:
   queue full, rows dropped` at the next write); `Run` (in main's background group) writes batches of 200 or every
@@ -127,8 +127,9 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
 Decision 0038. `internal/platform/metrics` holds every collector on its own `Registry` (never Prometheus' default
 one); `GET /metrics` is served only on `METRICS_ADDRESS` (a listener of its own, 127.0.0.1 in compose, no auth).
 
-- `/healthz` is not counted (compose's healthcheck polls it every 10 s; decision 0022 item 10): its instant 200s would
-  dilute a quiet service's error rate and p95 below the alert thresholds. A new probe endpoint is skipped the same way.
+- The probes are not counted (`middleware.isProbe`: `/healthz`, polled by compose's healthcheck every 10 s, decision
+  0022 item 10; `/readyz`, decision 0042): their instant 200s would dilute a quiet service's error rate and p95 below
+  the alert thresholds. A new probe endpoint joins `isProbe` (activity log, metrics and access log skip it alike).
 - **A label takes a bounded set of values only**: a route template (`c.FullPath()`, `unmatched` when none), a
   method, a status, a limiter / rule / table / reason name from a constant. Never a user id, email, IP, path,
   request id or error text — each value is a series forever, and the port has no auth. A per-user question goes to

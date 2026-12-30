@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	adminuser "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/admin/user"
@@ -33,6 +36,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/handlerutil"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
 )
 
@@ -64,7 +68,40 @@ type Handlers struct {
 	DeleteNote deletenote.H
 
 	AdminUser adminuser.H
+
+	// Ready is GET /readyz's check (decision 0042): nil when the service can serve, the reason when it can't. main
+	// passes a SELECT 1 through the DB pool (DBReady). It runs one at a time, on its own context bounded by
+	// readyTimeout, its result shared for readyCacheTTL (readiness). Required.
+	Ready func(ctx context.Context) error
 }
+
+// readyTimeout bounds GET /readyz's check and its answer: a probe that hangs on a database that stopped answering is
+// as useless as one that fails, and a load balancer's probe gives up after a few seconds anyway.
+const readyTimeout = 2 * time.Second
+
+// DBReady is main's Handlers.Ready: a SELECT 1 through the pool, tried once more for every connection that was idle
+// when it started. Not db.PingContext, and not one try: after Postgres restarted, every idle connection in the pool
+// is dead. database/sql retries a dead one only when the driver says driver.ErrBadConn, which lib/pq doesn't for a
+// reset socket (a *net.OpError; it only marks the connection bad, so the pool drops it after the call), and never
+// for a ping. One try would answer not-ready once per dead connection while the database is back; each failed try
+// here drops one, and the last one dials a new connection. ctx bounds them all.
+func DBReady(db *sql.DB) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		var err error
+		for range db.Stats().Idle + 1 {
+			if _, err = db.ExecContext(ctx, "SELECT 1"); err == nil || ctx.Err() != nil {
+				return err
+			}
+		}
+		return err
+	}
+}
+
+// CodeNotReady is GET /readyz's 503: the service is up but can't serve (its database can't be reached).
+var CodeNotReady = apperror.NewCode("not_ready", http.StatusServiceUnavailable)
+
+// NotReadyMessage is the 503's detail; the cause goes to the log only.
+const NotReadyMessage = "The service can't reach its database."
 
 // Security is the router's base protection, wired in cmd/api/main.go.
 type Security struct {
@@ -133,17 +170,21 @@ func GinMode(environment string) string {
 // 405.
 //
 // There's also an unauthenticated GET /healthz liveness probe that reports the build
-// version. Unknown routes (404, a trailing "/" included: never redirected), a
+// version, and GET /readyz, the readiness probe: 200 while Handlers.Ready passes (the
+// database answers), else a JSON:API 503 not_ready (decision 0042). Unknown routes (404, a trailing "/" included: never redirected), a
 // wrong method (405) and a panic (500) answer with JSON:API errors too.
 //
 // It fails on a Security it can't apply: a TrustedProxies entry gin rejects,
-// no AuthIPLimit / PublicIPLimit, or a negative MaxBodyBytes.
+// no AuthIPLimit / PublicIPLimit, a negative MaxBodyBytes, or no Handlers.Ready.
 func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.AccessStatusReader, h Handlers, sec Security) (*gin.Engine, error) {
 	if isNil(sec.AuthIPLimit) {
 		return nil, errors.New("server.NewRouter(): Security.AuthIPLimit is required")
 	}
 	if isNil(sec.PublicIPLimit) {
 		return nil, errors.New("server.NewRouter(): Security.PublicIPLimit is required")
+	}
+	if h.Ready == nil {
+		return nil, errors.New("server.NewRouter(): Handlers.Ready is required")
 	}
 
 	maxBody := sec.MaxBodyBytes
@@ -189,6 +230,19 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 
 	r.GET("/healthz", func(c *gin.Context) {
 		jsonapi.WriteMeta(c.Writer, c.Request, http.StatusOK, gin.H{"status": "up", "version": version})
+	})
+	ready := newReadiness(h.Ready)
+	r.GET("/readyz", func(c *gin.Context) {
+		ctx := handlerutil.RequestContext(c)
+		// The answer comes within readyTimeout whatever the check does (it may hang: readiness).
+		waitCtx, cancel := context.WithTimeout(ctx, readyTimeout)
+		defer cancel()
+		if err := ready.ready(waitCtx); err != nil {
+			jsonapi.WriteErrorsContext(ctx, c.Writer, apperror.New(CodeNotReady, NotReadyMessage,
+				fmt.Errorf("readyz: %w", err)))
+			return
+		}
+		jsonapi.WriteMeta(c.Writer, c.Request, http.StatusOK, gin.H{"status": "ready"})
 	})
 
 	// The origin guard first: a cross-site write is refused before anything
