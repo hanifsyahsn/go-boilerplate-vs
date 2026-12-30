@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/securityalert/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
@@ -20,6 +19,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 // recordingNotifier keeps the alerts it is given.

@@ -7,8 +7,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/golang/mock/gomock"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
+	"go.uber.org/mock/gomock"
 )
 
 // FoldingQuerier is the auth-shared mock with FoldEmail answering like

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/google/uuid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/loginotpresend/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
@@ -24,6 +23,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 // stubLimiter records what the service asks of the send budget.

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/login/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/authsharedtest"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
@@ -16,6 +15,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 	"golang.org/x/crypto/bcrypt"
 )
 

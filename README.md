@@ -46,8 +46,10 @@ Check again afterwards: the setting must be the new value.
 Another port: change it in `DB_SOURCE` (`.env`) and `DB_MIGRATE_SOURCE` (`.env.db`). Another container name:
 `make db_roles DB_CONTAINER=<name>`.
 
-Tooling on PATH: `go`, `sqlc`, `migrate` (golang-migrate CLI), `mockgen` (`github.com/golang/mock`), `openssl`,
+Tooling on PATH: `go`, `sqlc`, `migrate` (golang-migrate CLI), `openssl`,
 `staticcheck` + `golangci-lint` (`make lint_install`), and Docker (for Postgres and the integration tests).
+Mocks come from `go tool mockgen` (go.uber.org/mock, pinned in `go.mod`; `make mock SOURCE=… DESTINATION=… PKG_NAME=…`),
+so no `mockgen` needs installing.
 
 **After coding, always run `make check`** — gofmt, go vet, staticcheck + golangci-lint, then the full test suite.
 It must pass before you commit or open a PR (`make fmt` fixes formatting; `make check_short` skips the

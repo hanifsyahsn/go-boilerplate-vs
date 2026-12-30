@@ -46,8 +46,10 @@ SOURCE ?= .
 DESTINATION ?= .
 PKG_NAME ?= .
 
+# mockgen is go.uber.org/mock's, pinned as a tool in go.mod (decision 0043): `go tool` runs the version that matches the
+# gomock library the tests import, never whatever mockgen is on PATH.
 mock:
-	mockgen -source=$(SOURCE) -destination=$(DESTINATION) -package=$(PKG_NAME)
+	go tool mockgen -source=$(SOURCE) -destination=$(DESTINATION) -package=$(PKG_NAME)
 
 sqlc:
 	sqlc generate

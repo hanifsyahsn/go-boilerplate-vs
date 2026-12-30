@@ -108,7 +108,7 @@ back. `make check_short` (unit tests only) is for iterating; it doesn't replace 
 
 ## Commands
 
-Tooling on PATH: `go`, `sqlc`, `migrate` (golang-migrate CLI), `mockgen` (github.com/golang/mock), `openssl`,
+Tooling on PATH: `go`, `sqlc`, `migrate` (golang-migrate CLI), `openssl`,
 `staticcheck` + `golangci-lint` (`make lint_install`, pinned versions in the Makefile),
 and a running Docker engine for integration tests (testcontainers). For `make sec` also `gosec`, `govulncheck`,
 `gitleaks` (`make sec_install`, pinned versions in the Makefile), Docker (trivy runs from the pinned `TRIVY_IMAGE`)
@@ -294,7 +294,9 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   migrator, one connection per role; `SetupSharedPostgres` for a database from before the script, decision 0032).
   A test of the migrations themselves uses `testhelper.SetupEmptyDB` (a container no migration has touched;
   `TestMigrations_RoundTrip_I`).
-- Mocks are committed; regenerate after changing an interface.
+- Mocks are committed; regenerate after changing an interface, with `make mock …` = `go tool mockgen`
+  (go.uber.org/mock, pinned as a tool in go.mod with the `gomock` library it matches — never a `mockgen` from PATH;
+  decision 0043).
 
 ## Gotchas
 

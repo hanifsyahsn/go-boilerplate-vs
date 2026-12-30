@@ -49,6 +49,7 @@ discussion, open points marked in the file.
 | [0040](0040-no-secret-in-a-log.md) | No request secret and no email body in a log: the router recovers with its own `middleware.Recovery` (one `panic recovered` record, no request header — gin's dumps the cookies in debug mode and on a broken pipe), the development mailer never logs a body | built |
 | [0041](0041-role-from-the-database.md) | Authorization reads the stored role: `AccessTokenMiddleware` takes `user_role` from `GetAccessStatus` (the row it already reads on every request), never from the token's `role` claim — a demoted admin loses `/api/admin` at once | built |
 | [0042](0042-readiness-probe.md) | A readiness probe: `GET /readyz` runs a `SELECT 1` through the app's pool (one check at a time, 1 s cache, answer within 2 s, dead idle connections retried): `200` ready or a JSON:API `503` `not_ready`, the cause in the log only; `NewRouter` requires the check; `/healthz` stays liveness only; both are probes (no activity row, no metric, an access log line only on failure) | built |
+| [0043](0043-uber-mock.md) | Mocks from `go.uber.org/mock` (golang/mock is archived); mockgen pinned as a `go.mod` tool (`go tool mockgen`, `make mock`), every mock regenerated | built |
 
 The list of derivatives, where each decision came from and the adoption tracker are kept out of this public repo,
 in a gitignored `DERIVATIVES.local.md` next to this file on the maintainer's machine.
