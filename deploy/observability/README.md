@@ -19,6 +19,8 @@ service containers ──/metrics (internal_network)──► Prometheus ──�
 | `.env.example` | copy to `.env`: Grafana's admin password, the two host ports, retention |
 | `secrets.sh` | makes `secrets/` once per host: Prometheus' password and its bcrypt hash (gitignored) |
 | `login_test.sh` | `make obs_check`'s end-to-end check of that login |
+| `socket-proxy/haproxy.cfg.template` | the socket proxy's allow list: only the five Docker API reads Alloy makes |
+| `socket_proxy_test.sh` | `make obs_check`'s end-to-end check of that list, Alloy → Loki through it included |
 | `prometheus/prometheus.yml` | scrape jobs: `app` (from `targets/`), the stack itself |
 | `prometheus/targets/<service>.yml` | one file per service: its containers' `name:METRICS_PORT` and its `service` label |
 | `prometheus/rules/app.yml` | the example alert rules |
@@ -101,7 +103,10 @@ and one that stays quiet), `make obs_check`, then `docker compose restart promet
   image is pinned by digest with the same pin as the Makefile's, and `login_test.sh` runs Prometheus and Grafana on a
   throwaway network with a throwaway `secrets/`: no login and a wrong password get `401`, the right one `200`,
   Prometheus scrapes itself with the password file, Grafana's Prometheus data source is healthy, and a second
-  `secrets.sh` is refused without touching the files.
+  `secrets.sh` is refused without touching the files; `socket_proxy_test.sh` runs the proxy over the real Docker
+  socket: Alloy's five requests pass, a container's files (`/archive`, `/export`), its stdin (`/attach/ws`), every
+  other section and every write get `403` (also encoded or with `/../`), and Alloy gets a container's line into Loki
+  through it.
 - `go test ./internal/platform/metrics/`: the dashboard and the rules read only metrics a service serves, every
   metric the code declares has a panel, every rule has a test.
 
@@ -109,16 +114,19 @@ and one that stays quiet), `make obs_check`, then `docker compose restart promet
 
 Pick the new release, `docker pull <image>:<tag>`, take its digest (`docker image inspect -f '{{index .RepoDigests
 0}}'`), put tag + digest in `docker-compose.yml` **and** in the Makefile's `OBS_*_IMAGE` (Prometheus, Loki, Alloy,
-Grafana; htpasswd's image is pinned in `secrets.sh`),
-`make obs_check`, read the release notes for config changes (Loki and Alloy rename settings between minors), then
+Grafana, the socket proxy; htpasswd's image is pinned in `secrets.sh`),
+`make obs_check`, read the release notes for config changes (Loki and Alloy rename settings between minors; an
+Alloy that needs another Docker API request fails `socket_proxy_test.sh` — add that one request to
+`socket-proxy/haproxy.cfg.template`, never a whole section), then
 `docker compose up -d` on the host. One image per change, so a broken one is easy to roll back (the old pin).
 
 ## Security
 
-- **Alloy reads every secret on the host.** The proxy lets it GET anything under `/containers`: a container's details
-  carry its environment (`DB_SOURCE`, passwords, tokens) and `/containers/{id}/archive` its files (the EC keys). That
-  is the price of reading the logs through the Docker API; the proxy still refuses every write (no `exec`, no new
-  container, no image), so a compromised Alloy can read but not take the host. Alloy publishes no port, runs as a
+- **Alloy reads every container's environment.** The proxy allows only the five reads Alloy makes
+  (`socket-proxy/haproxy.cfg.template`), but one of them, a container's details, carries its environment
+  (`DB_SOURCE`, passwords, tokens): that is the price of reading the logs through the Docker API. A container's
+  files (`/archive`, `/export`, so the EC keys), its stdin (`/attach/ws`) and every write are refused, so a
+  compromised Alloy can read those values but not the files, and can't take the host. Alloy publishes no port, runs as a
   non-root user with a read-only filesystem, and only its own `socket_proxy` network (internal, no way out) reaches
   the proxy.
 - **Prometheus sits on `internal_network`** to reach the services' metrics ports by name: every container on that

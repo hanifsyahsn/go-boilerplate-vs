@@ -1,6 +1,6 @@
 // Alloy of the observability stack (decision 0038 item 3): every container's log on this host → Loki.
-// Containers come from the Docker API through docker-socket-proxy (read-only: GET on containers and networks, plus
-// ping / version), never from the socket itself.
+// Containers come from the Docker API through docker-socket-proxy, which allows only the five reads this config makes
+// (socket-proxy/haproxy.cfg.template), never from the socket itself.
 
 discovery.docker "containers" {
 	host             = "tcp://docker-socket-proxy:2375"

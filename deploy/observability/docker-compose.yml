@@ -5,8 +5,8 @@
 #   Loki        keeps the containers' logs 90 days.
 #   Alloy       reads every container's log through docker-socket-proxy and pushes it to Loki.
 #   docker-socket-proxy
-#               the only container with the Docker socket, read-only, and only GET /containers and /networks:
-#               Alloy never holds the socket (it would be root on the host).
+#               the only container with the Docker socket, read-only, and only the five reads Alloy makes
+#               (socket-proxy/haproxy.cfg.template): Alloy never holds the socket (it would be root on the host).
 #   Grafana     the dashboard (grafana/dashboards/) over both, with the alert rules shown under Alerting.
 #
 # Every published port binds 127.0.0.1 (decision 0022 item 8): Grafana and Prometheus are reached through an SSH
@@ -73,21 +73,15 @@ services:
     image: tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
     container_name: observability_docker_socket_proxy
     restart: unless-stopped
-    environment:
-      # Only what Alloy reads: the container list, a container's details and its logs, and the network list
-      # (its discovery labels the containers with their networks). Every write (POST) and every other section
-      # (images, volumes, exec, Swarm secrets, ...) is refused with a 403. CONTAINERS=1 still allows every GET
-      # under /containers: a container's details hold its environment (DB_SOURCE, passwords, tokens) and
-      # /containers/{id}/archive reads its files. So Alloy is a reader of every secret on the host: it publishes
-      # no port, and only this network reaches the proxy (README.md *Security*).
-      CONTAINERS: "1"
-      NETWORKS: "1"
-      PING: "1"
-      VERSION: "1"
-      EVENTS: "0"
-      POST: "0"
+    # Our own haproxy config over the image's (decision 0038 item 3, amended 2026-12-31): it allows exactly what Alloy
+    # reads, HEAD /_ping, GET /containers/json, GET /containers/<id>/json and /logs, GET /networks, and refuses the
+    # rest with a 403, every write included. The image's switches (CONTAINERS=1, ...) are not read: CONTAINERS=1 would
+    # also open /containers/<id>/archive (its files), /export and /attach/ws. A container's details still hold its
+    # environment (DB_SOURCE, passwords, tokens), so Alloy remains a reader of those: it publishes no port, and only
+    # this network reaches the proxy (README.md *Security*). socket_proxy_test.sh (make obs_check) proves the list.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./socket-proxy/haproxy.cfg.template:/usr/local/etc/haproxy/haproxy.cfg.template:ro
     security_opt: ["no-new-privileges:true"]
     read_only: true
     tmpfs:

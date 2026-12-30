@@ -1,0 +1,57 @@
+# haproxy config of the stack's docker-socket-proxy (decision 0038 item 3, amended 2026-12-31), mounted over the image's
+# own template: the image's entrypoint puts ${BIND_CONFIG} in and starts haproxy on the result.
+#
+# The image's switches (CONTAINERS=1, ...) open a whole section: CONTAINERS=1 allows every GET under /containers, so
+# also /archive (a container's files), /export (its whole filesystem) and /attach/ws (a websocket to its stdin). This
+# file allows exactly the requests Alloy makes and nothing else; the switches are not read. Measured on Alloy 1.23
+# (discovery.docker + loki.source.docker): HEAD /_ping, GET /containers/json, GET /containers/<id>/json, GET
+# /containers/<id>/logs, GET /networks. An Alloy upgrade that needs another request shows up in socket_proxy_test.sh
+# (Alloy's own logs reach Loki through this file) and in Alloy's errors, never as a silently opened section.
+#
+# Patterns are matched on the raw (not decoded) path and none admits a %, so an encoded / can't hide a segment; ids
+# start with a letter or digit, as Docker's do, so a /../ segment can't stand for one. Only GET and HEAD pass, so
+# nothing here can write.
+
+global
+    log stdout format raw daemon "${LOG_LEVEL}"
+    pidfile /run/haproxy.pid
+    maxconn 4000
+
+defaults
+    mode http
+    log global
+    option httplog
+    option dontlognull
+    option http-server-close
+    retries 3
+    timeout http-request 10s
+    timeout queue 1m
+    timeout connect 10s
+    timeout client 10m
+    timeout server 10m
+    timeout http-keep-alive 10s
+    maxconn 3000
+
+    errorfile 400 /usr/local/etc/haproxy/errors/400.http
+    errorfile 403 /usr/local/etc/haproxy/errors/403.http
+    errorfile 408 /usr/local/etc/haproxy/errors/408.http
+    errorfile 500 /usr/local/etc/haproxy/errors/500.http
+    errorfile 502 /usr/local/etc/haproxy/errors/502.http
+    errorfile 503 /usr/local/etc/haproxy/errors/503.http
+    errorfile 504 /usr/local/etc/haproxy/errors/504.http
+
+backend dockerbackend
+    server dockersocket "${SOCKET_PATH}"
+
+frontend dockerfrontend
+    bind ${BIND_CONFIG}
+
+    http-request deny unless { method GET HEAD }
+
+    http-request allow if { path -m reg '^(/v[0-9]+[.][0-9]+)?/_ping$' }
+    http-request allow if { path -m reg '^(/v[0-9]+[.][0-9]+)?/containers/json$' }
+    http-request allow if { path -m reg '^(/v[0-9]+[.][0-9]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/(json|logs)$' }
+    http-request allow if { path -m reg '^(/v[0-9]+[.][0-9]+)?/networks$' }
+    http-request deny
+
+    default_backend dockerbackend

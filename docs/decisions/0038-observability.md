@@ -1,7 +1,8 @@
 # 0038 — Observability: Prometheus metrics, logs and dashboards on the host
 
 Status: built (2026-12-29) — items 1 (the app's metrics), 2 (auth counters) and 3 (the host stack); amended
-2026-12-30: Prometheus asks for a login (item 3)
+2026-12-30: Prometheus asks for a login (item 3); amended 2026-12-31: the socket proxy allows only Alloy's
+requests (item 3)
 
 A service told us what happened only through its logs (`log/slog`, JSON in production) and the ops alerts (0011):
 nothing showed a trend (requests per route, latency, the DB pool filling up, a rate limit refusing more and more), and
@@ -63,9 +64,15 @@ metrics, one place to read its logs, and one dashboard.
    - **Loki** (single process, filesystem) keeps 90 days (compactor retention), answers a query over all of them
      (`max_query_length` past its 30-day default), and refuses lines older than 7 days at ingestion.
    - **Alloy** (as its image's user 473) follows every container's log through **docker-socket-proxy**, the only
-     container with the socket, mounted read-only and allowing GET on containers and networks only (POST and every
-     other section refused), on a network of its own with no way out. A GET on containers includes their
-     environment and files, so Alloy is treated as a reader of every secret on the host (it can read, not write). Labels: `container`, `compose_project`,
+     container with the socket, mounted read-only, on a network of its own with no way out. **The proxy allows
+     exactly Alloy's requests** (amended 2026-12-31): our own `socket-proxy/haproxy.cfg.template` over the image's,
+     HEAD / GET `/_ping`, GET `/containers/json`, `/containers/<id>/json`, `/containers/<id>/logs`, `/networks`,
+     matched on the raw path, ids starting with a letter or digit, GET / HEAD only; everything else 403. The image's
+     switches would have opened all of `/containers` with `CONTAINERS=1`: `/archive` (a container's files, the EC
+     keys), `/export`, `/attach/ws` (its stdin). A container's details still carry its environment, so Alloy is
+     treated as a reader of every container's env values (not its files; it can't write). `make obs_check` proves
+     it (`socket_proxy_test.sh`: the five pass, every other request it tries, encoded and `/../` forms included, gets 403, a refused
+     stop left the container running, Alloy's line reaches Loki through the proxy). Labels: `container`, `compose_project`,
      `compose_service`, and `level` from a JSON line; `request_id` / `user_id` stay in the line.
    - **Grafana** with the two data sources and the *Service overview* dashboard provisioned read-only (sign-up and
      anonymous access off, no update checks); admin password from the stack's `.env`, first start only.
