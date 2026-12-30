@@ -53,7 +53,7 @@ tests:
           - exp_labels: {severity: warning, service: bad}
             exp_annotations:
               summary: "bad: 10% of requests answered 5xx"
-              description: "More than 5% of the answers were 5xx for 10 minutes; the logs (level ERROR, `request failed`) say why."
+              description: "More than 5% of the answers were 5xx for 10 minutes; the logs (level ERROR, `request failed` or `panic recovered`) say why."
 
   - name: AppSlowRequests fires when p95 stays above 1 s, and not when requests are fast
     interval: 1m

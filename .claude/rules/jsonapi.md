@@ -20,7 +20,10 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
 ### Request flow
 
 0. Every route (404 / 405 / panic included) runs `RequestID` → `SecurityHeaders` → `MaxBody` → `AccessLog` →
-   `Metrics` (decision 0038, see logging.md *Metrics*) → `ActivityLog` (see logging.md) → recovery → `CORS`; the engine trusts only
+   `Metrics` (decision 0038, see logging.md *Metrics*) → `ActivityLog` (see logging.md) → `Recovery` (ours, never gin's:
+   gin's dumps the request headers — the session cookies — in debug mode and on a broken pipe; one `panic recovered`
+   record with the stack, the panic hook, the JSON:API 500 unless the response started; a client that hung up is a
+   warning, decision 0040) → `CORS`; the engine trusts only
    `TRUSTED_PROXIES` for the client IP (see auth.md *Rate limits and the client IP*). `RequestID` keeps an
    incoming `X-Request-ID` matching `^[A-Za-z0-9._:-]{1,128}$`, else makes a UUID, and sets it on the response
    header (before the handlers), in the gin context (`requestid.Key`) and in the request context.

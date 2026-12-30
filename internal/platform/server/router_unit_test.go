@@ -1,14 +1,17 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,6 +39,7 @@ import (
 	sessionlist "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/list"
 	sessionrevoke "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/revoke"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	middlewaresqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware/sqlc"
@@ -572,6 +576,65 @@ func TestNewRouter_PanicHook_U(t *testing.T) {
 			rep := <-got
 			require.Equal(t, "boom", rep.recovered)
 			require.Equal(t, "req-42", rep.requestID)
+		})
+	}
+}
+
+// TestNewRouter_PanicLogsNoRequestHeaders_U: in debug mode (ENVIRONMENT=development), where gin's own recovery dumps
+// the request's headers, a panic's records hold none of them: not the session cookies, not the bearer token.
+func TestNewRouter_PanicLogsNoRequestHeaders_U(t *testing.T) {
+	testCases := []struct {
+		name     string
+		mode     string
+		panicked any
+		wantCode int
+		wantMsg  string
+	}{
+		{name: "debug mode: neither the log nor gin's error writer holds a header", mode: gin.DebugMode,
+			panicked: "boom", wantCode: http.StatusInternalServerError, wantMsg: "panic recovered"},
+		{name: "release mode: the same", mode: gin.ReleaseMode,
+			panicked: "boom", wantCode: http.StatusInternalServerError, wantMsg: "panic recovered"},
+		{name: "release mode, a broken pipe (gin dumps the headers there in any mode): the same", mode: gin.ReleaseMode,
+			panicked: fmt.Errorf("write: %w", syscall.EPIPE), wantCode: http.StatusOK, wantMsg: "request: client connection closed"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(tc.mode)
+			defer gin.SetMode(gin.TestMode)
+			var ginOut bytes.Buffer
+			prevErr, prevOut := gin.DefaultErrorWriter, gin.DefaultWriter
+			gin.DefaultErrorWriter, gin.DefaultWriter = &ginOut, io.Discard
+			defer func() { gin.DefaultErrorWriter, gin.DefaultWriter = prevErr, prevOut }()
+			var logOut bytes.Buffer
+			l, err := logging.New(&logOut, logging.FormatJSON, "debug")
+			require.NoError(t, err)
+			prevLog := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prevLog)
+
+			ctrl := gomock.NewController(t)
+			h := newMocks(ctrl)
+			h.register.EXPECT().Register(gomock.Any()).Do(func(*gin.Context) { panic(tc.panicked) })
+			r, err := NewRouter("v", jwttoken.NewMockM(ctrl), middlewaresqlc.NewMockQuerier(ctrl), h.handlers(), Security{
+				AuthIPLimit:   ratelimit.NewMemory(ratelimit.Rate{Burst: 10, Per: time.Minute}),
+				PublicIPLimit: ratelimit.NewMemory(ratelimit.Rate{Burst: 10, Per: time.Minute}),
+			})
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/register", nil)
+			req.Header.Set("Cookie", "app-access-token=secret-access; app-refresh-token=secret-refresh")
+			req.Header.Set("Authorization", "Bearer secret-bearer")
+			req.Header.Set("X-API-Key", "secret-api-key-0123456789abcdef0123")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+
+			require.Equal(t, tc.wantCode, w.Code)
+			require.Contains(t, logOut.String(), `"msg":"`+tc.wantMsg+`"`)
+			for _, out := range []string{ginOut.String(), logOut.String()} {
+				for _, secret := range []string{"secret-access", "secret-refresh", "secret-bearer", "secret-api-key", "Cookie:"} {
+					require.NotContains(t, out, secret)
+				}
+			}
 		})
 	}
 }

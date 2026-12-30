@@ -33,9 +33,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/handlerutil"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 )
 
 // Handlers is every feature slice's handler, wired in cmd/api/main.go. A new
@@ -172,12 +170,9 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 		// Outside recovery, so a panic is recorded as the 500 it became.
 		r.Use(middleware.ActivityLog(sec.ActivityRecorder))
 	}
-	r.Use(gin.CustomRecovery(func(c *gin.Context, recovered any) {
-		jsonapi.WriteError(c.Writer, apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(),
-			fmt.Errorf("panic: %v", recovered))
-		utility.ReportPanic(handlerutil.RequestContext(c), recovered)
-		c.Abort()
-	}), middleware.CORS(sec.AllowedOrigins))
+	// Our own recovery, not gin's: gin's prints the request's headers (the session cookies) in debug mode and on a
+	// broken connection.
+	r.Use(middleware.Recovery(), middleware.CORS(sec.AllowedOrigins))
 	r.HandleMethodNotAllowed = true
 	// gin answers a path with an extra or missing "/" with a bare 301 / 307
 	// written before any middleware runs: no security headers, no request id,

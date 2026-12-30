@@ -11,6 +11,22 @@ rules:
       and SetTrustedProxies from TRUSTED_PROXIES.
     pattern: gin.Default(...)
 
+  - id: no-gin-recovery
+    languages: [go]
+    severity: ERROR
+    message: >-
+      gin's recovery prints the request's headers (the session cookies, X-API-Key) in
+      debug mode and on a broken connection in any mode. Use middleware.Recovery()
+      (decision 0040).
+    paths:
+      exclude:
+        - "*_test.go"
+    pattern-either:
+      - pattern: gin.Recovery(...)
+      - pattern: gin.RecoveryWithWriter(...)
+      - pattern: gin.CustomRecovery(...)
+      - pattern: gin.CustomRecoveryWithWriter(...)
+
   - id: no-without-cancel-on-gin-context
     languages: [go]
     severity: ERROR
