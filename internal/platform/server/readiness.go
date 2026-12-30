@@ -49,7 +49,7 @@ func (r *readiness) ready(ctx context.Context) error {
 	if r.running == nil {
 		done := make(chan struct{})
 		r.running = done
-		go r.run(done)
+		go r.run(done) // #nosec G118 -- on purpose: the check outlives a caller that hangs up (decision 0042)
 	}
 	wait := r.running
 	r.mu.Unlock()

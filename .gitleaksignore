@@ -1,3 +1,7 @@
 # gitleaks findings checked by hand and kept (one exact fingerprint per line, never a pattern).
 # A test fixture password in the change-password end-to-end test, not a secret.
 506d397259621a475ebc8610a11f37b48de3e1b7:internal/platform/server/router_integration_test.go:generic-api-key:434
+# A made-up X-API-Key in the two panic-log tests (decision 0040): sent so the tests can prove no request header
+# reaches a log; never a real key.
+55dbd80f36714290dd8f38225b4535d2cadd79a6:internal/platform/middleware/recovery_unit_test.go:generic-api-key:93
+55dbd80f36714290dd8f38225b4535d2cadd79a6:internal/platform/server/router_unit_test.go:generic-api-key:627

@@ -340,7 +340,8 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   `// nosemgrep: <rule-id>` on the line before; a gitleaks finding in history → its exact fingerprint in
   `.gitleaksignore` with the reason. Never a blanket exclude. Current ones: the cookie names, the login, API-key and
   invalid-token messages and the `X-API-Key` header name (G101), a test fixture password (`.gitleaksignore`), the configurable `Secure` cookie (G124 + semgrep), pagination's bounded int32 offset
-  (G115), `metricstest` re-running its own test binary (G204 + G702).
+  (G115), `metricstest` re-running its own test binary (G204 + G702), `/readyz`'s check on its own context, never the
+  caller's (G118, decision 0042), the made-up `X-API-Key` of the panic-log tests (`.gitleaksignore`).
 - **Lint (`make lint`) stays green**, same rule: fix, or silence on its own line with the reason —
   `//nolint:<linter> // why` (golangci-lint; `nolintlint` rejects one without a linter name or a reason),
   `//lint:ignore <check> why` on the line before (standalone staticcheck; a golangci `//nolint` doesn't reach it).
