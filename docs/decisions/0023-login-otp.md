@@ -65,8 +65,8 @@ Status: built (2026-11-30; accepted 2026-11-29). Built in four pieces, see *As b
    A service-wide `true` / `false` env variable is the same risk one level up: one wrong value at deploy and every
    account is back to password only, silently. The only bypass left needs the deploy config **and** a code per
    account, is listed in one place, and each use is logged (alerted in production).
-   Cost, accepted: local development needs a way to read the code (the development log mailer prints the body at
-   `LOG_LEVEL=debug`, a local mail sink, or a test account), and an SMTP outage stops every sign-in but the test
+   Cost, accepted: local development needs a way to read the code (a test account or a local mail sink; the
+   development log mailer printed the body at `LOG_LEVEL=debug` until decision 0040), and an SMTP outage stops every sign-in but the test
    accounts' — hence the alert on a failed send.
 3. Test accounts (QA, an app-store reviewer, monitoring) still sign in without a mailbox, and they exercise the
    same OTP screen real users see.

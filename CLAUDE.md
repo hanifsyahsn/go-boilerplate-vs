@@ -259,7 +259,8 @@ origin guard). **`ALLOWED_ORIGINS` is required unless `ENVIRONMENT=development`*
 (`platformconstant.NoBrowserOrigins`) = a service without browser callers, both stay on with no origin allowed;
 empty (development only) = both off with a startup warning. `APP_BASE_URL` (the front end, `http(s)://…`, no trailing
 `/`; email links are built on it) is required; `SMTP_HOST`, `SMTP_FROM` (an address) are required except with
-`ENVIRONMENT=development` (an empty `SMTP_HOST` there logs emails instead; a set one, e.g. a local mail sink,
+`ENVIRONMENT=development` (an empty `SMTP_HOST` there logs each email's recipient and subject instead, never the
+body — decision 0040; a set one, e.g. a local mail sink,
 needs `SMTP_FROM` too), `SMTP_PORT` defaults to `587`
 (465 = implicit TLS, any other port must offer STARTTLS), `SMTP_USERNAME` / `SMTP_PASSWORD` optional.
 `ACTIVITY_LOG_RETENTION` (optional, default `17520h` = 2 years, `0` = keep forever; the cleanup worker applies it).

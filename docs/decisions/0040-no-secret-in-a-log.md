@@ -1,7 +1,6 @@
 # 0040 — No request secret and no email body in a log
 
-Status: item 1 built (2026-12-31) — `middleware.Recovery`, mounted in `server.NewRouter`; item 2 accepted
-(2026-12-31), built in its own piece.
+Status: built (2026-12-31) — item 1 `middleware.Recovery`, mounted in `server.NewRouter`; item 2 `mailer.Log`.
 
 ## Decision
 1. **A panic's record holds nothing of the request** (built 2026-12-31). The router recovers with
@@ -17,10 +16,12 @@ Status: item 1 built (2026-12-31) — `middleware.Recovery`, mounted in `server.
    panicked on again, as that exact value, so the server closes the connection and the client sees the response cut
    off — never an empty or truncated 200. A semgrep rule (`no-gin-recovery`, `make sec`) refuses gin's recovery outside
    tests.
-2. **The development mailer logs the recipient and the subject, never the body** (accepted 2026-12-31). The body of
+2. **The development mailer logs the recipient and the subject, never the body** (built 2026-12-31). The body of
    a login code, a reset or a verification email is a credential; at `LOG_LEVEL=debug` it reached the log. Testing
    a flow without a mail server goes through the login-OTP test accounts (decision 0023: a `.test` address with a
-   fixed code) or a local mail sink (`SMTP_HOST` set in development).
+   fixed code) or a local mail sink (`SMTP_HOST` set in development). Cost, accepted: a reset or verification link
+   has no test account, so reading one locally needs a mail sink, and `mailer.SMTP` refuses plain text and verifies
+   the certificate — the sink needs a certificate the machine trusts.
 
 ## Why
 A log is read by more people and kept longer than the database it describes (Loki, a support ticket, a pasted
@@ -37,11 +38,14 @@ an `X-API-Key` never reaches the log). `TestRecovery_AbortHandler_U` (`http.ErrA
 before or in the middle of a body: the exact value comes out of the engine, a real client's read fails, no record,
 no alert). `TestNewRouter_PanicLogsNoRequestHeaders_U` (the real router in debug and release mode, and a broken pipe
 in release mode: neither the log nor gin's error writer holds the cookies, the bearer token or the API key). `TestNewRouter_U`'s
-panic case and `TestNewRouter_PanicHook_U` keep the 500 and the alert.
+panic case and `TestNewRouter_PanicHook_U` keep the 500 and the alert. `TestLogAndFake_U` (item 2: an email with a
+code and a link with a token in its text and HTML, logged at debug: one info record with the recipient and the
+subject, none of the code or tokens anywhere).
 
 ## Adopting it in a derivative
 Item 1: copy `middleware/recovery.go` (+ its unit test) and mount `middleware.Recovery()` where `gin.Recovery()` /
 `gin.CustomRecovery(…)` is, in the same place in the chain (after the access and activity logs, so a panic is
 recorded as its 500). Check that `main` calls `gin.SetMode` from the environment, not only from `GIN_MODE`. Item 2:
 drop any log line that carries an email's body, at every level, and check that nothing else logs a code or a link
-with a token in it.
+with a token in it; test the mailer at debug level with a code and a token in both the text and the HTML, so a body
+log put back fails the test.

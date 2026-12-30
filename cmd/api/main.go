@@ -229,6 +229,7 @@ func main() {
 		mail = mailer.NewSMTP(mailer.SMTPConfig{Host: conf.SMTPHost, Port: conf.SMTPPort,
 			Username: conf.SMTPUsername, Password: conf.SMTPPassword, From: conf.SMTPFrom})
 	} else {
+		// The recipient and subject only, never the body (decision 0040).
 		slog.WarnContext(ctx, "SMTP_HOST is empty: emails are logged, not sent")
 	}
 	emailer := authshared.Emailer{Mailer: mail, Go: bg.Go, AppBaseURL: conf.AppBaseURL, Alerts: alerts}

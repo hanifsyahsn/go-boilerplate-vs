@@ -67,7 +67,8 @@ type Config struct {
 	// outgoing mail server (password reset, email verification). Port 465 is
 	// implicit TLS, any other requires STARTTLS. SMTP_HOST and SMTP_FROM (an
 	// address) are required except in development, where an empty SMTP_HOST
-	// logs emails instead of sending them. SMTP_PORT defaults to 587.
+	// logs each email's recipient and subject (never its body, decision 0040)
+	// instead of sending it. SMTP_PORT defaults to 587.
 	SMTPHost     string `mapstructure:"SMTP_HOST"`
 	SMTPPort     int    `mapstructure:"SMTP_PORT"`
 	SMTPUsername string `mapstructure:"SMTP_USERNAME"`

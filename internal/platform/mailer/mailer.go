@@ -120,14 +120,15 @@ func messageID(address string) string {
 }
 
 // Log is the development mailer (SMTP_HOST empty): it logs the recipient and
-// subject at info and the text body at debug, and sends nothing.
+// the subject at info and sends nothing. Never the body, at any level: it holds
+// a login code or a link with a token (decision 0040). A login code is read
+// through a test account (decision 0023), a link through a local mail sink.
 type Log struct{}
 
 func NewLog() *Log { return &Log{} }
 
 func (*Log) Send(ctx context.Context, m Message) error {
 	slog.InfoContext(ctx, "email not sent (development mailer)", "to", m.To, "subject", m.Subject)
-	slog.DebugContext(ctx, "email body (development mailer)", "text", m.Text)
 	return nil
 }
 

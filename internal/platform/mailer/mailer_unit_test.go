@@ -124,7 +124,7 @@ func TestLogAndFake_U(t *testing.T) {
 		name string
 		run  func(t *testing.T)
 	}{
-		{name: "the development mailer logs to and subject at info, the body only at debug, and sends nothing", run: func(t *testing.T) {
+		{name: "the development mailer logs to and subject at info, never the body at any level, and sends nothing", run: func(t *testing.T) {
 			var buf bytes.Buffer
 			l, err := logging.New(&buf, logging.FormatJSON, "debug")
 			require.NoError(t, err)
@@ -132,20 +132,22 @@ func TestLogAndFake_U(t *testing.T) {
 			slog.SetDefault(l)
 			defer slog.SetDefault(prev)
 
-			require.NoError(t, NewLog().Send(context.Background(), Message{To: "jane@example.com", Subject: "Hi", Text: "link"}))
+			require.NoError(t, NewLog().Send(context.Background(), Message{To: "jane@example.com", Subject: "Hi",
+				Text: "Your code is 482915. Or open https://app.test/reset?token=tok-secret-text",
+				HTML: "<p>Your code is <b>482915</b>, <a href=\"https://app.test/reset?token=tok-secret-html\">reset</a></p>"}))
 			var records []map[string]any
 			for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
 				var rec map[string]any
 				require.NoError(t, json.Unmarshal([]byte(line), &rec))
 				records = append(records, rec)
 			}
-			require.Len(t, records, 2)
+			require.Len(t, records, 1, "one record, even at debug")
 			require.Equal(t, "INFO", records[0]["level"])
 			require.Equal(t, "jane@example.com", records[0]["to"])
 			require.Equal(t, "Hi", records[0]["subject"])
-			require.Nil(t, records[0]["text"], "the body (a link with a token) is never logged at info")
-			require.Equal(t, "DEBUG", records[1]["level"])
-			require.Equal(t, "link", records[1]["text"])
+			for _, secret := range []string{"482915", "tok-secret-text", "tok-secret-html"} {
+				require.NotContains(t, buf.String(), secret, "the body (a code, a link with a token) is never logged")
+			}
 		}},
 		{name: "the fake records every message and returns a copy", run: func(t *testing.T) {
 			f := &Fake{}

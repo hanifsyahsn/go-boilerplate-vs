@@ -252,7 +252,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   flow keeps its domain flow and reuses `onetimetoken`, `auth_tokens`, `ConsumeAuthToken`, `mailer` and the 422.
 - **`mailer`**: `NewSMTP` refuses to send without TLS (465 implicit, else STARTTLS required, certificate verified),
   15 s per email, a header with CR / LF refused; `NewLog` (development, no `SMTP_HOST`) logs to + subject at info,
-  the body only at debug; `mailer.Fake` records messages for tests.
+  never the body at any level (decision 0040); `mailer.Fake` records messages for tests.
 
 - **Machine callers** (decision 0010): `middleware.APIKey(conf.APIKeys)` on a group of machine-only routes — the
   boilerplate mounts none. Header `X-API-Key`, exactly one and non-empty (two headers → 401); its SHA-256 is compared with every configured key's in constant
@@ -360,7 +360,8 @@ limiter's wait (`WithRetryAfter(d.RetryAfter)` → `Retry-After`). Known trade-o
   *Gotchas* in CLAUDE.md for `#nosec` / `nosemgrep`). It runs before every production release, on every push and weekly on
   `master` in CI (`make ci_sec`, decision 0037), and after a dependency / toolchain bump (decision 0002, amended
   2026-12-22 and 2026-12-29). `.semgrep/gin.yml` bans `gin.Default()` (trusts every
-  proxy) and `context.WithoutCancel` on a `*gin.Context`. A convention worth enforcing gets a rule there.
+  proxy), `context.WithoutCancel` on a `*gin.Context` and gin's recovery outside tests (`no-gin-recovery`: it prints
+  the request headers, decision 0040). A convention worth enforcing gets a rule there.
 - **Login timing**: an unknown email still spends the bcrypt comparisons a wrong password would
   (`password.VerifyOrWaste("", …)` against a dummy hash: one, two for non-NFC input), so the response time doesn't
   reveal which emails have an account; `password.Verify` never matches an empty hash. `TestService_Login_TimingEqualized_U` pins it.
