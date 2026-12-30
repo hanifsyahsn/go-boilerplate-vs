@@ -163,7 +163,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   shared two are declared once in `middleware` (it can't import a feature; refresh and login import it). Tests
   assert the code per case (`TestAccessTokenMiddleware_U`, `TestService_Refresh_U` / `_I`, `TestService_Login_U`).
 - Refresh re-reads the user, so the new access token carries the **current** role and a deactivated user gets
-  none. An unknown jti (no row) is a 401.
+  none. The `role` claim is for clients only: authorization reads the stored role (`GetAccessStatus`). An unknown jti (no row) is a 401.
 - Refresh / logout take the token from the cookie, else an optional `sessions` document
   (`{"data":{"type":"sessions","attributes":{"refresh_token":"..."}}}`). Refresh answers with a meta-only
   document.
@@ -174,8 +174,9 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   a signed-out session is a 401 "Your session has ended. Please sign in again." — `middleware.SessionEndedMessage`
   — or "no longer active" when the account is inactive / gone, checked first: the same details and order as the
   access-token check; not treated as reuse) and `TouchSession`s it (last use, User-Agent, IP).
-  The access token carries `sid` = the family id; `AccessTokenMiddleware` reads user and session in **one**
-  query (`GetAccessStatus`) on every request — no / bad `sid` → 401 "not authorized" (tokens from before
+  The access token carries `sid` = the family id; `AccessTokenMiddleware` reads user, **role** and session in
+  **one** query (`GetAccessStatus`) on every request — `user_role` is the stored role, never the token's claim
+  (a demoted admin is refused `/api/admin` at once, `TestRouter_EndToEnd_I`) — no / bad `sid` → 401 "not authorized" (tokens from before
   sessions: everyone signs in again once), inactive → "no longer active", session revoked → **"Your session
   has ended. Please sign in again."** — and sets gin key `session_id` (`constant.SessionIDKey`, a
   `uuid.UUID`). Ending sessions goes through two shared queries only, each revoking the tokens **and** the

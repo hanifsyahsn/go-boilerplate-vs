@@ -14,6 +14,7 @@ import (
 const getAccessStatus = `-- name: GetAccessStatus :one
 
 SELECT u.is_active,
+       u.role,
        EXISTS (SELECT 1
                FROM auth_sessions s
                WHERE s.family_id = $1::uuid
@@ -29,18 +30,21 @@ type GetAccessStatusParams struct {
 }
 
 type GetAccessStatusRow struct {
-	IsActive    bool `json:"is_active"`
-	SessionLive bool `json:"session_live"`
+	IsActive    bool   `json:"is_active"`
+	Role        string `json:"role"`
+	SessionLive bool   `json:"session_live"`
 }
 
 // Queries for the auth middleware.
 // Whether the token's user may still use the API and its session is still
 // live. Read on every authenticated request, so a deactivated user or a
 // signed-out session is locked out at once instead of when the access token
-// expires. A missing user row (deleted) comes back as sql.ErrNoRows.
+// expires. A missing user row (deleted) comes back as sql.ErrNoRows. The role
+// is read here too, not taken from the token: a demoted admin loses the admin
+// routes at once, not when the access token expires.
 func (q *Queries) GetAccessStatus(ctx context.Context, arg GetAccessStatusParams) (GetAccessStatusRow, error) {
 	row := q.db.QueryRowContext(ctx, getAccessStatus, arg.SessionID, arg.UserID)
 	var i GetAccessStatusRow
-	err := row.Scan(&i.IsActive, &i.SessionLive)
+	err := row.Scan(&i.IsActive, &i.Role, &i.SessionLive)
 	return i, err
 }

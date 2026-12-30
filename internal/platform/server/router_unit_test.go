@@ -62,14 +62,15 @@ func TestNewRouter_U(t *testing.T) {
 	ok := func(c *gin.Context) { c.Status(http.StatusTeapot) }
 
 	testCases := []struct {
-		name     string
-		method   string
-		path     string
-		body     string // sent as application/json when set
-		role     string // "" => no token
-		expect   func(h *mocks)
-		wantCode int
-		wantBody string // exact body when set
+		name      string
+		method    string
+		path      string
+		body      string // sent as application/json when set
+		role      string // the stored role; "" => no token
+		tokenRole string // the token's role claim; "" => the same as role
+		expect    func(h *mocks)
+		wantCode  int
+		wantBody  string // exact body when set
 	}{
 		{name: "healthz is public and reports status + version", method: http.MethodGet, path: "/healthz", wantCode: http.StatusOK,
 			wantBody: `{"jsonapi":{"version":"1.1"},"meta":{"status":"up","version":"test-version"},"links":{"self":"/healthz"}}`},
@@ -127,6 +128,11 @@ func TestNewRouter_U(t *testing.T) {
 		{name: "delete note", method: http.MethodDelete, path: "/api/notes/1", role: "user",
 			expect: func(h *mocks) { h.delete.EXPECT().Delete(gomock.Any()).Do(ok) }, wantCode: http.StatusTeapot},
 		{name: "admin route refuses a user", method: http.MethodGet, path: "/api/admin/users", role: "user", wantCode: http.StatusForbidden},
+		{name: "admin route refuses a demoted admin: the token still says admin, the database says user",
+			method: http.MethodGet, path: "/api/admin/users", role: "user", tokenRole: "admin", wantCode: http.StatusForbidden},
+		{name: "admin route for a promoted user: the token still says user, the database says admin",
+			method: http.MethodGet, path: "/api/admin/users", role: "admin", tokenRole: "user",
+			expect: func(h *mocks) { h.adminUser.EXPECT().List(gomock.Any()).Do(ok) }, wantCode: http.StatusTeapot},
 		{name: "admin route for an admin", method: http.MethodGet, path: "/api/admin/users", role: "admin",
 			expect: func(h *mocks) { h.adminUser.EXPECT().List(gomock.Any()).Do(ok) }, wantCode: http.StatusTeapot},
 		{name: "admin update user refuses a user (403, the handler never runs)", method: http.MethodPatch, path: "/api/admin/users/2", role: "user",
@@ -146,10 +152,14 @@ func TestNewRouter_U(t *testing.T) {
 			maker := jwttoken.NewMockM(ctrl)
 			users := middlewaresqlc.NewMockQuerier(ctrl)
 			if tc.role != "" {
+				tokenRole := tc.tokenRole
+				if tokenRole == "" {
+					tokenRole = tc.role
+				}
 				maker.EXPECT().VerifyAccessToken("token").Return(
-					jwt.MapClaims{"sub": float64(1), "role": tc.role, "sid": "6a1f0c9e-3b52-4d8e-9a10-5c2e7f4b8d31"}, nil)
+					jwt.MapClaims{"sub": float64(1), "role": tokenRole, "sid": "6a1f0c9e-3b52-4d8e-9a10-5c2e7f4b8d31"}, nil)
 				users.EXPECT().GetAccessStatus(gomock.Any(), gomock.Any()).
-					Return(middlewaresqlc.GetAccessStatusRow{IsActive: true, SessionLive: true}, nil)
+					Return(middlewaresqlc.GetAccessStatusRow{IsActive: true, Role: tc.role, SessionLive: true}, nil)
 			}
 
 			r, err := NewRouter("test-version", maker, users, h.handlers(), Security{

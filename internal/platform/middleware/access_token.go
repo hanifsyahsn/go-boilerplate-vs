@@ -53,8 +53,9 @@ var (
 // a valid signature and an unexpired token aren't enough on their own, or a
 // deactivated user or a signed-out device could keep using the API until the
 // token ran out. A token without a valid sid (issued before sessions) is a
-// 401 like an invalid one. It sets the caller's user id, role and session id
-// in the context.
+// 401 like an invalid one. It sets the caller's user id, role (read from the
+// database in the same query, never from the token) and session id in the
+// context.
 func AccessTokenMiddleware(jwt jwttoken.M, status AccessStatusReader) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tokenString, err := extractToken(c)
@@ -112,10 +113,10 @@ func AccessTokenMiddleware(jwt jwttoken.M, status AccessStatusReader) gin.Handle
 		// middlewares log with c.Request.Context(), which doesn't see gin keys.
 		c.Request = c.Request.WithContext(requestuser.With(c.Request.Context(), userID))
 
-		// A token without a role reads as "" and is treated as unprivileged
-		// by RequireRole downstream.
-		role, _ := claims[platformconstant.RoleKey].(string)
-		c.Set(internalsharedconstant.UserRoleKey, role)
+		// The role is the one stored now, not the token's: a demoted admin loses
+		// the admin routes at once, a promoted user gains them at once. The
+		// token's role claim stays for clients that show it; it grants nothing.
+		c.Set(internalsharedconstant.UserRoleKey, st.Role)
 
 		c.Next()
 	}

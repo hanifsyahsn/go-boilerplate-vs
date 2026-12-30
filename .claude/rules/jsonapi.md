@@ -52,8 +52,9 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
    login a second one (the auth budget) — 429 past either.
 2. `AccessTokenMiddleware` reads the access token from the `app-access-token` cookie, else
    `Authorization: Bearer`, verifies it (ES256, `iss`, `aud` = `CLIENT_ID`, `exp`, `typ = access`), then
-   re-reads `users.is_active` on **every** request (inactive / deleted → 401, DB error → 500). It sets
-   `user_id` and `user_role` in the gin context, and the caller on the request context
+   re-reads `users.is_active` and `users.role` on **every** request (inactive / deleted → 401, DB error → 500). It sets
+   `user_id` and `user_role` — the **stored** role, never the token's `role` claim: a demoted admin loses `/api/admin`
+   at once — in the gin context, and the caller on the request context
    (`requestuser.With`) so logs written with `c.Request.Context()` carry `user_id`. `RequireRole(enum.RoleAdmin)` gates `/api/admin`.
 3. The handler parses the query with `handlerutil.ParseQuery(c, type, spec)` **first** (before any side
    effect), binds the request document with `handlerutil.BindResource(c, ResourceSpec{Type, ID}, &req)`,

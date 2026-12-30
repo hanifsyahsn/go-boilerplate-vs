@@ -10,9 +10,9 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
 )
 
-// RequireRole gates a route group on the caller's role, read from the access
-// token (set into the gin context by AccessTokenMiddleware, which must run
-// first). The caller's role must be one of allowed; otherwise the request is
+// RequireRole gates a route group on the caller's stored role (read from the
+// database on every request and set into the gin context by
+// AccessTokenMiddleware, which must run first; never the token's claim). The caller's role must be one of allowed; otherwise the request is
 // aborted with 403. An empty / missing role never matches.
 func RequireRole(allowed ...enum.Role) gin.HandlerFunc {
 	set := make(map[enum.Role]struct{}, len(allowed))

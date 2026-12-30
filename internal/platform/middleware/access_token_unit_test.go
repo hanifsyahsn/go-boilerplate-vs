@@ -24,7 +24,7 @@ func TestAccessTokenMiddleware_U(t *testing.T) {
 	status := func(q *middlewaresqlc.MockQuerier, row middlewaresqlc.GetAccessStatusRow, err error) {
 		q.EXPECT().GetAccessStatus(gomock.Any(), middlewaresqlc.GetAccessStatusParams{SessionID: sid, UserID: 7}).Return(row, err)
 	}
-	live := middlewaresqlc.GetAccessStatusRow{IsActive: true, SessionLive: true}
+	live := middlewaresqlc.GetAccessStatusRow{IsActive: true, Role: "admin", SessionLive: true}
 
 	testCases := []struct {
 		name       string
@@ -49,6 +49,26 @@ func TestAccessTokenMiddleware_U(t *testing.T) {
 			wantInBody: "7:admin|request ctx:7|session:" + sid.String(),
 		},
 		{
+			name:   "a demoted admin: the token still says admin, the role in the context is the stored user",
+			header: "Bearer good",
+			stub: func(m *jwttoken.MockM, q *middlewaresqlc.MockQuerier) {
+				m.EXPECT().VerifyAccessToken("good").Return(claims, nil)
+				status(q, middlewaresqlc.GetAccessStatusRow{IsActive: true, Role: "user", SessionLive: true}, nil)
+			},
+			wantCode:   http.StatusOK,
+			wantInBody: "7:user|request ctx:7|",
+		},
+		{
+			name:   "a promoted user: the token says user, the role in the context is the stored admin",
+			header: "Bearer good",
+			stub: func(m *jwttoken.MockM, q *middlewaresqlc.MockQuerier) {
+				m.EXPECT().VerifyAccessToken("good").Return(jwt.MapClaims{"sub": float64(7), "role": "user", "sid": sid.String()}, nil)
+				status(q, live, nil)
+			},
+			wantCode:   http.StatusOK,
+			wantInBody: "7:admin|request ctx:7|",
+		},
+		{
 			name:   "the cookie wins over the header",
 			header: "Bearer header-token",
 			cookie: "cookie-token",
@@ -57,7 +77,7 @@ func TestAccessTokenMiddleware_U(t *testing.T) {
 				status(q, live, nil)
 			},
 			wantCode:   http.StatusOK,
-			wantInBody: "7:|request ctx:7|",
+			wantInBody: "7:admin|request ctx:7|",
 		},
 		{name: "no token at all", stub: func(m *jwttoken.MockM, q *middlewaresqlc.MockQuerier) {}, wantCode: http.StatusUnauthorized, wantErr: "unauthorized"},
 		{name: "not a bearer header", header: "Basic abc", stub: func(m *jwttoken.MockM, q *middlewaresqlc.MockQuerier) {}, wantCode: http.StatusUnauthorized, wantErr: "unauthorized"},

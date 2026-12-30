@@ -141,7 +141,7 @@ was issued, gets **401** on the very next call, not when the token expires.
 | No token, bad signature, expired, a refresh token used as an access token | 401 | `unauthorized` | `You're not authorized to perform this action.` |
 | The user is inactive / gone | 401 | `account_inactive` | `Your account is no longer active.` |
 | The token's session was signed out | 401 | `session_ended` | `Your session has ended. Please sign in again.` |
-| A plain user on `/api/admin/*` | 403 | `forbidden` | `You don't have access to this.` |
+| A plain user on `/api/admin/*` (the stored role, read on every request — not the token's) | 403 | `forbidden` | `You don't have access to this.` |
 
 **Branch on `code`, never on `detail`** (the text may change): on `unauthorized`,
 [refresh](#post-apiauthrefresh) once and retry the call; on `account_inactive` or `session_ended`, drop the
@@ -157,7 +157,7 @@ The access token's payload (decode the JWT; the server verifies it, the client d
 | --- | --- | --- |
 | `sub` | number | the caller's **user id** |
 | `name` / `email` | string | display |
-| `role` | string | `user` / `admin` ([Enums](#enums)) — **a hint only**: a snapshot from when the token was issued. The server authorizes `/api/admin` on it, but a refresh re-reads the role, so drive the admin menu from `role` in [`GET /api/me`](#get-apime) (live) |
+| `role` | string | `user` / `admin` ([Enums](#enums)) — **a hint only**: a snapshot from when the token was issued. The server never authorizes on it: every request reads the stored role, so a demoted admin is refused `/api/admin` at once (`403`) and a promoted user gets it at once. Drive the admin menu from `role` in [`GET /api/me`](#get-apime) (live), and treat a `403` on `/api/admin` as "no longer an admin" |
 | `typ` | string | always `access` (a refresh token says `refresh`) |
 | `exp` / `iat` | number | unix seconds; after `exp` every call is `401` → refresh |
 | `iss` / `aud` / `jti` | string | issuer, `CLIENT_ID`, token id |
@@ -1197,8 +1197,9 @@ curl -X DELETE "$BASE/api/notes/2" -H "Authorization: Bearer $TOKEN"
 
 ## Administration
 
-Every `/api/admin/*` endpoint requires an **admin** access token (`role` = `admin`); a plain user
-gets `403` `You don't have access to this.`
+Every `/api/admin/*` endpoint requires a caller whose **stored** role is `admin`, read on every request (not
+the token's `role` claim); a plain user — or an admin demoted since the token was issued — gets `403`
+`You don't have access to this.`
 
 ### The `users` resource (admin)
 

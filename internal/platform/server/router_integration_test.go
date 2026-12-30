@@ -652,6 +652,28 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 			},
 		},
 		{
+			name: "a role changed in the database counts at once: a demoted admin's live token is refused the admin routes, a promoted user's live token gets them",
+			run: func(t *testing.T, c apiClient) {
+				adminID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "admin@example.com", Role: "admin"})
+				userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "user@example.com"})
+				adminToken := c.login("admin@example.com")
+				userToken := c.login("user@example.com")
+				require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/api/admin/users", "", adminToken).Code)
+				require.Equal(t, http.StatusForbidden, c.do(http.MethodGet, "/api/admin/users", "", userToken).Code)
+
+				_, err := testDB.Exec(`UPDATE users SET role = CASE id WHEN $1 THEN 'user' ELSE 'admin' END WHERE id IN ($1, $2)`,
+					adminID, userID)
+				require.NoError(t, err)
+
+				res := c.do(http.MethodGet, "/api/admin/users", "", adminToken)
+				require.Equal(t, http.StatusForbidden, res.Code, "the token still says admin")
+				require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/api/me", "", adminToken).Code,
+					"demoted, not signed out")
+				require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/api/admin/users", "", userToken).Code,
+					"the token still says user")
+			},
+		},
+		{
 			name: "login is two steps over HTTP: the password answers 202 with a challenge (no cookie, no session), a wrong code is a 422 wrong_code, the right one a 200 with the session, and the unverified email is now verified",
 			run: func(t *testing.T, c apiClient) {
 				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
