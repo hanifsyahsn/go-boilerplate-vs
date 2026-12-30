@@ -8,13 +8,17 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// StartRedis starts a redis:7-alpine container (with startContainer's
-// retries) and returns its host:port and a function that stops it.
+// RedisImage is the Redis the tests run: the same pin as docker-compose.yml's
+// redis service (a test in internal/platform/deploy keeps them equal).
+const RedisImage = "redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+
+// StartRedis starts a RedisImage container (with startContainer's retries) and
+// returns its host:port and a function that stops it.
 func StartRedis(ctx context.Context) (addr string, stop func(), err error) {
 	container, err := startContainer("redis", func() (testcontainers.Container, error) {
 		return testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 			ContainerRequest: testcontainers.ContainerRequest{
-				Image:        "redis:7-alpine",
+				Image:        RedisImage,
 				ExposedPorts: []string{"6379/tcp"},
 				WaitingFor:   wait.ForLog("Ready to accept connections"),
 			},

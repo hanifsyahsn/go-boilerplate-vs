@@ -70,6 +70,41 @@ func TestRequestID_U(t *testing.T) {
 	}
 }
 
+func TestAccessLog_Healthz_U(t *testing.T) {
+	testCases := []struct {
+		name      string
+		path      string
+		status    int
+		wantLines int
+	}{
+		{name: "a healthy /healthz probe writes no line (the healthcheck polls it every 10 s)", path: "/healthz",
+			status: http.StatusOK, wantLines: 0},
+		{name: "a failing /healthz is still logged", path: "/healthz", status: http.StatusServiceUnavailable, wantLines: 1},
+		{name: "another path answering 200 is logged as always", path: "/healthzx", status: http.StatusOK, wantLines: 1},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			l, err := logging.New(&buf, logging.FormatJSON, "debug")
+			require.NoError(t, err)
+			prev := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prev)
+
+			gin.SetMode(gin.TestMode)
+			r := gin.New()
+			r.Use(RequestID(), AccessLog())
+			r.GET(tc.path, func(c *gin.Context) { c.Status(tc.status) })
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+
+			require.Equal(t, tc.status, w.Code)
+			require.Equal(t, tc.wantLines, strings.Count(buf.String(), `"msg":"request"`), buf.String())
+		})
+	}
+}
+
 func TestAccessLog_U(t *testing.T) {
 	testCases := []struct {
 		name      string

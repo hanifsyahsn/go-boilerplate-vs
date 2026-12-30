@@ -220,6 +220,14 @@ ci_image:
 		user=$$(docker image inspect -f '{{.Config.User}}' $$img); \
 		if [ "$$user" = "10001:10001" ]; then echo "image builds, runs as $$user"; \
 		else echo "the image runs as '$$user', not 10001:10001 (decision 0022)"; status=1; fi; \
+		hardened="--read-only --tmpfs /tmp:size=64m --cap-drop ALL --security-opt no-new-privileges:true"; \
+		if docker run --rm $$hardened --entrypoint sh $$img -c 'command -v wget' >/dev/null; then \
+			echo "the healthcheck's wget is in the image"; \
+		else echo "no wget in the image: compose's healthcheck can't run (decision 0022 item 10)"; status=1; fi; \
+		out=$$(docker run --rm $$hardened $$img 2>&1); \
+		if echo "$$out" | grep -q 'load config failed' && ! echo "$$out" | grep -qi 'read-only file system'; then \
+			echo "the app starts as compose runs it (read-only, no capability) and stops at the missing config"; \
+		else echo "the app didn't start as compose runs it: $$out"; status=1; fi; \
 	else echo "image build failed (is Docker running?)"; status=1; fi; \
 	docker rmi -f $$img >/dev/null 2>&1; \
 	exit $$status

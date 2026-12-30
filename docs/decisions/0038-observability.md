@@ -23,7 +23,9 @@ metrics, one place to read its logs, and one dashboard.
      - HTTP (`middleware.Metrics`, on the engine after `AccessLog`, outside recovery so a panic counts as its 500):
        `http_requests_total{method,route,status}`, `http_request_duration_seconds{method,route}` (buckets 5 ms–30 s,
        the write timeout), `http_requests_in_flight`. `route` is gin's **route template** (`/api/notes/:id`), never
-       the path; a request no route matched is `unmatched`, a method outside the standard ones `OTHER`.
+       the path; a request no route matched is `unmatched`, a method outside the standard ones `OTHER`. `/healthz` is
+       not counted (amended 2026-12-31 with 0022 item 10: compose's healthcheck polls it every 10 s, and its instant
+       200s would dilute a quiet service's error rate and p95 until `AppHighErrorRate` / `AppSlowRequests` couldn't fire).
      - Runtime and pool: the Go and process collectors, `go_sql_*` of the DB pool (`RegisterDB`),
        `app_build_info{version}` = 1 (the `/healthz` version).
      - Rate limits: `ratelimit_rejections_total{limiter}` — every limit is wrapped by `ratelimit.Observe` (outermost,

@@ -71,6 +71,40 @@ func TestMetrics_U(t *testing.T) {
 	}
 }
 
+func TestMetrics_HealthzNotCounted_U(t *testing.T) {
+	testCases := []struct {
+		name   string
+		status int
+	}{
+		{name: "a healthy /healthz is neither counted nor timed", status: http.StatusOK},
+		{name: "a failing /healthz isn't counted either (the healthcheck reports it, not the request metrics)", status: http.StatusServiceUnavailable},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			r := gin.New()
+			r.Use(Metrics())
+			inFlight := -1.0
+			r.GET(healthzPath, func(c *gin.Context) {
+				inFlight = testutil.ToFloat64(metrics.HTTPInFlight)
+				c.Status(tc.status)
+			})
+
+			counter := metrics.HTTPRequests.WithLabelValues(http.MethodGet, healthzPath, strconv.Itoa(tc.status))
+			before := testutil.ToFloat64(counter)
+			samplesBefore := durationSamples(t, http.MethodGet, healthzPath)
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, healthzPath, nil))
+
+			require.Equal(t, tc.status, w.Code, "the handler still ran")
+			require.InDelta(t, before, testutil.ToFloat64(counter), 0)
+			require.Equal(t, samplesBefore, durationSamples(t, http.MethodGet, healthzPath))
+			require.InDelta(t, 0, inFlight, 0, "not counted in flight while it runs")
+		})
+	}
+}
+
 // durationSamples is how many durations the histogram holds for method and route (their series is created if new,
 // so the request under test adds no series of its own).
 func durationSamples(t *testing.T, method, route string) uint64 {

@@ -34,6 +34,22 @@ x-app: &app
   depends_on:
     redis:
       condition: service_healthy
+  # Hardened (decision 0022 item 10): no Linux capability, no privilege gained through a setuid binary, a read-only
+  # root filesystem. The app writes nothing but stdout; /tmp is a small tmpfs for what Go puts there (a multipart
+  # upload over its memory limit, should a route take one).
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # /healthz from inside the container (busybox wget, in the runtime image): docker ps shows the state, and a
+  # container that stopped answering is marked unhealthy. ADDRESS is SERVER_ADDRESS' port, as in ports: below.
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${ADDRESS}/healthz"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 20s
   logging:
     driver: "json-file"
     options:
@@ -47,17 +63,35 @@ services:
   # The rate limits' store (REDIS_URL, see .env.example). With REDIS_URL empty the app keeps them in memory and
   # this container sits unused; a service that never runs more than one replica can drop it (and the
   # depends_on entry below).
+  #
+  # Pinned to a patch release and its digest (decision 0022 item 10; bump both on purpose, with the test helper's
+  # testhelper.RedisImage). Hardened like the app: the image's own redis user (999:1000, the owner of /data), no
+  # capability, read-only root. The password is never on a command line (the host's ps, docker inspect's Cmd and
+  # healthcheck): the shell writes it into a config file on the tmpfs (printf is a shell builtin) and the
+  # healthcheck hands it to redis-cli through REDISCLI_AUTH, not -a. REDIS_PASSWORD has no space, quote, backslash or
+  # # (it goes into the config file as is): `openssl rand -hex 32`.
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: go_boilerplate_vs_redis
     restart: unless-stopped
-    command: redis-server --requirepass ${REDIS_PASSWORD} --appendonly yes
+    user: "999:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m,mode=0700,uid=999,gid=1000
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command:
+      - sh
+      - -c
+      - umask 077 && printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes
     ports:
       - "127.0.0.1:${REDIS_LOCAL_PORT}:${REDIS_PORT}"
     volumes:
       - go_boilerplate_vs_redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 5

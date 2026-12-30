@@ -127,6 +127,8 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
 Decision 0038. `internal/platform/metrics` holds every collector on its own `Registry` (never Prometheus' default
 one); `GET /metrics` is served only on `METRICS_ADDRESS` (a listener of its own, 127.0.0.1 in compose, no auth).
 
+- `/healthz` is not counted (compose's healthcheck polls it every 10 s; decision 0022 item 10): its instant 200s would
+  dilute a quiet service's error rate and p95 below the alert thresholds. A new probe endpoint is skipped the same way.
 - **A label takes a bounded set of values only**: a route template (`c.FullPath()`, `unmatched` when none), a
   method, a status, a limiter / rule / table / reason name from a constant. Never a user id, email, IP, path,
   request id or error text — each value is a series forever, and the port has no auth. A per-user question goes to

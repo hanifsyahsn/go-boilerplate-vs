@@ -33,7 +33,7 @@ var (
 	redisErr    error
 )
 
-// testRedis starts one redis:7-alpine container for the package's tests.
+// testRedis starts one testhelper.RedisImage container for the package's tests.
 func testRedis(t *testing.T) *redis.Client {
 	t.Helper()
 	redisOnce.Do(func() {

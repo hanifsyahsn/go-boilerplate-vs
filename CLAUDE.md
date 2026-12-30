@@ -139,7 +139,7 @@ make sec                       # gosec (medium+, no generated code), semgrep (p/
                                # line (a value from .env / the environment is refused)
 
 make ci                        # what CI runs (decision 0037): check, test_race, ci_sec (make sec, unlocked on its
-                               # own command line), ci_image (builds, runs as 10001), ci_config (actionlint +
+                               # own command line), ci_image (builds, runs as 10001, starts read-only), ci_config (actionlint +
                                # obs_check); every
                                # step runs, fails at the end if any did. GitHub Actions + Jenkinsfile call these targets
 make obs_check                 # deploy/observability: promtool config + alert rule tests, loki / alloy config,
@@ -383,6 +383,11 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   no running release reads) — true for stop-start as well, since migrations run before the rebuild. `deploy.sh` finds
   containers by exact name (`name=^…$`: a plain filter also matches `_blue`). Tests: `internal/platform/deploy`
   (both scripts in a container with stub docker / curl / sudo / sleep).
+- **The app and Redis containers are hardened** (decision 0022 item 10): `read_only`, `cap_drop: [ALL]`,
+  `no-new-privileges` on `x-app` and Redis, an app healthcheck on `/healthz`, Redis pinned by digest
+  (`testhelper.RedisImage` = the same pin, bumped together) and run as its `redis` user, its password never on a
+  command line (a config file on the tmpfs, `REDISCLI_AUTH`) — so `REDIS_PASSWORD` has no space, quote, backslash or
+  `#`. `TestCompose_ContainersHardened_U` holds the file to it; a new service gets the same keys.
 - **Compose publishes every port on `127.0.0.1` only** (decision 0022 item 8): Redis and the app (and the shared
   Postgres' own `docker run`). Never
   a bare `"${PORT}:${PORT}"` — Docker opens it on every interface, past ufw. Only the reverse proxy is public (nginx

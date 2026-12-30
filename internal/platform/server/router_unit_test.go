@@ -686,31 +686,45 @@ func TestNewRouter_ActivityRecorder_U(t *testing.T) {
 }
 
 func TestNewRouter_Metrics_U(t *testing.T) {
+	ok := func(c *gin.Context) { c.Status(http.StatusTeapot) }
 	testCases := []struct {
 		name      string
+		method    string
 		path      string
+		expect    func(h *mocks)
 		wantRoute string
 		wantCode  int
+		wantDelta float64
 	}{
-		{name: "a declared route is counted under its template", path: "/healthz", wantRoute: "/healthz", wantCode: http.StatusOK},
-		{name: "an unknown path is counted as unmatched, never under the path itself", path: "/api/nowhere/12345",
-			wantRoute: middleware.UnmatchedRoute, wantCode: http.StatusNotFound},
+		{name: "a declared route is counted under its template", method: http.MethodPost, path: "/api/auth/refresh",
+			expect:    func(h *mocks) { h.refresh.EXPECT().Refresh(gomock.Any()).Do(ok) },
+			wantRoute: "/api/auth/refresh", wantCode: http.StatusTeapot, wantDelta: 1},
+		{name: "an unknown path is counted as unmatched, never under the path itself", method: http.MethodGet,
+			path: "/api/nowhere/12345", wantRoute: middleware.UnmatchedRoute, wantCode: http.StatusNotFound, wantDelta: 1},
+		{name: "/healthz isn't counted (the healthcheck's probe would dilute the error rate and latency)", method: http.MethodGet,
+			path: "/healthz", wantRoute: "/healthz", wantCode: http.StatusOK, wantDelta: 0},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			limit := ratelimit.NewMemory(ratelimit.Rate{Burst: 10, Per: time.Minute})
-			r, err := NewRouter("v", jwttoken.NewMockM(ctrl), middlewaresqlc.NewMockQuerier(ctrl), newMocks(ctrl).handlers(),
+			h := newMocks(ctrl)
+			if tc.expect != nil {
+				tc.expect(h)
+			}
+			r, err := NewRouter("v", jwttoken.NewMockM(ctrl), middlewaresqlc.NewMockQuerier(ctrl), h.handlers(),
 				Security{AuthIPLimit: limit, PublicIPLimit: limit})
 			require.NoError(t, err)
-			counter := metrics.HTTPRequests.WithLabelValues(http.MethodGet, tc.wantRoute, strconv.Itoa(tc.wantCode))
+			counter := metrics.HTTPRequests.WithLabelValues(tc.method, tc.wantRoute, strconv.Itoa(tc.wantCode))
 			before := testutil.ToFloat64(counter)
 
 			w := httptest.NewRecorder()
-			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Accept", "application/vnd.api+json")
+			r.ServeHTTP(w, req)
 
 			require.Equal(t, tc.wantCode, w.Code)
-			require.InDelta(t, before+1, testutil.ToFloat64(counter), 0)
+			require.InDelta(t, before+tc.wantDelta, testutil.ToFloat64(counter), 0)
 		})
 	}
 }

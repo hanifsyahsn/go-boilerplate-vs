@@ -1,7 +1,8 @@
 # 0022 — Compose, build and deploy: version split, log rotation, external networks, Redis
 
 Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `deploy.sh`, `.dockerignore`;
-amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9) and 2026-12-24 (item 3, by 0032)
+amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9), 2026-12-24 (item 3, by 0032) and
+2026-12-31 (item 10)
 
 ## Decision
 1. **Two version variables.** `APP_VERSION` is the app version baked into the binary (`-ldflags -X main.Version`,
@@ -56,6 +57,29 @@ amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9) and 2026-1
    number compose passes (`APP_VERSION`, from the `VERSION` file — item 1), also on a dev server that tags
    `latest`: a rebuild of the same release reuses the cached layer, the next release number takes fresh packages.
    `make sec`'s scan builds with a `VERSION` of its own, so it always sees what a release built now would ship.
+10. **Amended 2026-12-31: the app and Redis containers are hardened, and Redis' password is on no command line.**
+   - The app (`x-app`, so `app`, `app_blue`, `app_green` alike): `read_only: true` (a `/tmp` tmpfs of 64 MB for what
+     Go writes there, a multipart upload over its memory limit), `cap_drop: [ALL]`, `no-new-privileges`, and a
+     **healthcheck** on its own `/healthz` (`wget` from the runtime image's busybox, `127.0.0.1:${ADDRESS}`), so
+     `docker ps` shows an app that stopped answering as unhealthy. Its probes (8,640 a day per container) are kept
+     out of the request metrics (0038) and, while healthy, out of the access log (a failing one is still logged); the
+     activity log already skipped `/healthz`.
+   - Redis: **pinned to a patch release and its digest** (`redis:7.4.12-alpine@sha256:…`, the same constant as
+     `testhelper.RedisImage`; bumped on purpose, both together), run as the image's own `redis` user (`999:1000`, the
+     owner of `/data`), read-only with a private tmpfs `/tmp`, `cap_drop: [ALL]`, `no-new-privileges`.
+   - **The Redis password never reaches a command line.** Before, compose put the value into `redis-server
+     --requirepass …` (the container's `Cmd`, readable with `docker inspect`) and into the healthcheck's `redis-cli
+     -a …` (`docker inspect`, and the host's `ps` during every check). Now the container gets it in its environment,
+     the shell writes it into a config file on the tmpfs (`printf`, a builtin) and `exec`s `redis-server` on it; the
+     healthcheck hands it to `redis-cli` through `REDISCLI_AUTH`. So `REDIS_PASSWORD` has no space, quote, backslash
+     or `#` (`openssl rand -hex 32`).
+   - Tests: `TestCompose_ContainersHardened_U` (the compose file: hardening on `x-app` and Redis, the three app
+     services override none of it, no service adds a capability or runs privileged, the healthcheck, the pin equal to
+     the tests' image, no `-a` / `--requirepass` / interpolated password); `TestCompose_RedisHardened_I` (Redis run with
+     the file's own image, user, tmpfs, command and healthcheck: it starts and stores data, refuses without the
+     password, the healthcheck passes and fails with a wrong one, `CapEff` 0, the password in no process's command
+     line nor the `Cmd`); `make ci_image` (the image starts read-only without capabilities up to its config check and
+     has `wget`).
 
 ## Why
 Every service deploys the same way on the same hosts; one layout means one runbook. The version split lets a dev
@@ -79,6 +103,17 @@ then `grep -nE '^(FROM|ARG|RUN)'`); a service that still needs a package the old
 (`VERSION` of the last release) with `./deploy.sh`; where the rebuild overwrote that tag (a dev server on `latest`,
 or the same release rebuilt — `./build.sh` prunes the old image), put the backed-up `Dockerfile` back and run
 `./build.sh && ./deploy.sh`.
+
+Item 10 on a running server (back up the compose file first; rollback: put it back and recreate the same way): check
+the host's `.env` `REDIS_PASSWORD` has no space, quote, backslash or `#` (rotate it, and `REDIS_URL` with it, if it
+does); while the old Redis still runs, `docker exec <redis> find /data ! -user 999 -o ! -group 1000` prints nothing
+(the old image's entrypoint chowned `/data` to `redis`; anything listed needs `docker exec -u 0 <redis> chown -R
+999:1000 /data` once — the volume's real name, compose project prefix included, is in `docker inspect <redis> -f
+'{{json .Mounts}}'`); change the redis and `x-app` blocks with per-line edits; recreate: `docker compose up -d
+redis`, then `./deploy.sh`. Verify: `docker ps` shows both `(healthy)`; `docker inspect <redis> -f '{{json
+.Config.Cmd}} {{json .Config.Healthcheck.Test}}'` holds no password; `docker exec <app> id` → 10001; a login works
+**and** `docker logs <app>` has no `rate limit: store unavailable` (a login also passes on the memory fallback when
+Redis refuses the password).
 
 Item 8 on a running server, in this order (rollback: the old `ports:` lines, then recreate the same way): back up
 the compose file; point every nginx `proxy_pass` / upstream for this app at `127.0.0.1:<port>` (`nginx -T | grep -nE
