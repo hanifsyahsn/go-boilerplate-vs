@@ -37,10 +37,12 @@ type stubLimiter struct {
 	refuse               bool
 	calls                []string
 	giveBackCtxErrs      []error // ctx.Err() as each Reset / Return saw it
+	takeCtxErrs          []error // ctx.Err() as each Take saw it
 }
 
-func (l *stubLimiter) Take(_ context.Context, key string) (ratelimit.Decision, error) {
+func (l *stubLimiter) Take(ctx context.Context, key string) (ratelimit.Decision, error) {
 	l.calls = append(l.calls, "Take "+key)
+	l.takeCtxErrs = append(l.takeCtxErrs, ctx.Err())
 	if l.refuse {
 		return ratelimit.Decision{RetryAfter: time.Minute}, nil
 	}
@@ -380,6 +382,84 @@ func TestService_Verify_GiveBack_U(t *testing.T) {
 			} else {
 				require.NotContains(t, logs.String(), "give back")
 			}
+		})
+	}
+}
+
+// TestService_Verify_CallerGone_U: the whole verification transaction runs on
+// a ctx the caller can't cancel (decision 0046), so a client that hung up
+// still has its wrong code counted (no free guess) and its right code ends
+// the challenge and starts the session in one commit.
+func TestService_Verify_CallerGone_U(t *testing.T) {
+	const token, code = "tok", "123456"
+	live := authsharedsqlc.LockLoginChallengeRow{ID: uuid.New(), UserID: 7, CodeHash: authshared.LoginCodeHash(token, code), ExpiresAt: time.Now().Add(time.Minute)}
+	user := sqlc.GetUserForSessionRow{ID: 7, Name: "Jane", Email: "jane@example.com", Role: "user", IsActive: true}
+
+	testCases := []struct {
+		name       string
+		req        Request
+		stub       func(q *MockQuerier, m *jwttoken.MockM, ctxErrs *[]error)
+		wantCode   apperror.Code
+		wantLimits []string
+	}{
+		{
+			name: "a wrong code: counted on the challenge and the limiter token kept, although the caller is gone",
+			req:  Request{ChallengeToken: token, Code: "654321"},
+			stub: func(q *MockQuerier, _ *jwttoken.MockM, ctxErrs *[]error) {
+				rec := func(ctx context.Context, _ any) { *ctxErrs = append(*ctxErrs, ctx.Err()) }
+				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Do(rec).Return(live, nil)
+				q.EXPECT().CountWrongLoginCode(gomock.Any(), gomock.Any()).Do(rec).Return(false, nil)
+			},
+			wantCode:   authshared.CodeWrongCode,
+			wantLimits: []string{"Take otp:7"},
+		},
+		{
+			name: "the right code: the challenge ends and the session starts, although the caller is gone",
+			req:  Request{ChallengeToken: token, Code: code},
+			stub: func(q *MockQuerier, m *jwttoken.MockM, ctxErrs *[]error) {
+				rec := func(ctx context.Context, _ any) { *ctxErrs = append(*ctxErrs, ctx.Err()) }
+				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Do(rec).Return(live, nil)
+				q.EXPECT().GetUserForSession(gomock.Any(), int64(7)).Do(rec).Return(user, nil)
+				q.EXPECT().EndLoginChallenge(gomock.Any(), gomock.Any()).Do(rec).Return(nil)
+				q.EXPECT().MarkEmailVerifiedIfUnverified(gomock.Any(), int64(7)).Do(rec).Return(nil)
+				m.EXPECT().CreateToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(jwttoken.Pair{RefreshTokenID: uuid.New()}, nil)
+				q.EXPECT().StartSession(gomock.Any(), gomock.Any()).Do(rec).Return(nil)
+			},
+			wantLimits: []string{"Take otp:7", "Reset otp:7"},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			q := NewMockQuerier(ctrl)
+			m := jwttoken.NewMockM(ctrl)
+			var ctxErrs []error
+			tc.stub(q, m, &ctxErrs)
+			store := NewMockStoreI(ctrl)
+			var txCtxErr error
+			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, fn func(Querier) error) error { txCtxErr = ctx.Err(); return fn(q) })
+			limiter := &stubLimiter{}
+			svc := NewService(store, m, time.Minute, time.Hour, time.Hour, limiter, testaccount.Accounts{}, nil)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel() // the client hung up before the transaction began
+			_, err := svc.Verify(ctx, tc.req, Client{})
+
+			if tc.wantCode.IsZero() {
+				require.NoError(t, err)
+			} else {
+				var appErr *apperror.AppError
+				require.ErrorAs(t, err, &appErr)
+				require.Equal(t, tc.wantCode, appErr.Code)
+			}
+			require.NoError(t, txCtxErr, "the transaction runs on a ctx the caller can't cancel")
+			require.NotEmpty(t, ctxErrs)
+			for i, e := range ctxErrs {
+				require.NoError(t, e, "query %d ran on a ctx the caller can't cancel", i)
+			}
+			require.Equal(t, []error{nil}, limiter.takeCtxErrs, "the limiter's Take too")
+			require.Equal(t, tc.wantLimits, limiter.calls)
 		})
 	}
 }

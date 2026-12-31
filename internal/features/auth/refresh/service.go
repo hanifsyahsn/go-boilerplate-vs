@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/refresh/sqlc"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
@@ -122,6 +124,10 @@ func (s *service) Refresh(ctx context.Context, refreshToken string, client auths
 		res     Result
 		reused  bool
 		revoked int64 // sessions the reuse ended, counted once the tx committed
+		// reuseOf is the session of a spent token presented again, set as soon
+		// as the tx finds one: if that tx doesn't commit its revocation, it is
+		// redone detached below.
+		reuseOf uuid.NullUUID
 	)
 	err = s.store.RunInTx(ctx, func(q Querier) error {
 		// Session row first, then the token row: the order every revoke
@@ -163,6 +169,7 @@ func (s *service) Refresh(ctx context.Context, refreshToken string, client auths
 				return apperror.New(CodeRefreshSuperseded, supersededMessage,
 					fmt.Errorf("(%s): token %s was just rotated (concurrent refresh)", feature, jti))
 			}
+			reuseOf = uuid.NullUUID{UUID: token.FamilyID, Valid: true}
 			n, err := q.RevokeSession(ctx, authsharedsqlc.RevokeSessionParams{
 				FamilyID: token.FamilyID, Reason: authshared.RevokeReasonTokenReused,
 			})
@@ -224,6 +231,14 @@ func (s *service) Refresh(ctx context.Context, refreshToken string, client auths
 		res = Result{Tokens: pair}
 		return nil
 	})
+	if err != nil && reuseOf.Valid {
+		// A reuse was found but its revocation didn't commit (the client hung
+		// up — the tx runs on the request's ctx, decision 0046 —, or the DB
+		// failed). Revoking a stolen token's session is a security response,
+		// not the caller's work: redo it on a ctx the caller can't cancel.
+		revoked, err = s.redoReuseRevoke(ctx, reuseOf.UUID, err)
+		reused = err == nil
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -234,4 +249,28 @@ func (s *service) Refresh(ctx context.Context, refreshToken string, client auths
 	}
 
 	return res, nil
+}
+
+// redoReuseRevoke ends the session of a reused token in a transaction of its
+// own on context.WithoutCancel(ctx), through authshared.EndSession (lock the
+// session row, then revoke: the shared lock order). first is the error of the
+// refresh transaction that didn't commit it. A failure here is logged at error
+// on its own: the caller may be gone, and its answer would only say "request
+// cancelled".
+func (s *service) redoReuseRevoke(ctx context.Context, familyID uuid.UUID, first error) (int64, error) {
+	detached := context.WithoutCancel(ctx)
+	var n int64
+	err := s.store.RunInTx(detached, func(q Querier) error {
+		var err error
+		n, err = authshared.EndSession(detached, q, familyID, authshared.RevokeReasonTokenReused)
+		return err
+	})
+	if err != nil {
+		slog.ErrorContext(detached, "refresh: revoke of a reused session failed", "feature", feature,
+			"family_id", familyID, "err", err, "first_err", first)
+		return 0, internalError(fmt.Errorf("EndSession(%s) after a reuse (%s): %w (first: %w)", familyID, feature, err, first))
+	}
+	slog.InfoContext(detached, "refresh: reused session revoked after its transaction didn't commit", "feature", feature,
+		"family_id", familyID, "first_err", first)
+	return n, nil
 }

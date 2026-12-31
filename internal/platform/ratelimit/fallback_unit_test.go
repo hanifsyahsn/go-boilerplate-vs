@@ -82,6 +82,24 @@ func TestWithFallback_U(t *testing.T) {
 			_, _ = l.Take(context.Background(), "k")
 			require.Equal(t, 2, warnings(logs))
 		}},
+		{name: "a caller that hung up: the primary's error is returned, the secondary never charged, no store warning (decision 0046)", run: func(t *testing.T, logs *bytes.Buffer) {
+			p, s := &stubLimiter{takeErr: context.Canceled}, &stubLimiter{decision: Decision{Allowed: true}}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			d, err := WithFallback(p, s, "auth").Take(ctx, "k")
+			require.ErrorIs(t, err, context.Canceled)
+			require.False(t, d.Allowed)
+			require.Zero(t, s.takes, "no token taken from the secondary, so a give-back can't mint one in the primary")
+			require.Zero(t, warnings(logs), "the store isn't down")
+		}},
+		{name: "a store timeout on a live caller still falls back: only the caller's own ctx ending counts as gone", run: func(t *testing.T, logs *bytes.Buffer) {
+			p, s := &stubLimiter{takeErr: context.DeadlineExceeded}, &stubLimiter{decision: Decision{Allowed: true}}
+			d, err := WithFallback(p, s, "auth").Take(context.Background(), "k")
+			require.NoError(t, err)
+			require.True(t, d.Allowed)
+			require.Equal(t, 1, s.takes)
+			require.Equal(t, 1, warnings(logs))
+		}},
 		{name: "reset and return act on both", run: func(t *testing.T, _ *bytes.Buffer) {
 			p, s := &stubLimiter{}, &stubLimiter{}
 			l := WithFallback(p, s, "auth")
@@ -134,6 +152,20 @@ func TestFailOpen_U(t *testing.T) {
 			}
 			require.Equal(t, 1, warnings(logs))
 			require.Contains(t, logs.String(), `"mode":"fail_open"`)
+		}},
+		{name: "a caller that hung up is not allowed through: the primary's error is returned, no store warning (decision 0046)", run: func(t *testing.T, logs *bytes.Buffer) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			d, err := FailOpen(&stubLimiter{takeErr: context.Canceled}, "public").Take(ctx, "k")
+			require.ErrorIs(t, err, context.Canceled)
+			require.False(t, d.Allowed)
+			require.Zero(t, warnings(logs))
+		}},
+		{name: "a store timeout on a live caller still fails open", run: func(t *testing.T, logs *bytes.Buffer) {
+			d, err := FailOpen(&stubLimiter{takeErr: context.DeadlineExceeded}, "public").Take(context.Background(), "k")
+			require.NoError(t, err)
+			require.True(t, d.Allowed)
+			require.Equal(t, 1, warnings(logs))
 		}},
 		{name: "reset and return swallow a primary error (logged)", run: func(t *testing.T, logs *bytes.Buffer) {
 			l := FailOpen(&stubLimiter{resetErr: errDown, retErr: errDown}, "public")

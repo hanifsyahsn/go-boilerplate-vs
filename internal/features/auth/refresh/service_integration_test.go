@@ -260,3 +260,93 @@ func TestService_Refresh_RevokeInFlight_I(t *testing.T) {
 		})
 	}
 }
+
+// hangUpStore is the real store whose first transaction's caller hangs up
+// right after the transaction's work, before its commit (decision 0046).
+type hangUpStore struct {
+	StoreI
+	hangUp func()
+	calls  int
+}
+
+func (s *hangUpStore) RunInTx(ctx context.Context, fn func(q Querier) error) error {
+	s.calls++
+	if s.calls > 1 {
+		return s.StoreI.RunInTx(ctx, fn)
+	}
+	return s.StoreI.RunInTx(ctx, func(q Querier) error {
+		err := fn(q)
+		s.hangUp()
+		return err
+	})
+}
+
+// TestService_Refresh_CallerGone_I: with the request's ctx reaching the
+// service (decision 0046), a rotation for a client that hung up rolls back
+// whole, and a reuse revocation is redone on a ctx the client can't cancel.
+func TestService_Refresh_CallerGone_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	maker, err := jwttoken.NewTokenMakerES256(key, &key.PublicKey, nil, "client", "issuer")
+	require.NoError(t, err)
+	minuteAgo := time.Now().Add(-time.Minute)
+
+	testCases := []struct {
+		name  string
+		spent bool // the presented token was rotated a minute ago (a reuse)
+	}{
+		{name: "a rotation whose client hangs up before the commit rolls back whole: the old token still refreshes, no reuse"},
+		{name: "a reuse whose client hangs up before the commit: the session is still revoked as token_reused, its live token too", spent: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer testhelper.Truncate(t, testDB)
+			userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{})
+			familyID := uuid.New()
+			pair, err := maker.CreateToken(internalshareddto.User{ID: userID, Role: enum.RoleUser}, familyID, time.Minute, time.Hour)
+			require.NoError(t, err)
+			siblingID := uuid.New()
+			presented := testhelper.SeedRefreshTokenParams{Jti: pair.RefreshTokenID, UserID: userID, FamilyID: familyID}
+			if tc.spent {
+				presented.RevokedAt = &minuteAgo
+				presented.ReplacedBy = uuid.NullUUID{UUID: siblingID, Valid: true}
+			}
+			testhelper.SeedRefreshToken(t, testDB, presented)
+			testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: siblingID, UserID: userID, FamilyID: familyID})
+
+			ctx, hangUp := context.WithCancel(context.Background())
+			defer hangUp()
+			store := &hangUpStore{StoreI: NewStore(testDB), hangUp: hangUp}
+			_, err = NewService(store, maker, time.Minute, time.Hour).Refresh(ctx, pair.RefreshToken, authshared.SessionClient{})
+
+			session := testhelper.GetSession(t, testDB, familyID)
+			if tc.spent {
+				var appErr *apperror.AppError
+				require.ErrorAs(t, err, &appErr)
+				require.Equal(t, CodeSessionExpired, appErr.Code)
+				require.Equal(t, 2, store.calls, "the revocation was redone in a transaction of its own")
+				require.Equal(t, authshared.RevokeReasonTokenReused, session.RevokeReason.String)
+				require.True(t, testhelper.GetRefreshToken(t, testDB, siblingID).RevokedAt.Valid, "the stolen token's live successor is revoked")
+				return
+			}
+
+			require.Error(t, err, "the commit failed: context.Canceled or sql.ErrTxDone, whichever database/sql saw first")
+			require.Equal(t, 1, store.calls)
+			require.False(t, session.RevokedAt.Valid, "the session lives")
+			old := testhelper.GetRefreshToken(t, testDB, pair.RefreshTokenID)
+			require.False(t, old.RevokedAt.Valid, "the old token wasn't spent")
+			var tokens int
+			require.NoError(t, testDB.QueryRow(`SELECT count(*) FROM refresh_tokens WHERE family_id = $1`, familyID).Scan(&tokens))
+			require.Equal(t, 2, tokens, "no successor was committed")
+
+			got, err := NewService(NewStore(testDB), maker, time.Minute, time.Hour).Refresh(context.Background(), pair.RefreshToken, authshared.SessionClient{})
+			require.NoError(t, err, "the client's retry with the old token works: not a reuse")
+			require.NotEmpty(t, got.Tokens.RefreshToken)
+			require.False(t, testhelper.GetSession(t, testDB, familyID).RevokedAt.Valid)
+		})
+	}
+}

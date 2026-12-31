@@ -1,9 +1,12 @@
 package refresh
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
@@ -83,9 +87,17 @@ func TestService_Refresh_U(t *testing.T) {
 		wantCode apperror.Code
 		// wantDetail, when set, is the error's user-facing message.
 		wantDetail string
-		// commitErr fails the commit after fn returned nil; wantReuse is the reuses counted, each with its session ended.
-		commitErr error
-		wantReuse int64
+		// commitErrs: what each transaction's commit returns after fn returned nil, in call order (missing = nil);
+		// wantErrIs: an error the result must wrap. wantReuse is the reuses counted, each with its session ended.
+		commitErrs []error
+		wantErrIs  error
+		wantReuse  int64
+		// callerGone calls Refresh with a cancelled ctx (the client hung up); wantTxs is the number of transactions
+		// run, and the redo (the second) must get a ctx that isn't cancelled (decision 0046).
+		callerGone bool
+		wantTxs    int
+		// wantLog: a log record the call must write ("level msg"), e.g. the redo's.
+		wantLog string
 	}{
 		{
 			name:  "a live token: a new pair with the live role and the same session as sid, same family, the old token rotated, the session's use recorded",
@@ -217,13 +229,52 @@ func TestService_Refresh_U(t *testing.T) {
 			wantCode: CodeSessionExpired, wantReuse: 1,
 		},
 		{
-			name:  "a reuse whose revocation doesn't commit is a 500 and counts neither a reuse nor an ended session (metrics)",
+			name:  "a reuse whose revocation doesn't commit (the client hung up) is redone detached: the session is ended through EndSession, 401 session_expired, counted once (decision 0046)",
+			token: "ref",
+			stub: func(q *MockQuerier, m *jwttoken.MockM) {
+				verified(q, m, rotatedAgo(time.Minute))
+				gomock.InOrder(
+					q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(1), nil),
+					q.EXPECT().LockSession(gomock.Any(), familyID).Return(nil), // the redo: lock, then revoke
+					q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(1), nil),
+				)
+			},
+			commitErrs: []error{context.Canceled},
+			callerGone: true, wantTxs: 2,
+			wantCode: CodeSessionExpired, wantReuse: 1,
+			wantLog: "INFO refresh: reused session revoked after its transaction didn't commit",
+		},
+		{
+			name:  "a reuse whose revocation and its redo both fail to commit: a 500, neither a reuse nor an ended session counted (metrics)",
 			token: "ref",
 			stub: func(q *MockQuerier, m *jwttoken.MockM) {
 				verified(q, m, rotatedAgo(time.Minute))
 				q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(1), nil)
+				q.EXPECT().LockSession(gomock.Any(), familyID).Return(nil)
+				q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(1), nil)
 			},
-			commitErr: errors.New("commit failed"),
+			commitErrs: []error{errors.New("commit failed"), errors.New("commit failed again")},
+			wantTxs:    2, wantCode: apperror.CodeInternal,
+			wantLog: "ERROR refresh: revoke of a reused session failed",
+		},
+		{
+			name:  "a reuse redo that can't lock the session: a 500 wrapping both errors, nothing counted",
+			token: "ref",
+			stub: func(q *MockQuerier, m *jwttoken.MockM) {
+				verified(q, m, rotatedAgo(time.Minute))
+				q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(0), sql.ErrConnDone)
+				q.EXPECT().LockSession(gomock.Any(), familyID).Return(sql.ErrTxDone)
+			},
+			wantTxs: 2, wantCode: apperror.CodeInternal, wantErrIs: sql.ErrTxDone,
+		},
+		{
+			name:  "a client that hung up before any reuse was found: nothing is redone (the next presentation revokes)",
+			token: "ref",
+			stub: func(q *MockQuerier, m *jwttoken.MockM) {
+				m.EXPECT().VerifyRefreshToken("ref").Return(claims, nil)
+				q.EXPECT().LockSessionOfToken(gomock.Any(), jti).Return(context.Canceled)
+			},
+			callerGone: true, wantTxs: 1, wantCode: apperror.CodeInternal, wantErrIs: context.Canceled,
 		},
 		{
 			name:  "a token rotated within the grace window (concurrent refresh): 401 refresh_superseded, the family kept",
@@ -274,13 +325,17 @@ func TestService_Refresh_U(t *testing.T) {
 			wantCode: apperror.CodeInternal,
 		},
 		{
-			name:  "a revoke error is a 500",
+			name:  "a revoke error inside the refresh tx is redone detached: 401 session_expired, counted once",
 			token: "ref",
 			stub: func(q *MockQuerier, m *jwttoken.MockM) {
 				verified(q, m, rotatedAgo(time.Minute))
-				q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(0), sql.ErrConnDone)
+				gomock.InOrder(
+					q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(0), sql.ErrConnDone),
+					q.EXPECT().LockSession(gomock.Any(), familyID).Return(nil),
+					q.EXPECT().RevokeSession(gomock.Any(), reused).Return(int64(1), nil),
+				)
 			},
-			wantCode: apperror.CodeInternal,
+			wantTxs: 2, wantCode: CodeSessionExpired, wantReuse: 1,
 		},
 		{
 			name:  "a deactivated user",
@@ -365,12 +420,18 @@ func TestService_Refresh_U(t *testing.T) {
 			tc.stub(q, m)
 
 			store := NewMockStoreI(ctrl)
+			var txCtxErrs []error // each transaction's ctx.Err() as it began
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, fn func(Querier) error) error {
+					i := len(txCtxErrs)
+					txCtxErrs = append(txCtxErrs, ctx.Err())
 					if err := fn(q); err != nil {
 						return err
 					}
-					return tc.commitErr
+					if i < len(tc.commitErrs) {
+						return tc.commitErrs[i]
+					}
+					return nil
 				}).AnyTimes()
 
 			svc := NewService(store, m, accessTTL, refreshTTL)
@@ -378,12 +439,37 @@ func TestService_Refresh_U(t *testing.T) {
 
 			revoked := metrics.AuthSessionsRevoked.WithLabelValues(authshared.RevokeReasonTokenReused)
 			revokedBefore, reuseBefore := testutil.ToFloat64(revoked), testutil.ToFloat64(metrics.AuthRefreshReuse)
-			got, err := svc.Refresh(context.Background(), tc.token, client)
+			var logs bytes.Buffer
+			l, err := logging.New(&logs, logging.FormatJSON, "debug")
+			require.NoError(t, err)
+			prev := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prev)
+
+			ctx := context.Background()
+			if tc.callerGone {
+				cancelled, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx = cancelled
+			}
+			got, err := svc.Refresh(ctx, tc.token, client)
 			require.InDelta(t, reuseBefore+float64(tc.wantReuse), testutil.ToFloat64(metrics.AuthRefreshReuse), 0, "auth_refresh_token_reuse_total")
 			require.InDelta(t, revokedBefore+float64(tc.wantReuse), testutil.ToFloat64(revoked), 0, "auth_sessions_revoked_total{token_reused}")
-			if tc.commitErr != nil {
-				require.ErrorIs(t, err, tc.commitErr)
-				return
+			if tc.wantTxs > 0 {
+				require.Len(t, txCtxErrs, tc.wantTxs, "transactions run")
+				if tc.callerGone {
+					require.ErrorIs(t, txCtxErrs[0], context.Canceled, "the refresh tx runs on the caller's ctx")
+				}
+				if tc.wantTxs > 1 {
+					require.NoError(t, txCtxErrs[1], "the redo runs on a ctx the caller can't cancel")
+				}
+			}
+			if tc.wantErrIs != nil {
+				require.ErrorIs(t, err, tc.wantErrIs)
+			}
+			if tc.wantLog != "" {
+				level, msg, _ := strings.Cut(tc.wantLog, " ")
+				require.Contains(t, logs.String(), `"level":"`+level+`","msg":"`+msg+`"`)
 			}
 			if !tc.wantCode.IsZero() {
 				var appErr *apperror.AppError

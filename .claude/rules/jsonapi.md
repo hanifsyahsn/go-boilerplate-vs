@@ -22,8 +22,8 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
 0. Every route (404 / 405 / panic included) runs `RequestID` → `SecurityHeaders` → `MaxBody` → `AccessLog` →
    `Metrics` (decision 0038, see logging.md *Metrics*) → `ActivityLog` (see logging.md) → `Recovery` (ours, never gin's:
    gin's dumps the request headers — the session cookies — in debug mode and on a broken pipe; one `panic recovered`
-   record with the stack, the panic hook, the JSON:API 500 unless the response started; a client that hung up is a
-   warning, decision 0040) → `CORS`; the engine trusts only
+   record with the stack, the panic hook, the JSON:API 500 unless the response started — a 500 even when the client
+   hung up, never 499 (decision 0046); a broken pipe is a warning, decision 0040) → `CORS`; the engine trusts only
    `TRUSTED_PROXIES` for the client IP (see auth.md *Rate limits and the client IP*). `RequestID` keeps an
    incoming `X-Request-ID` matching `^[A-Za-z0-9._:-]{1,128}$`, else makes a UUID, and sets it on the response
    header (before the handlers), in the gin context (`requestid.Key`) and in the request context.
@@ -68,11 +68,13 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
    `status`, `code`, `err`: `request rejected` (warn, 4xx), `request failed` (error, 5xx), or `request
    cancelled` (warn) for a 5xx whose ctx is cancelled or whose chain holds `context.Canceled` — the ctx is the
    real signal, since lib/pq reports a cancelled query as a Postgres error. That ctx is the request's
-   (`handlerutil.RequestContext`), which net/http cancels when the client hangs up; the service's queries run on
-   the `*gin.Context`, which is never cancelled (gin's `ContextWithFallback` is off — decided 2026-12-27, kept as a
-   low residual risk), so a hang-up doesn't stop them: they finish, or end at the service role's 20 s
-   `statement_timeout`. In practice `request cancelled` marks a 5xx answered to a client that had already left.
-   `context.DeadlineExceeded` stays an error (our timeout). `request_id` comes from ctx, else from the response header. `WriteErrors` is the
+   (`handlerutil.RequestContext`), which net/http cancels when the client hangs up. **gin's `ContextWithFallback` is
+   on** (`server.NewRouter`, decision 0046): the `*gin.Context` a service runs its queries, Redis calls and
+   transactions on falls back to that ctx, so a hang-up stops them (a transaction not yet committed rolls back whole).
+   Such a cancelled 5xx is answered **`499`** (`jsonapi.StatusClientClosedRequest`, nginx's "client closed request";
+   each 5xx object of it too, a 4xx keeps its own; a real 5xx next to it keeps the document a 5xx): nobody reads it,
+   but the access log, the activity row and `http_requests_total` say what happened and the 5xx alert stays about the
+   server. The log keeps the error's own status. `context.DeadlineExceeded` stays an error and a 5xx (our timeout). `request_id` comes from ctx, else from the response header. `WriteErrors` is the
    `context.Background()` variant. `AppError.Unwrap()` returns `Err`, so `errors.Is` sees through it; the cause
    never reaches the response body. An error with `RetryAfter` (`WithRetryAfter`, every rate-limit 429) adds a
    `Retry-After` header.

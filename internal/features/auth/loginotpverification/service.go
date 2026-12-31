@@ -123,8 +123,13 @@ func (s *service) verify(ctx context.Context, req Request, client Client) (Resul
 		taken   bool // a failure token was taken for failKey
 		failKey string
 	)
-	err := s.store.RunInTx(ctx, func(q Querier) error {
-		ch, err := q.LockLoginChallenge(ctx, onetimetoken.Hash(req.ChallengeToken))
+	// The whole transaction runs on a ctx the caller can't cancel (decision
+	// 0046): it is short, and a hang-up between the comparison and the commit
+	// would otherwise roll the wrong-code count back and give the limiter token
+	// back — a free, uncounted guess.
+	txCtx := context.WithoutCancel(ctx)
+	err := s.store.RunInTx(txCtx, func(q Querier) error {
+		ch, err := q.LockLoginChallenge(txCtx, onetimetoken.Hash(req.ChallengeToken))
 		if errors.Is(err, sql.ErrNoRows) {
 			return invalidChallenge(authshared.InvalidChallengeMessage, fmt.Errorf("LockLoginChallenge() (%s): unknown token: %w", feature, err))
 		}
@@ -139,7 +144,7 @@ func (s *service) verify(ctx context.Context, req Request, client Client) (Resul
 		// Take before the comparison, so parallel guesses can't outrun the
 		// count.
 		failKey = FailureKey(ch.UserID)
-		d, err := s.failures.Take(ctx, failKey)
+		d, err := s.failures.Take(txCtx, failKey)
 		if err != nil {
 			return internal("failures.Take()", err)
 		}
@@ -150,7 +155,7 @@ func (s *service) verify(ctx context.Context, req Request, client Client) (Resul
 		taken = true
 
 		if !authshared.LoginCodeMatches(ch.CodeHash, req.ChallengeToken, req.Code) {
-			ended, err := q.CountWrongLoginCode(ctx, sqlc.CountWrongLoginCodeParams{ID: ch.ID, MaxAttempts: authshared.LoginCodeMaxAttempts})
+			ended, err := q.CountWrongLoginCode(txCtx, sqlc.CountWrongLoginCodeParams{ID: ch.ID, MaxAttempts: authshared.LoginCodeMaxAttempts})
 			if err != nil {
 				return internal("CountWrongLoginCode()", err)
 			}
@@ -166,7 +171,7 @@ func (s *service) verify(ctx context.Context, req Request, client Client) (Resul
 		}
 		judged = rightCode
 
-		user, err := q.GetUserForSession(ctx, ch.UserID)
+		user, err := q.GetUserForSession(txCtx, ch.UserID)
 		if err != nil {
 			return internal("GetUserForSession()", err)
 		}
@@ -175,13 +180,13 @@ func (s *service) verify(ctx context.Context, req Request, client Client) (Resul
 				fmt.Errorf("(%s): user %d is not active", feature, user.ID))
 		}
 
-		if err = q.EndLoginChallenge(ctx, sqlc.EndLoginChallengeParams{ID: ch.ID, Reason: authshared.ChallengeEndVerified}); err != nil {
+		if err = q.EndLoginChallenge(txCtx, sqlc.EndLoginChallengeParams{ID: ch.ID, Reason: authshared.ChallengeEndVerified}); err != nil {
 			return internal("EndLoginChallenge()", err)
 		}
-		if err = q.MarkEmailVerifiedIfUnverified(ctx, user.ID); err != nil {
+		if err = q.MarkEmailVerifiedIfUnverified(txCtx, user.ID); err != nil {
 			return internal("MarkEmailVerifiedIfUnverified()", err)
 		}
-		res, err = s.startSession(ctx, q, user, ch.TrustDevice, client)
+		res, err = s.startSession(txCtx, q, user, ch.TrustDevice, client)
 		return err
 	})
 

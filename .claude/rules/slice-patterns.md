@@ -229,8 +229,16 @@ func (s *Store) RunInTx(ctx context.Context, fn func(q Querier) error) error {
 ```
 
 `tx.Exec` commits when `fn` returns nil and rolls back on an error, **a panic** or `runtime.Goexit` (a deferred
-rollback; the panic goes on): a service's `*gin.Context` (`Done` is nil) and a background job's detached ctx are never
-cancelled, so nothing else would end the transaction (decision 0002, amended 2026-12-27).
+rollback; the panic goes on): a panic cancels neither a service's `*gin.Context` (live until its client hangs up) nor
+a background job's detached ctx, so nothing else would end the transaction (decision 0002, amended 2026-12-27).
+
+**A hang-up cancels the transaction** (decision 0046: the `*gin.Context` falls back to the request's ctx): one not yet
+committed rolls back whole, the request is answered `499`. That is right for the caller's own work. **A
+security-relevant write must not depend on the caller staying** (a revocation, a count that guards against
+guessing): run its transaction on `context.WithoutCancel(ctx)` as a whole when it is short
+(`auth/loginotpverification`), or redo it detached when the request's transaction didn't commit it (`auth/refresh`'s
+reuse revocation, through `authshared.EndSession`). Its test calls the service on a cancelled ctx and asserts the
+write is in the table.
 
 `mockgen -source=store.go` → `MockStoreI` + `MockQuerier`. Service:
 

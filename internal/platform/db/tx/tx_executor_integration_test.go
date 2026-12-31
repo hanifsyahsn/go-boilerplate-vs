@@ -101,9 +101,10 @@ func TestTx_Exec_I(t *testing.T) {
 
 // TestTx_Exec_Panic_I: a panic inside fn rolls the transaction back and gives
 // its connection back to the pool before the panic goes on. database/sql ends a
-// transaction by itself only when its ctx is cancelled, and neither ctx a
-// transaction runs on here ever is: a request's *gin.Context (Done is nil,
-// ContextWithFallback is off) and a background job's (requestid.Detach).
+// transaction by itself only when its ctx is cancelled, and a panic cancels
+// neither ctx a transaction runs on here: a request's *gin.Context (it falls
+// back to the request's ctx, live until the client hangs up — decision 0046)
+// and a background job's (requestid.Detach, never cancelled).
 // Without the rollback every such panic would keep one connection out of the
 // pool for good, and the write's locks held.
 func TestTx_Exec_Panic_I(t *testing.T) {
@@ -130,7 +131,8 @@ func TestTx_Exec_Panic_I(t *testing.T) {
 			ctx: func(t *testing.T) context.Context {
 				reqCtx, cancel := context.WithCancel(context.Background())
 				t.Cleanup(cancel)
-				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c, engine := gin.CreateTestContext(httptest.NewRecorder())
+				engine.ContextWithFallback = true // as server.NewRouter sets it
 				c.Request = httptest.NewRequest(http.MethodPost, "/api/notes", nil).WithContext(reqCtx)
 				require.NotNil(t, c.Request.Context().Done(), "the request's own ctx can be cancelled")
 				return c
@@ -146,7 +148,7 @@ func TestTx_Exec_Panic_I(t *testing.T) {
 
 			inUse := testDB.Stats().InUse
 			ctx := tc.ctx(t)
-			require.Nil(t, ctx.Done(), "this ctx is never cancelled, so database/sql won't end the transaction")
+			require.NoError(t, ctx.Err(), "this ctx is live through the panic, so database/sql won't end the transaction")
 			var pid int
 			require.PanicsWithValue(t, tc.panicWith, func() {
 				_ = Exec(ctx, testDB, identityFactory, func(tx *sql.Tx) error {

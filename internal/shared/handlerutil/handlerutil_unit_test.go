@@ -365,6 +365,8 @@ func TestWriteError_LogContext_U(t *testing.T) {
 		err       error
 		wantLevel string
 		wantMsg   string
+		// wantStatus: 0 => 500.
+		wantStatus int
 	}{
 		{
 			name:      "a live request: request failed at error",
@@ -373,14 +375,14 @@ func TestWriteError_LogContext_U(t *testing.T) {
 			wantLevel: "ERROR", wantMsg: "request failed",
 		},
 		{
-			name: "a cancelled request: request cancelled at warn",
+			name: "a cancelled request: request cancelled at warn, answered 499 (decision 0046)",
 			request: func() *http.Request {
 				ctx, cancel := context.WithCancel(context.Background())
 				cancel()
 				return httptest.NewRequest(http.MethodGet, "/x", nil).WithContext(ctx)
 			},
 			err:       errors.New("pq: canceling statement due to user request"),
-			wantLevel: "WARN", wantMsg: "request cancelled",
+			wantLevel: "WARN", wantMsg: "request cancelled", wantStatus: 499,
 		},
 		{
 			name:      "no request: falls back to context.Background",
@@ -406,7 +408,11 @@ func TestWriteError_LogContext_U(t *testing.T) {
 			}
 
 			require.True(t, WriteError(c, tc.err, "Test Handler"))
-			require.Equal(t, http.StatusInternalServerError, w.Code)
+			wantStatus := tc.wantStatus
+			if wantStatus == 0 {
+				wantStatus = http.StatusInternalServerError
+			}
+			require.Equal(t, wantStatus, w.Code)
 
 			var rec map[string]any
 			require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &rec), buf.String())

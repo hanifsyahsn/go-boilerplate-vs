@@ -196,6 +196,13 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 	}
 
 	r := gin.New()
+	// A client that hangs up cancels its request's work (decision 0046): the
+	// *gin.Context a service gets as its ctx takes Done / Err / Deadline / Value
+	// from the request's context, which net/http cancels on a hang-up, so its
+	// queries, Redis calls and transactions stop (a transaction not yet
+	// committing rolls back whole). What must finish anyway runs on
+	// context.WithoutCancel in the service that owns it.
+	r.ContextWithFallback = true
 	// gin trusts every proxy by default, which lets any client set its own
 	// IP through X-Forwarded-For. nil trusts none.
 	var trusted []string

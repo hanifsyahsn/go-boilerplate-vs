@@ -189,3 +189,45 @@ func TestRedis_StoredStatePrecision_I(t *testing.T) {
 		})
 	}
 }
+
+// TestWithFallback_CallerGone_I: a hang-up must not let a caller refill a
+// Redis bucket (decision 0046, review R1). A login takes its token, a query
+// fails because the client left, and the give-back runs on a ctx that
+// outlives the request, to both stores; had the hung-up Take fallen back to
+// memory, that give-back would add to Redis a token Redis never took.
+func TestWithFallback_CallerGone_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	c := testRedis(t)
+
+	testCases := []struct {
+		name string
+	}{
+		{name: "an empty Redis bucket stays empty through hung-up attempts and their give-backs"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rate := Rate{Burst: 1, Per: time.Hour}
+			l := WithFallback(newTestRedis(c, rate, uuid.NewString()), NewMemory(rate), "auth")
+			d, err := l.Take(context.Background(), "k")
+			require.NoError(t, err)
+			require.True(t, d.Allowed, "the one token")
+
+			for range 3 {
+				gone, hangUp := context.WithCancel(context.Background())
+				hangUp()
+				d, err := l.Take(gone, "k")
+				require.ErrorIs(t, err, context.Canceled, "the hung-up attempt is an error, not a memory token")
+				if err == nil && d.Allowed {
+					// The login's next query fails (the client left): it gives
+					// the token it was handed back, as login does.
+					require.NoError(t, l.Return(context.WithoutCancel(gone), "k"))
+				}
+			}
+			d, err = l.Take(context.Background(), "k")
+			require.NoError(t, err)
+			require.False(t, d.Allowed, "the bucket is still empty")
+		})
+	}
+}

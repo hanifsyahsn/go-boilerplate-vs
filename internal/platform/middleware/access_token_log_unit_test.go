@@ -30,11 +30,13 @@ func TestAccessTokenMiddleware_LogContext_U(t *testing.T) {
 		dbErr     error
 		wantLevel string
 		wantMsg   string
+		// wantStatus: 0 => 500.
+		wantStatus int
 	}{
 		{name: "a live request's DB error is request failed", dbErr: errors.New("pq: connection refused"), wantLevel: "ERROR", wantMsg: "request failed"},
 		{
-			name: "a cancelled request's DB error is request cancelled", cancelled: true,
-			dbErr: errors.New("pq: canceling statement due to user request"), wantLevel: "WARN", wantMsg: "request cancelled",
+			name: "a cancelled request's DB error is request cancelled, answered 499 (decision 0046)", cancelled: true,
+			dbErr: errors.New("pq: canceling statement due to user request"), wantLevel: "WARN", wantMsg: "request cancelled", wantStatus: 499,
 		},
 	}
 
@@ -68,7 +70,11 @@ func TestAccessTokenMiddleware_LogContext_U(t *testing.T) {
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 
-			require.Equal(t, http.StatusInternalServerError, w.Code)
+			wantStatus := tc.wantStatus
+			if wantStatus == 0 {
+				wantStatus = http.StatusInternalServerError
+			}
+			require.Equal(t, wantStatus, w.Code)
 			var rec map[string]any
 			require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &rec), buf.String())
 			require.Equal(t, tc.wantLevel, rec["level"])

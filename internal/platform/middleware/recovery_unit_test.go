@@ -35,6 +35,8 @@ func TestRecovery_U(t *testing.T) {
 		wantMsg    string
 		wantStack  bool
 		wantHook   bool
+		// clientGone cancels the request's ctx before the handler runs (the client hung up).
+		clientGone bool
 	}{
 		{name: "a request with no panic passes through untouched: its answer, no log record, no alert",
 			handler:    func(c *gin.Context) { c.String(http.StatusOK, "ok") },
@@ -42,6 +44,11 @@ func TestRecovery_U(t *testing.T) {
 		{name: "a handler panic is a JSON:API 500, logged once with its stack and reported",
 			handler:    func(*gin.Context) { panic("boom") },
 			wantStatus: http.StatusInternalServerError, wantBody: `"code":"internal_error"`,
+			wantLevel: "ERROR", wantMsg: "panic recovered", wantStack: true, wantHook: true},
+		{name: "a handler panic on a request whose client hung up is still a 500, not 499: a server bug (decision 0046)",
+			handler:    func(*gin.Context) { panic("boom") },
+			clientGone: true,
+			wantStatus: http.StatusInternalServerError, wantBody: `"status":"500"`,
 			wantLevel: "ERROR", wantMsg: "panic recovered", wantStack: true, wantHook: true},
 		{name: "a panic with an error value is the same 500",
 			handler:    func(*gin.Context) { panic(fmt.Errorf("nil map")) },
@@ -91,6 +98,11 @@ func TestRecovery_U(t *testing.T) {
 			req.Header.Set("Cookie", secretCookie)
 			req.Header.Set("Authorization", "Bearer secret-bearer-token")
 			req.Header.Set("X-API-Key", "secret-api-key-0123456789abcdef0123")
+			if tc.clientGone {
+				gone, hangUp := context.WithCancel(req.Context())
+				hangUp()
+				req = req.WithContext(gone)
+			}
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 

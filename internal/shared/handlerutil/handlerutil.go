@@ -103,8 +103,10 @@ func WriteError(c *gin.Context, err error, where string) bool {
 }
 
 // RequestContext is the context to log an error with: the request's own, so
-// a client cancellation is visible (a *gin.Context's Err() is always nil),
-// or context.Background() when there's no request (gin.CreateTestContext).
+// a client cancellation is visible whatever the engine's ContextWithFallback
+// (on in server.NewRouter, decision 0046; off in a bare gin.CreateTestContext,
+// whose *gin.Context Err() is then always nil), or context.Background() when
+// there's no request.
 func RequestContext(c *gin.Context) context.Context {
 	if c.Request == nil {
 		return context.Background()

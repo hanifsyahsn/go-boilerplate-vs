@@ -52,7 +52,7 @@ discussion, open points marked in the file.
 | [0043](0043-uber-mock.md) | Mocks from `go.uber.org/mock` (golang/mock is archived); mockgen pinned as a `go.mod` tool (`go tool mockgen`, `make mock`), every mock regenerated | built |
 | [0044](0044-jwt-key-rotation.md) | JWT key rotation: a `kid` in every token (derived from the public key), one signing key and a verifying keyset (`EC_PUBLIC_KEY_PATHS_PREVIOUS`), a planned rotation signs nobody out, a leak rotates without a previous key; no JWKS unless other services verify; the runbook in the README | built |
 | [0045](0045-tokens-in-the-body-on-request.md) | Tokens in a response body only for a client that asks: refresh mirrors how the token came in (cookie in → cookies only, body in → body only), the login-code verification takes `token_delivery: "body"`; breaking for non-browser clients | built |
-| [0046](0046-cancel-on-hang-up.md) | A client that hangs up cancels its request's work: gin's `ContextWithFallback` on, a cancelled request recorded as `499`, the security writes (refresh's reuse revocation, the login-code verification) on `context.WithoutCancel` | accepted |
+| [0046](0046-cancel-on-hang-up.md) | A client that hangs up cancels its request's work: gin's `ContextWithFallback` on, a cancelled request recorded as `499`, the security writes (refresh's reuse revocation, the login-code verification) on `context.WithoutCancel` | built |
 
 The list of derivatives, where each decision came from and the adoption tracker are kept out of this public repo,
 in a gitignored `DERIVATIVES.local.md` next to this file on the maintainer's machine.

@@ -125,6 +125,13 @@ func WriteErrors(w http.ResponseWriter, errs ...*apperror.AppError) {
 	WriteErrorsContext(context.Background(), w, errs...)
 }
 
+// StatusClientClosedRequest (499, nginx's "client closed request") is the
+// status of an answer whose 5xx came from the client going away (decision
+// 0046): nobody receives it, but the access log, the activity row and the
+// request metrics then say what happened, and an alert on the 5xx rate stays
+// about the server.
+const StatusClientClosedRequest = 499
+
 // WriteErrorsContext writes errs like WriteErrors and logs each one's wrapped
 // cause with ctx:
 //
@@ -135,8 +142,12 @@ func WriteErrors(w http.ResponseWriter, errs ...*apperror.AppError) {
 //     context.DeadlineExceeded stays an error: that's our timeout.
 //   - a 4xx: "request rejected" at warn.
 //
+// When every 5xx of errs is such a cancelled one, the answer's status (and
+// each error object's) is StatusClientClosedRequest instead (decision 0046);
+// a 4xx keeps its own status, so does an answer with a real 5xx among them.
+//
 // Pass the request's own context (c.Request.Context()), not a *gin.Context:
-// its Err() is always nil. The request id comes from ctx; when ctx carries
+// its Err() is nil unless the engine's ContextWithFallback is on. The request id comes from ctx; when ctx carries
 // none it's read back from the response header (middleware.RequestID sets it
 // before the handlers run), so it's logged once either way.
 func WriteErrorsContext(ctx context.Context, w http.ResponseWriter, errs ...*apperror.AppError) {
@@ -148,6 +159,7 @@ func WriteErrorsContext(ctx context.Context, w http.ResponseWriter, errs ...*app
 
 	objects := make([]ErrorObject, 0, len(errs))
 	status := 0
+	cancelled, failed := 0, 0 // the 5xx of errs: the client's going away / the server's own
 	for _, e := range errs {
 		s := e.Code.Status()
 		switch {
@@ -159,6 +171,14 @@ func WriteErrorsContext(ctx context.Context, w http.ResponseWriter, errs ...*app
 			status = http.StatusBadRequest
 		}
 
+		gone := s >= 500 && (ctxCancelled || errors.Is(e, context.Canceled))
+		switch {
+		case gone:
+			cancelled++
+		case s >= 500:
+			failed++
+		}
+
 		if e.Err != nil {
 			args := []any{"status", s, "code", e.Code.String(), "err", e.Err}
 			if reqID != "" {
@@ -167,7 +187,7 @@ func WriteErrorsContext(ctx context.Context, w http.ResponseWriter, errs ...*app
 			switch {
 			case s < 500:
 				slog.WarnContext(ctx, "request rejected", args...)
-			case ctxCancelled || errors.Is(e, context.Canceled):
+			case gone:
 				slog.WarnContext(ctx, "request cancelled", args...)
 			default:
 				slog.ErrorContext(ctx, "request failed", args...)
@@ -179,6 +199,14 @@ func WriteErrorsContext(ctx context.Context, w http.ResponseWriter, errs ...*app
 	if status == 0 {
 		// defensive: callers always pass at least one error
 		status = http.StatusInternalServerError
+	}
+	if cancelled > 0 && failed == 0 {
+		status = StatusClientClosedRequest
+		for i, e := range errs {
+			if e.Code.Status() >= 500 {
+				objects[i].Status = strconv.Itoa(StatusClientClosedRequest)
+			}
+		}
 	}
 	// The longest wait any error asks for (a rate limit's 429).
 	var retryAfter time.Duration

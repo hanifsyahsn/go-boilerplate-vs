@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -115,6 +116,29 @@ func TestService_Verify_I(t *testing.T) {
 				require.NoError(t, err)
 				_, err = svc.Verify(context.Background(), Request{ChallengeToken: testToken, Code: testCode}, client)
 				require.Equal(t, authshared.CodeInvalidChallenge, codeOf(err))
+				require.Equal(t, 1, testhelper.CountRows(t, testDB, "auth_sessions"))
+			}},
+		{name: "a wrong code from a client that hung up is still counted on the challenge and in the limiter (decision 0046)",
+			run: func(t *testing.T, userID int64) {
+				seedChallenge(t, testhelper.SeedLoginChallengeParams{UserID: userID})
+				failures := ratelimit.NewMemory(ratelimit.Rate{Burst: 1, Per: time.Hour})
+				gone, hangUp := context.WithCancel(context.Background())
+				hangUp()
+				_, err := newService(failures).Verify(gone, Request{ChallengeToken: testToken, Code: "135791"}, client)
+				require.Equal(t, authshared.CodeWrongCode, codeOf(err))
+				require.Equal(t, int32(1), testhelper.GetLoginChallenges(t, testDB, userID)[0].Attempts, "the guess was counted")
+				d, err := failures.Take(context.Background(), "otp:"+strconv.FormatInt(userID, 10))
+				require.NoError(t, err)
+				require.False(t, d.Allowed, "the limiter token stayed taken: no free guess")
+			}},
+		{name: "the right code from a client that hung up still ends the challenge and starts one session",
+			run: func(t *testing.T, userID int64) {
+				seedChallenge(t, testhelper.SeedLoginChallengeParams{UserID: userID})
+				gone, hangUp := context.WithCancel(context.Background())
+				hangUp()
+				_, err := newService(roomy()).Verify(gone, Request{ChallengeToken: testToken, Code: testCode}, client)
+				require.NoError(t, err)
+				require.Equal(t, authshared.ChallengeEndVerified, testhelper.GetLoginChallenges(t, testDB, userID)[0].EndReason.String)
 				require.Equal(t, 1, testhelper.CountRows(t, testDB, "auth_sessions"))
 			}},
 		{name: "five wrong codes: four wrong_code, the fifth ends the challenge (too_many_attempts); then even the right code is invalid_challenge",

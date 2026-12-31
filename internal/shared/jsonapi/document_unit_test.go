@@ -201,6 +201,7 @@ func TestWriteErrorsContext_Log_U(t *testing.T) {
 		wantMsg    string
 		wantID     string // "" => no request_id attribute
 		wantUserID int64  // 0 => no user_id attribute
+		wantStatus int    // 0 => the error's own
 	}{
 		{
 			name: "a live 500: request failed at error", ctx: live, headerID: "ctx-id",
@@ -210,12 +211,12 @@ func TestWriteErrorsContext_Log_U(t *testing.T) {
 		{
 			name: "a cancelled ctx with a pq-style error: request cancelled at warn", ctx: cancelled, headerID: "ctx-id",
 			err:     apperror.New(apperror.CodeInternal, "Oops.", errors.New("pq: canceling statement due to user request")),
-			wantLog: true, wantLevel: "WARN", wantMsg: "request cancelled", wantID: "ctx-id",
+			wantLog: true, wantLevel: "WARN", wantMsg: "request cancelled", wantID: "ctx-id", wantStatus: StatusClientClosedRequest,
 		},
 		{
 			name: "context.Canceled in the chain: request cancelled at warn", ctx: live,
 			err:     apperror.New(apperror.CodeInternal, "Oops.", fmt.Errorf("get note: %w", context.Canceled)),
-			wantLog: true, wantLevel: "WARN", wantMsg: "request cancelled", wantID: "ctx-id",
+			wantLog: true, wantLevel: "WARN", wantMsg: "request cancelled", wantID: "ctx-id", wantStatus: StatusClientClosedRequest,
 		},
 		{
 			name: "a deadline exceeded is our timeout: request failed at error", ctx: expired,
@@ -263,7 +264,11 @@ func TestWriteErrorsContext_Log_U(t *testing.T) {
 			}
 			WriteErrorsContext(tc.ctx(), w, tc.err)
 
-			require.Equal(t, tc.err.Code.Status(), w.Code)
+			wantStatus := tc.wantStatus
+			if wantStatus == 0 {
+				wantStatus = tc.err.Code.Status()
+			}
+			require.Equal(t, wantStatus, w.Code)
 			if tc.err.Err != nil {
 				require.NotContains(t, w.Body.String(), tc.err.Err.Error(), "the cause is never in the body")
 			}
@@ -277,7 +282,7 @@ func TestWriteErrorsContext_Log_U(t *testing.T) {
 			require.NoError(t, json.Unmarshal(line, &rec), buf.String())
 			require.Equal(t, tc.wantLevel, rec["level"])
 			require.Equal(t, tc.wantMsg, rec["msg"])
-			require.Equal(t, float64(w.Code), rec["status"])
+			require.Equal(t, float64(tc.err.Code.Status()), rec["status"], "the error's own status (an answer may be 499)")
 			require.Equal(t, tc.err.Code.String(), rec["code"])
 			require.Equal(t, tc.err.Err.Error(), rec["err"])
 			if tc.wantID != "" {
@@ -463,6 +468,69 @@ func TestWriteErrors_RetryAfter_U(t *testing.T) {
 			WriteErrors(w, tc.errs...)
 			require.Equal(t, tc.want, w.Header().Get(apperror.RetryAfterHeader))
 			require.Equal(t, tc.errs[0].Code.Status(), w.Code)
+		})
+	}
+}
+
+// TestWriteErrorsContext_ClientClosedRequest_U: a 5xx that only the client's
+// going away caused answers 499 (decision 0046); anything else keeps its status.
+func TestWriteErrorsContext_ClientClosedRequest_U(t *testing.T) {
+	cancelled := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	expired := func() context.Context {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		t.Cleanup(cancel)
+		return ctx
+	}
+	internal := func(err error) *apperror.AppError { return apperror.New(apperror.CodeInternal, "Oops.", err) }
+	invalid := apperror.New(apperror.CodeUnprocessableEntity, "Bad.", errors.New("bad field"))
+
+	testCases := []struct {
+		name         string
+		ctx          func() context.Context
+		errs         []*apperror.AppError
+		wantStatus   int
+		wantStatuses []string // each error object's status
+	}{
+		{name: "a 500 on a cancelled ctx: 499", ctx: cancelled, errs: []*apperror.AppError{internal(errors.New("pq: canceling statement"))},
+			wantStatus: StatusClientClosedRequest, wantStatuses: []string{"499"}},
+		{name: "context.Canceled in the chain on a live ctx: 499", ctx: context.Background, errs: []*apperror.AppError{internal(fmt.Errorf("q: %w", context.Canceled))},
+			wantStatus: StatusClientClosedRequest, wantStatuses: []string{"499"}},
+		{name: "a 500 with no cause on a cancelled ctx: 499", ctx: cancelled, errs: []*apperror.AppError{internal(nil)},
+			wantStatus: StatusClientClosedRequest, wantStatuses: []string{"499"}},
+		{name: "our own deadline stays a 500", ctx: expired, errs: []*apperror.AppError{internal(fmt.Errorf("q: %w", context.DeadlineExceeded))},
+			wantStatus: http.StatusInternalServerError, wantStatuses: []string{"500"}},
+		{name: "a live 500 stays a 500", ctx: context.Background, errs: []*apperror.AppError{internal(errors.New("db down"))},
+			wantStatus: http.StatusInternalServerError, wantStatuses: []string{"500"}},
+		{name: "a 4xx on a cancelled ctx keeps its status", ctx: cancelled, errs: []*apperror.AppError{invalid},
+			wantStatus: http.StatusUnprocessableEntity, wantStatuses: []string{"422"}},
+		{name: "a cancelled 500 with a 422: 499, the 422 object keeps its own", ctx: cancelled, errs: []*apperror.AppError{invalid, internal(errors.New("pq: canceling statement"))},
+			wantStatus: StatusClientClosedRequest, wantStatuses: []string{"422", "499"}},
+		{name: "a real 500 next to a cancelled one: the server's 500 wins", ctx: context.Background,
+			errs:       []*apperror.AppError{internal(fmt.Errorf("q: %w", context.Canceled)), internal(errors.New("db down"))},
+			wantStatus: http.StatusInternalServerError, wantStatuses: []string{"500", "500"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.DiscardHandler))
+			defer slog.SetDefault(prev)
+
+			w := httptest.NewRecorder()
+			WriteErrorsContext(tc.ctx(), w, tc.errs...)
+
+			require.Equal(t, tc.wantStatus, w.Code)
+			var doc ErrorDocument
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &doc))
+			got := make([]string, 0, len(doc.Errors))
+			for _, e := range doc.Errors {
+				got = append(got, e.Status)
+			}
+			require.Equal(t, tc.wantStatuses, got)
 		})
 	}
 }

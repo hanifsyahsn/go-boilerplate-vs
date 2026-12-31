@@ -120,7 +120,9 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   challenge's `trust_device`, untrusted capped) → 200 with the account as `data` and the pair delivered as the
   document's optional `token_delivery` asks (*Cookies or body* below). Limiter give-backs (on `context.WithoutCancel`): the right code `Reset`s (even if the rest
   failed — not a guess); no code judged or a judgement that didn't commit `Return`s; a counted wrong code keeps
-  it. Lock order: the challenge row, then `users` (`MarkEmailVerifiedIfUnverified`) — password reset / change end the
+  it. **The whole tx runs on `context.WithoutCancel`** (decision 0046): a hang-up between the comparison and the commit
+  would roll the count back and give the token back — a free guess (`TestService_Verify_CallerGone_U`, the hang-up
+  cases of `TestService_Verify_I`). Lock order: the challenge row, then `users` (`MarkEmailVerifiedIfUnverified`) — password reset / change end the
   challenges **first** (`EndUserLoginChallenges`, before their `users` write), and any new path touching both does too. Tests: `TestService_Verify_U`,
   `TestService_Verify_GiveBack_U`, `TestService_Verify_I` (incl. the right code twice at once → one session),
   `TestHandler_Verify_U`. In cookie mode it sets `app-access-token` (path `/`) and
@@ -168,7 +170,10 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
 - **Reuse detection**: a spent token presented again revokes its whole session (`token_reused`, → 401
   `session_expired`), since it was probably stolen. Exception: within `reuseGrace` (10s, `refresh/service.go`) of
   its rotation it's treated as two tabs refreshing at once — 401 `refresh_superseded`, family kept. Clients should
-  still single-flight their refresh calls.
+  still single-flight their refresh calls. The refresh tx runs on the request's ctx (a rotation for a client that hung
+  up rolls back whole: its old token still works); a reuse whose revocation didn't commit (a hang-up, a DB error) is
+  **redone** through `authshared.EndSession` on `context.WithoutCancel` (decision 0046; its failure → error `refresh:
+  revoke of a reused session failed`, a 500 — `499` when the caller is gone). Tests: `TestService_Refresh_U`, `TestService_Refresh_CallerGone_I`.
 - **Auth 401 codes** (decision 0020): a client branches on the code, never the detail. `unauthorized` = the
   access token is missing / bad / expired (refresh once, retry) — also wrong login credentials and a bad API key;
   `session_ended` / `account_inactive` (`middleware.CodeSessionEnded` / `CodeAccountInactive`, with
@@ -298,7 +303,9 @@ Added 2026-11-09 as the boilerplate's base security.
   expiring after Per + 1 s, every call bounded by `RedisTimeout` (150 ms). Main wraps it: auth limits in
   `ratelimit.WithFallback(redis, memory, name)` (Redis error → the memory one decides; Reset / Return hit both),
   the general per-IP limit in `ratelimit.FailOpen(redis, name)` (error → allowed); both warn `rate limit: store
-  unavailable` (`limiter`, `mode`) at most once per 30 s. One behaviour table runs against both implementations
+  unavailable` (`limiter`, `mode`) at most once per 30 s. **A `Take` whose caller is gone** (ctx done, a hang-up)
+  neither falls back nor fails open: it returns the error (decision 0046) — memory would be charged instead of Redis,
+  and the caller's give-back to both would add to Redis a token it never took (`TestWithFallback_CallerGone_I`). One behaviour table runs against both implementations
   (`runLimiterContract`: `TestMemory_Contract_U`, `TestRedis_Contract_I`), plus `TestRedis_Take_Parallel_I`.
   `ratelimit.NewMemory(rate)` is the in-process one (never errors; one instance only, see *Gotchas* in
   CLAUDE.md; like `NewRedis` it panics on a rate whose token interval `Per / Burst` is zero). It keeps only buckets still refilling (a full one is dropped; swept once per `Per`, and while the
@@ -329,10 +336,8 @@ Added 2026-11-09 as the boilerplate's base security.
   a hash in `login_key`, decision 0029) so a burst of failures on one account raises a security alert; an attempt
   the IP cap refuses has no key. A failed account lookup (a DB error, not "no such email") gives both tokens back with `Return`: no password
   was tried. Every give-back (`Return` / `Reset`, in login and password change) runs on
-  `context.WithoutCancel(ctx)`, so a give-back never depends on the caller's ctx still being live. Today a service's
-  ctx is the `*gin.Context`, whose `Done` is nil (gin's `ContextWithFallback` is off — decided 2026-12-27, kept as a
-  low residual risk): a client that hangs up cancels nothing, and the give-back would run anyway. The guard is for a
-  ctx that can be cancelled (`ContextWithFallback` on, a test, a caller passing `c.Request.Context()`): Redis refuses
+  `context.WithoutCancel(ctx)`, so a give-back never depends on the caller's ctx still being live: a service's
+  `*gin.Context` is cancelled when the client hangs up (`ContextWithFallback` on, decision 0046), Redis refuses
   a call on a cancelled ctx, and the count would stay taken although no password was tried or the right one was
   (`TestService_Login_GiveBackOutlivesRequest_U`, `TestService_Change_ResetOutlivesRequest_U`). Every
   attempt `Take`s a token

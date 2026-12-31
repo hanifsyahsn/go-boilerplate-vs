@@ -1,6 +1,6 @@
 # 0046 — A client that hangs up cancels its request's work
 
-Status: **accepted** (2026-12-31; proposed the same day) — not built yet. Replaces the 2026-12-27 choice to keep
+Status: **built** (2026-12-31; proposed and accepted the same day). Replaces the 2026-12-27 choice to keep
 gin's `ContextWithFallback` off (accepted then as a low residual risk). The owner's answers are in *Decided* at the end.
 
 ## Context
@@ -83,3 +83,31 @@ The three proposed answers, as written above:
 3. The detached list is complete as proposed: refresh's reuse revocation, redone through `authshared.EndSession` on
    `context.WithoutCancel` when its transaction didn't commit; the whole login-code verification transaction on
    `context.WithoutCancel`. A later security-relevant write follows the same rule.
+
+## Built
+- `server.NewRouter` sets `ContextWithFallback = true`.
+- `jsonapi.WriteErrorsContext`: a 5xx whose ctx is cancelled (or whose chain holds `context.Canceled`) is answered
+  `jsonapi.StatusClientClosedRequest` (`499`), and so is each 5xx error object of it; a 4xx keeps its status, a real 5xx
+  next to a cancelled one keeps the document a 5xx; the log line keeps the error's own status. Since `AccessLog`,
+  `Metrics` and `ActivityLog` read the written status, all three say `499`.
+- Refresh: the transaction stays on the request's ctx; once it has found a reuse, a failure to commit it (a hang-up, a
+  DB error) is followed by `authshared.EndSession(token_reused)` in a transaction of its own on
+  `context.WithoutCancel` — counted once, 401 `session_expired`; if that fails too, error `refresh: revoke of a reused
+  session failed` and a 500 (written as `499` when the caller is gone, like any 5xx of a hung-up request).
+- Login-code verification: the whole transaction (lock, the limiter's `Take`, the judgement, the count or the session)
+  on `context.WithoutCancel`.
+- Found in review (round 1): `ratelimit.WithFallback` / `FailOpen` took a hung-up `Take`'s `context.Canceled` for
+  Redis being down and charged the memory bucket (or let the request through); the give-back, on
+  `context.WithoutCancel` to both stores, then added to Redis a token Redis never took — a hang-up per guess would
+  refill a login limit. A `Take` whose ctx is done now returns the error (`TestWithFallback_U`, `TestFailOpen_U`,
+  `TestWithFallback_CallerGone_I` on a real Redis). And `middleware.Recovery` writes its 500 on
+  `context.WithoutCancel`: a panic is the server's bug, a 500 even when the client hung up (`TestRecovery_U`).
+- Tests: `TestRouter_ClientHangUp_I` (a real client hangs up during `pg_sleep`: the query leaves `pg_stat_activity`
+  within 1 s, the write is rolled back, `499` in the access log, `http_requests_total` and the activity row);
+  `TestWriteErrorsContext_ClientClosedRequest_U`; `TestService_Refresh_U` (the redo cases) and
+  `TestService_Refresh_CallerGone_I` (a rotation cancelled before commit: the old token still refreshes; a reuse
+  cancelled before commit: the session revoked); `TestService_Verify_CallerGone_U` and the hang-up cases of
+  `TestService_Verify_I` (a wrong code still counted, the limiter token kept; the right code still signs in). The
+  existing `…OutlivesRequest_U` give-back tests already ran on a cancelled ctx.
+- Changed with it: `TestWriteError_LogContext_U` and `TestAccessTokenMiddleware_LogContext_U` (their cancelled case
+  now expects `499`), `TestTx_Exec_Panic_I` (its `*gin.Context` has the fallback on, as the router sets it).

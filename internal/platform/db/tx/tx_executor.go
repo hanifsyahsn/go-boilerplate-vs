@@ -18,9 +18,10 @@ type QueriesFactory[Q any] func(tx *sql.Tx) Q
 // newQueries or fn, runtime.Goexit): the deferred rollback runs unless the
 // transaction was already committed or rolled back, and a panic goes on
 // untouched. database/sql ends a transaction by itself only when its ctx is
-// cancelled, and none of ours is: a service gets the *gin.Context, whose Done
-// is nil (gin's ContextWithFallback is off), and a background job a detached
-// one (requestid.Detach). Without the deferred rollback a panic would keep the
+// cancelled, and a panic cancels none: a service's *gin.Context falls back to
+// the request's ctx, live until its client hangs up (decision 0046), and a
+// background job's (requestid.Detach) is never cancelled. Without the deferred
+// rollback a panic would keep the
 // connection out of the pool for good, its locks held until the server's
 // idle-in-transaction timeout.
 func Exec[Q any](

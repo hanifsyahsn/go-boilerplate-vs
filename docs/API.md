@@ -504,6 +504,9 @@ the way the old one came in: from the cookie → both cookies replaced, only the
 user is re-read, so the new access token carries the **current** role and a deactivated user gets none. A `401`
 `session_expired`, `session_ended` or `account_inactive` also **clears both cookies** (`Max-Age=0`) — unless the
 token came in a document (no `Set-Cookie` at all); `refresh_superseded` and a `500` leave them as they are.
+A refresh whose client hung up before the server committed it is rolled back whole: the old refresh token still
+works, so retry with it (no reuse, no sign-out). One that hung up after the commit has rotated: a retry with the old
+token within 10 s is `refresh_superseded`, later it counts as reuse — single-flight and don't retry blindly. A token presented again after its rotation still ends its session, hang-up or not.
 
 The refresh token is taken from the `app-refresh-token` cookie; **without the cookie**, send it in
 an optional `sessions` document:
@@ -833,6 +836,11 @@ is about one part of the request, `source` says which — **exactly one** of:
 
 Several errors share the HTTP status when they have the same one; otherwise the response is `400`
 (all `4xx`) or `500`.
+
+**A client that hangs up stops its request** (decision 0046): its queries are cancelled and a write not yet
+committed is rolled back whole — committed whole or not at all, never half. Such a request is recorded as `499`
+(nginx's "client closed request") in the server's logs and metrics; no client receives it. A client that timed out
+can retry: what it abandoned before the commit didn't happen.
 
 ### Request ids
 

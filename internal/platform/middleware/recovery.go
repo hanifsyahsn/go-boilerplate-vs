@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -45,8 +46,10 @@ func Recovery() gin.HandlerFunc {
 			slog.ErrorContext(ctx, "panic recovered", "panic", recovered, "stack", string(debug.Stack()))
 			if !c.Writer.Written() {
 				// No cause on the error: it was logged above with its stack, once. Written before the hook, so a
-				// hook that panics itself can't cost the client its answer.
-				jsonapi.WriteErrorsContext(ctx, c.Writer,
+				// hook that panics itself can't cost the client its answer. On a ctx that can't be cancelled: a
+				// panic is the server's bug, a 500 even when its client hung up (never 499, decision 0046), so the
+				// 5xx alert and the activity log see it.
+				jsonapi.WriteErrorsContext(context.WithoutCancel(ctx), c.Writer,
 					apperror.New(apperror.CodeInternal, apperror.CodeInternal.SafeToThrow(), nil))
 			}
 			c.Abort()

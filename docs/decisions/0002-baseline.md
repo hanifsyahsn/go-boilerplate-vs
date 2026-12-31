@@ -94,7 +94,9 @@ cancelled, and no transaction here runs on such a ctx: a service gets the `*gin.
 (gin's `ContextWithFallback` is off), and a background job a detached one (`requestid.Detach`: register's work after
 its `202`, the password reset request's token). So after any such panic — a request's, recovered into a 500, or a
 job's — the connection never went back to the pool (25 of them: 25 such panics stop the API) and the write kept its
-locks until the server's `idle_in_transaction_session_timeout` (0025 item 5) closed the session.
+locks until the server's `idle_in_transaction_session_timeout` (0025 item 5) closed the session. (Since decision 0046 the `*gin.Context` falls back to
+the request's ctx, cancelled when its client hangs up; a panic still cancels neither, so the rollback below is still
+the only thing that ends such a transaction.)
 
 1. **`tx.Exec` defers a rollback** that runs unless `Exec` already committed or rolled back: a panic in `fn` or in
    the queries factory, and `runtime.Goexit` (a test's `t.FailNow` inside `fn`), end the transaction too. Nothing is
