@@ -1,7 +1,7 @@
 # 0044 — JWT key rotation: a `kid` in every token and a verifying keyset
 
-Status: **accepted** (2026-12-31; proposed the same day) — not built yet. The owner's answers to the open points are
-in *Decided* at the end.
+Status: **built** (2026-12-31; proposed and accepted the same day). The owner's answers to the open points are in
+*Decided* at the end; *Built* says where each item lives.
 
 ## Context
 Tokens are ES256, signed by one private key (`EC_PRIVATE_KEY_PATH`) and verified with its one public key
@@ -43,3 +43,19 @@ schedule and after a departure, and a leak still has its hard stop.
   accepted by accident.
 - **A token without a `kid`:** accepted only while the current key is the pre-change key, checked against it alone;
   the first rotation refuses them (no date to keep in config).
+
+## Built (2026-12-31)
+- Items 1–4: `internal/platform/jwttoken` — `KeyID`, the `kid` header on every token, `verifyingKey` (the key the
+  `kid` names; none → the current key only), `NewTokenMakerES256(private, public, previous, …)` refusing a public key
+  that isn't the private key's half, a key that isn't P-256 and a previous key listed twice or equal to the current
+  one. `EC_PUBLIC_KEY_PATHS_PREVIOUS` (config, optional); `main.newTokenMaker` loads the files and logs the `kid`s.
+  Tests: `TestKeyID_U`, `TestNewTokenMakerES256_U`, `TestMakerES256_KeyRotation_U`, `TestNewTokenMaker_U`.
+- Item 5: the runbook in the README (*Rotating the JWT keys*); compose mounts `internal/platform/config/previous-keys`
+  read-only, and only the files the env lists are read.
+- Item 6: no JWKS endpoint.
+
+## Adopting in a derivative
+1. The `jwttoken` changes (or the same rules in its own token code): `kid` on sign, the key by `kid` on verify, no
+   `kid` → the current key only; the constructor checks.
+2. `EC_PUBLIC_KEY_PATHS_PREVIOUS` in config, `.env.example` and the deploy's env; the `previous-keys` mount.
+3. The runbook; then the first rotation no sooner than `REFRESH_TOKEN_DURATION` after that release, if it can wait.

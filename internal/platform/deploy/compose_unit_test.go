@@ -174,3 +174,32 @@ func TestCompose_AppRestartsAndStopsGracefully_U(t *testing.T) {
 		t.Run(tc.name, tc.check)
 	}
 }
+
+// TestCompose_KeysMountedReadOnly_U: decisions 0022 item 7 and 0044 — the app reads the JWT pair and the folder of
+// previous public keys read-only, every slot through the x-app anchor; nothing else under config/ is mounted.
+func TestCompose_KeysMountedReadOnly_U(t *testing.T) {
+	xApp, services := composeFile(t)
+	const dir = "./internal/platform/config/"
+	const target = "/app/internal/platform/config/"
+
+	testCases := []struct {
+		name  string
+		mount string
+	}{
+		{name: "the private key is mounted read-only", mount: dir + "ec-private.pem:" + target + "ec-private.pem:ro"},
+		{name: "the public key is mounted read-only", mount: dir + "ec-public.pem:" + target + "ec-public.pem:ro"},
+		{name: "the previous public keys' folder is mounted read-only (decision 0044)", mount: dir + "previous-keys:" + target + "previous-keys:ro"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Contains(t, xApp, "    - "+tc.mount+"\n")
+		})
+	}
+
+	t.Run("exactly those three mounts, and no slot mounts anything of its own", func(t *testing.T) {
+		require.Len(t, regexp.MustCompile(`(?m)^    - \./`).FindAllString(xApp, -1), 3)
+		for _, name := range []string{"app", "app_blue", "app_green"} {
+			require.NotContains(t, services[name], "volumes:", name)
+		}
+	})
+}

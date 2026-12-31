@@ -47,6 +47,9 @@ x-app: &app
   volumes:
     - ./internal/platform/config/ec-private.pem:/app/internal/platform/config/ec-private.pem:ro
     - ./internal/platform/config/ec-public.pem:/app/internal/platform/config/ec-public.pem:ro
+    # The public keys of earlier signing keys (decision 0044): only the files EC_PUBLIC_KEY_PATHS_PREVIOUS lists
+    # are read; same owner / mode as ec-public.pem. Compose creates the folder when it is missing (empty = none).
+    - ./internal/platform/config/previous-keys:/app/internal/platform/config/previous-keys:ro
   depends_on:
     redis:
       condition: service_healthy

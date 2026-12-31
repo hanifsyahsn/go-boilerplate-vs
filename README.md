@@ -126,6 +126,44 @@ proxy is public, nginx on the host proxies to `127.0.0.1:${LOCAL_ADDRESS}`, and 
 SSH tunnel. Behind it, set `TRUSTED_PROXIES` to the Docker gateway address the proxy's requests arrive from (the
 `client_ip` in the access log; that address only, not its network's subnet), or every client shares one IP.
 
+### Rotating the JWT keys (decision 0044)
+
+Every token names its signing key (`kid`); a key listed in `EC_PUBLIC_KEY_PATHS_PREVIOUS` still verifies the tokens
+it signed. **When:** once a year, at once when someone with access to the private key leaves, at once on a suspected
+leak. From the app folder on the server (keys owned by uid 10001, see CLAUDE.md *Gotchas*):
+
+```sh
+K=internal/platform/config
+# 1. planned rotation only (yearly, a departure): keep the old public key — skip on a leak
+OLD=$K/previous-keys/ec-public-$(date +%Y%m%d).pem
+sudo mkdir -p $K/previous-keys && sudo chmod 755 $K/previous-keys && sudo cp $K/ec-public.pem $OLD
+sudo chown 10001:10001 $OLD && sudo chmod 444 $OLD
+# 2. the old pair kept root-only for a rollback, then the new pair (openssl can't overwrite the read-only files)
+# (bak-*.pem: gitignored by *.pem, kept out of the build context by **/*.pem, not matched by the ec-*.pem below)
+sudo cp $K/ec-private.pem $K/bak-ec-private-$(date +%Y%m%d).pem && sudo cp $K/ec-public.pem $K/bak-ec-public-$(date +%Y%m%d).pem
+sudo chown 0:0 $K/bak-ec-*.pem && sudo chmod 400 $K/bak-ec-*.pem
+sudo rm -f $K/ec-private.pem $K/ec-public.pem
+(umask 077 && make ec_private) && make ec_public   # the private key is never readable by others, even briefly
+sudo chown 10001:10001 $K/ec-*.pem
+sudo chmod 400 $K/ec-private.pem && sudo chmod 444 $K/ec-public.pem
+# 3. .env (planned only): EC_PUBLIC_KEY_PATHS_PREVIOUS=./internal/platform/config/previous-keys/ec-public-<date>.pem
+./deploy.sh
+docker logs <app> 2>&1 | grep '"jwt keys"'   # signing_kid = the new key, previous_kids = the old one (planned)
+```
+
+- **The deploy failed:** put the `bak-ec-*-<date>.pem` pair back under its own names (`sudo mv`, owner 10001, `400` / `444`), empty
+  `EC_PUBLIC_KEY_PATHS_PREVIOUS`, deploy again. Once the new key serves (a login and a refresh work), `sudo rm` the
+  `bak-ec-*.pem` files: an old private key left on the host is a key that can still leak.
+- **Planned:** nobody is signed out; every refresh re-signs with the new key. After `REFRESH_TOKEN_DURATION` (168h)
+  no live token is the old key's: empty `EC_PUBLIC_KEY_PATHS_PREVIOUS`, deploy, `sudo rm` the old file.
+- **Leak:** no previous key, so every token of the leaked key stops at once — everyone signs in again, on purpose.
+- **The first rotation after the release that brought `kid`s** ends the tokens issued before it (they have no `kid`,
+  and are checked against the current key only): wait `REFRESH_TOKEN_DURATION` after that release when you can.
+- **A rollback past a rotation:** an older container (`./deploy.sh rollback`'s stopped slot, an earlier image) keeps
+  the `.env` it was created with — no `EC_PUBLIC_KEY_PATHS_PREVIOUS` — but mounts the key files as they are on disk
+  now, so it signs with the **new** key and no longer verifies the old one: the sessions from before the rotation are
+  signed out. To roll back the key too, put the `bak-ec-*.pem` pair back first (*The deploy failed*).
+
 ### CI (decision 0037)
 
 Every push runs `make ci`, the same on a laptop, on GitHub Actions (`.github/workflows/ci.yml`) and on Jenkins

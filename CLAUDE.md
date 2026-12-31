@@ -382,7 +382,8 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   `docker exec <app> id` → `uid=10001(app)`, `/healthz` up, a login works. Rollback: the old root Dockerfile (root
   reads any owner), the keys can stay. Regenerating keys on such a server: `sudo rm -f` the old ones first
   (`openssl -out` can't overwrite a read-only file owned by 10001), `make ec_private && make ec_public`, then the
-  `chown` / `chmod` again. `.dockerignore` must keep `**/*.pem` (decision 0022 item 7), or `docker
+  `chown` / `chmod` again — a planned rotation first keeps the old public key in `previous-keys/` (README *Rotating the
+  JWT keys*, decision 0044). `.dockerignore` must keep `**/*.pem` (decision 0022 item 7), or `docker
   build` itself fails once the host user can't read the keys. `docker exec -u 0 -it <app> sh` gives a root shell
   for debugging; the app process stays 10001.
 - **Blue-green deploy is optional** (decision 0035, `DEPLOY_STRATEGY=bluegreen`; default `recreate`, the stop-start
