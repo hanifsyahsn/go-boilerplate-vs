@@ -21,7 +21,13 @@
 # What app, app_blue and app_green share: the image, its environment and key mounts, logging and networks.
 x-app: &app
   image: go_boilerplate_vs_api:${VERSION}
-  restart: "no"
+  # Back up on its own after a crash, an OOM kill or a host reboot (decision 0022 item 11). A container stopped on
+  # purpose stays stopped, reboot included: deploy.sh stops with `docker compose stop` (the old slot of a blue-green
+  # deploy is the rollback, and must not come back as a second live slot).
+  restart: unless-stopped
+  # SIGTERM, then this long before SIGKILL, for every stop (deploy.sh, `docker compose stop / down`, the daemon):
+  # the server's drain (30 s) + the background group (20 s) + 5 s to close and exit. deploy.sh's TIMEOUT is the same.
+  stop_grace_period: 55s
   env_file:
     - .env
   # The app runs as uid 10001 (Dockerfile USER), so on the host the keys belong to it:

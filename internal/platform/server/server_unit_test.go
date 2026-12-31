@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -104,6 +106,103 @@ func TestNewServer_HeaderLimit_U(t *testing.T) {
 			defer func() { _ = resp.Body.Close() }()
 
 			require.Equal(t, tc.wantCode, resp.StatusCode)
+		})
+	}
+}
+
+// TestServer_Run_Shutdown_U: decision 0022 item 11 — a shutdown lets a request that is still inside its write
+// deadline finish (it used to be cut after 5 s), and an idle server stops at once.
+func TestServer_Run_Shutdown_U(t *testing.T) {
+	testCases := []struct {
+		name        string
+		requestTook time.Duration // 0 = no request in flight
+		wantStopIn  time.Duration // Run returns within this after the cancel
+	}{
+		{name: "a request running past the old 5 s still gets its answer, then Run returns cleanly",
+			requestTook: 6 * time.Second, wantStopIn: 12 * time.Second},
+		{name: "with nothing in flight (an idle keep-alive connection included) the server stops at once, not after ShutdownTimeout",
+			wantStopIn: 5 * time.Second},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.GreaterOrEqual(t, ShutdownTimeout, writeTimeout,
+				"a request inside its write deadline must not be cut by the shutdown")
+
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			addr := ln.Addr().String()
+			require.NoError(t, ln.Close())
+
+			started := make(chan struct{}, 1)
+			srv := &Server{httpServer: &http.Server{Addr: addr, ReadHeaderTimeout: time.Second, WriteTimeout: writeTimeout,
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					time.Sleep(tc.requestTook)
+					_, _ = w.Write([]byte("done"))
+				})}}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			runErr := make(chan error, 1)
+			go func() { runErr <- srv.Run(ctx) }()
+
+			type answer struct {
+				status int
+				body   string
+				err    error
+			}
+			answered := make(chan answer, 1)
+			get := func() {
+				var resp *http.Response
+				var getErr error
+				for range 100 { // the listener may not be up yet
+					if resp, getErr = http.Get("http://" + addr + "/"); getErr == nil {
+						break
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				if getErr != nil {
+					answered <- answer{err: getErr}
+					return
+				}
+				defer func() { _ = resp.Body.Close() }()
+				b, readErr := io.ReadAll(resp.Body)
+				answered <- answer{status: resp.StatusCode, body: string(b), err: readErr}
+			}
+			if tc.requestTook > 0 {
+				go get()
+				select { // the request is in the handler before the shutdown starts
+				case <-started:
+				case got := <-answered:
+					t.Fatalf("the request never reached the handler: %+v", got)
+				case err := <-runErr:
+					t.Fatalf("the server didn't start: %v", err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("the request never reached the handler")
+				}
+			} else {
+				get() // proves the server is up, and leaves an idle keep-alive connection behind
+				got := <-answered
+				require.NoError(t, got.err)
+				require.Equal(t, "done", got.body)
+			}
+
+			cancel()
+			select {
+			case err := <-runErr:
+				require.NoError(t, err, "a drained shutdown is no error")
+			case <-time.After(tc.wantStopIn):
+				t.Fatalf("Run didn't return within %s of the cancel", tc.wantStopIn)
+			}
+			if tc.requestTook > 0 {
+				got := <-answered
+				require.NoError(t, got.err)
+				require.Equal(t, http.StatusOK, got.status)
+				require.Equal(t, "done", got.body)
+			}
 		})
 	}
 }

@@ -125,3 +125,52 @@ func keys(m map[string]string) []string {
 	}
 	return out
 }
+
+// TestCompose_AppRestartsAndStopsGracefully_U: decision 0022 item 11 — the app comes back on its own after a crash
+// or a reboot, a stop on purpose leaves it down, and every stop gives it the same time as deploy.sh before SIGKILL.
+func TestCompose_AppRestartsAndStopsGracefully_U(t *testing.T) {
+	xApp, services := composeFile(t)
+	raw, err := os.ReadFile(filepath.Join(utility.ProjectRoot(), "deploy.sh"))
+	require.NoError(t, err)
+	script := []byte(strings.ReplaceAll(string(raw), "\r\n", "\n")) // a Windows checkout may have CRLF
+	timeout := regexp.MustCompile(`(?m)^TIMEOUT=(\d+)\s`).FindSubmatch(script)
+	require.NotNil(t, timeout, "deploy.sh's TIMEOUT not found")
+
+	testCases := []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		{
+			name: "the app restarts unless it was stopped on purpose (crash, OOM kill, host reboot)",
+			check: func(t *testing.T) {
+				require.Regexp(t, `(?m)^  restart: unless-stopped$`, xApp)
+			},
+		},
+		{
+			name: "every stop waits deploy.sh's TIMEOUT before SIGKILL (the app's drain, background work and exit)",
+			check: func(t *testing.T) {
+				require.Regexp(t, `(?m)^  stop_grace_period: `+string(timeout[1])+`s$`, xApp)
+			},
+		},
+		{
+			name: "no slot overrides the restart policy or the grace period",
+			check: func(t *testing.T) {
+				for _, name := range []string{"app", "app_blue", "app_green"} {
+					require.Contains(t, services[name], "<<: *app", name)
+					require.NotContains(t, services[name], "restart:", name)
+					require.NotContains(t, services[name], "stop_grace_period:", name)
+				}
+			},
+		},
+		{
+			name: "the recreate deploy stops the app (a kill would read as a crash to the restart policy)",
+			check: func(t *testing.T) {
+				require.Contains(t, string(script), `docker compose stop --timeout "$TIMEOUT" app`)
+				require.NotContains(t, string(script), "docker kill")
+			},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, tc.check)
+	}
+}

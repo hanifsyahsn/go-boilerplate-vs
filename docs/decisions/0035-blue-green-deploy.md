@@ -5,8 +5,8 @@ Status: built (2026-12-28) — `deploy.sh`, `build.sh`, `docker-compose.yml` (`x
 every other service keeps the stop-start `deploy.sh`.
 
 ## Decision
-1. **Optional, per service.** The default stays the stop-start swap of 0022 item 6: SIGTERM the running container
-   (up to 30 s), then start the new one — a few seconds with no app behind nginx (502s), however graceful the
+1. **Optional, per service.** The default stays the stop-start swap of 0022 item 6: stop the running container
+   (SIGTERM, up to 55 s since 0022 item 11), then start the new one — a few seconds with no app behind nginx (502s), however graceful the
    shutdown is. That is fine for an internal app deployed at a quiet hour. A service used all day by the public, or
    one other apps sign in through, turns blue-green on with `DEPLOY_STRATEGY=bluegreen` (default `recreate`, today's
    behaviour). `./deploy.sh` stays the one command in every runbook. `deploy.sh` reads its settings from the
@@ -41,8 +41,9 @@ every other service keeps the stop-start `deploy.sh`.
       `nginx -s reload`: nginx's new workers send every new request to the new slot, its old workers finish the
       requests they already hold.
    5. **Drain**, then stop: wait `DEPLOY_DRAIN_SECONDS` (default 35 = the app's `WriteTimeout` of 30 s + margin, 0031)
-      so the old slot's last requests end on their own, then `docker compose stop --timeout 30`: SIGTERM and the
-      graceful shutdown as today (the server's 5 s, the background group's 20 s; logging.md). A service with a route
+      so the old slot's last requests end on their own, then `docker compose stop --timeout 55`: SIGTERM and the
+      graceful shutdown as today (the server's 30 s, the background group's 20 s, 5 s to exit; 0022 item 11, amended
+      2026-12-31 from 30 s). A service with a route
       that widens its own write deadline past 30 s raises the drain. An old slot that wasn't running (a new server)
       gets no drain. The old container is **stopped, not removed**: it is the rollback. A stopped stop-start `app`
       is removed once a slot follows a slot (the second blue-green deploy): it is two releases back then, never

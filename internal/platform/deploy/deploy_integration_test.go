@@ -52,7 +52,7 @@ func run(t *testing.T, sh *testhelper.Shell, env, setup, command string, tty boo
 	script := `set -e
 W=$(mktemp -d)
 S=$W/state
-mkdir -p "$S"/exists "$S"/running "$S"/healthy "$S"/broken "$S"/inuse
+mkdir -p "$S"/exists "$S"/running "$S"/restarting "$S"/healthy "$S"/broken "$S"/inuse
 cp /src/deploy.sh /src/build.sh "$W"/
 echo ` + newVersion + ` >"$W"/VERSION
 cat >"$W"/.env <<EOF
@@ -69,6 +69,8 @@ touch "$S"/image "$S"/calls
 # live SERVICE CONTAINER VERSION: running and healthy; stopped SERVICE CONTAINER VERSION: exists, not running.
 live() { touch "$S/exists/$2" "$S/running/$2"; echo "$3" >"$S/healthy/$1"; }
 stopped() { touch "$S/exists/$2"; echo "$3" >"$S/healthy/$1"; }
+# looping CONTAINER: crash-looping under the restart policy (Docker's status "restarting", not "running").
+looping() { touch "$S/exists/$1" "$S/restarting/$1"; }
 upstream() { printf 'server 127.0.0.1:%s;\n' "$1" >"$W"/upstream.conf; }
 upstream 8080
 cat >>"$W"/.env <<'EOF'
@@ -151,15 +153,26 @@ func TestDeployScript_I(t *testing.T) {
 		wantKept     []string // containers that must still exist afterwards
 	}{
 		{
-			name:  "recreate (the default) is the stop-start swap: SIGTERM the running container, then start app",
+			name:  "recreate (the default) is the stop-start swap: a stop (SIGTERM, 55 s), so the restart policy leaves it down, then start app",
 			env:   "DEPLOY_STRATEGY=recreate",
 			setup: `live app ` + appContainer + ` ` + oldVersion,
 			wantCalls: []string{
 				"docker image inspect go_boilerplate_vs_api:" + newVersion,
-				"docker kill --signal=SIGTERM " + appContainer,
+				"docker compose stop --timeout 55 app",
 				"docker compose up -d app",
 			},
-			notCalls:     []string{"--profile bluegreen", "sudo", "curl"},
+			notCalls:     []string{"--profile bluegreen", "sudo", "curl", "docker kill"},
+			wantUpstream: "server 127.0.0.1:8080;",
+		},
+		{
+			name:  "recreate stops an app that is crash-looping (restarting), or the restart policy would bring it back next to the new one",
+			env:   "DEPLOY_STRATEGY=recreate",
+			setup: `looping ` + appContainer,
+			wantCalls: []string{
+				"docker compose stop --timeout 55 app",
+				"docker compose up -d app",
+			},
+			notCalls:     []string{"--profile bluegreen"},
 			wantUpstream: "server 127.0.0.1:8080;",
 		},
 		{
@@ -169,7 +182,7 @@ func TestDeployScript_I(t *testing.T) {
 			wantCalls: []string{
 				"docker compose up -d app",
 			},
-			notCalls:     []string{"docker kill"},
+			notCalls:     []string{"docker kill", "compose stop"},
 			wantUpstream: "server 127.0.0.1:8080;",
 		},
 		{
@@ -183,7 +196,7 @@ func TestDeployScript_I(t *testing.T) {
 				reload,
 				"nginx reloaded with: server 127.0.0.1:8081;",
 				drain,
-				"docker compose --profile bluegreen stop --timeout 30 app",
+				"docker compose --profile bluegreen stop --timeout 55 app",
 				"docker exec " + blueContainer + " id -u",
 			},
 			notCalls:     []string{"docker rm ", "docker kill", "app_green", "rm -f app"},
@@ -200,7 +213,7 @@ func TestDeployScript_I(t *testing.T) {
 				reload,
 				"nginx reloaded with: server 127.0.0.1:8082;",
 				drain,
-				"docker compose --profile bluegreen stop --timeout 30 app_blue",
+				"docker compose --profile bluegreen stop --timeout 55 app_blue",
 			},
 			notCalls:     []string{"docker rm ", upBlue},
 			wantUpstream: "server 127.0.0.1:8082;",
@@ -211,7 +224,7 @@ func TestDeployScript_I(t *testing.T) {
 			wantCalls: []string{
 				upBlue,
 				"nginx reloaded with: server 127.0.0.1:8081;",
-				"docker compose --profile bluegreen stop --timeout 30 app_green",
+				"docker compose --profile bluegreen stop --timeout 55 app_green",
 			},
 			wantUpstream: "server 127.0.0.1:8081;",
 		},
@@ -222,7 +235,7 @@ func TestDeployScript_I(t *testing.T) {
 			wantCalls: []string{
 				upGreen,
 				"nginx reloaded with: server 127.0.0.1:8082;",
-				"docker compose --profile bluegreen stop --timeout 30 app_blue",
+				"docker compose --profile bluegreen stop --timeout 55 app_blue",
 				rmApp,
 			},
 			notCalls:     []string{"rm -f app_blue"},
@@ -239,7 +252,7 @@ func TestDeployScript_I(t *testing.T) {
 				upGreen,
 				"nginx reloaded with: server 127.0.0.1:8082;",
 			},
-			notCalls:     []string{rmApp, "stop --timeout 30 app\n"},
+			notCalls:     []string{rmApp, "stop --timeout 55 app\n"},
 			wantUpstream: "server 127.0.0.1:8082;",
 			wantKept:     []string{appContainer},
 		},
@@ -261,7 +274,7 @@ func TestDeployScript_I(t *testing.T) {
 			wantCalls: []string{
 				"docker compose --profile bluegreen start app",
 				"nginx reloaded with: server 127.0.0.1:8080;",
-				"docker compose --profile bluegreen stop --timeout 30 app_blue",
+				"docker compose --profile bluegreen stop --timeout 55 app_blue",
 			},
 			notCalls:     []string{"app_green"},
 			wantOut:      appContainer + " is live on 127.0.0.1:8080 (version 1.2.0, uid 10001)",
@@ -286,10 +299,10 @@ func TestDeployScript_I(t *testing.T) {
 				"curl -fsS --max-time 2 http://127.0.0.1:8082/healthz",
 				"sleep 1",
 				"docker logs --tail 30 " + greenContainer,
-				"docker compose --profile bluegreen stop --timeout 30 app_green",
+				"docker compose --profile bluegreen stop --timeout 55 app_green",
 				rmGreen,
 			},
-			notCalls:     []string{reload, "stop --timeout 30 app_blue", drain},
+			notCalls:     []string{reload, "stop --timeout 55 app_blue", drain},
 			wantOut:      greenContainer + " stopped and removed (it never served); " + blueContainer + " still serves, nginx unchanged",
 			wantUpstream: "server 127.0.0.1:8081;",
 			wantGone:     []string{greenContainer},
@@ -301,10 +314,10 @@ func TestDeployScript_I(t *testing.T) {
 			wantExit: 1,
 			wantCalls: []string{
 				upGreen,
-				"docker compose --profile bluegreen stop --timeout 30 app_green",
+				"docker compose --profile bluegreen stop --timeout 55 app_green",
 				rmGreen,
 			},
-			notCalls:     []string{reload, "curl", "stop --timeout 30 app_blue"},
+			notCalls:     []string{reload, "curl", "stop --timeout 55 app_blue"},
 			wantOut:      greenContainer + " stopped and removed (it never served); " + blueContainer + " still serves, nginx unchanged",
 			wantUpstream: "server 127.0.0.1:8081;",
 			wantGone:     []string{greenContainer},
@@ -316,7 +329,7 @@ func TestDeployScript_I(t *testing.T) {
 			wantExit: 1,
 			wantCalls: []string{
 				upGreen,
-				"docker compose --profile bluegreen stop --timeout 30 app_green",
+				"docker compose --profile bluegreen stop --timeout 55 app_green",
 				rmGreen,
 			},
 			notCalls:     []string{reload},
@@ -331,10 +344,10 @@ func TestDeployScript_I(t *testing.T) {
 			wantCalls: []string{
 				upGreen,
 				"sudo -n nginx -t",
-				"docker compose --profile bluegreen stop --timeout 30 app_green",
+				"docker compose --profile bluegreen stop --timeout 55 app_green",
 				rmGreen,
 			},
-			notCalls:     []string{reload, "stop --timeout 30 app_blue"},
+			notCalls:     []string{reload, "stop --timeout 55 app_blue"},
 			wantOut:      "nginx -t failed with the new upstream",
 			wantUpstream: "server 127.0.0.1:8081;",
 			wantGone:     []string{greenContainer},
@@ -373,12 +386,37 @@ func TestDeployScript_I(t *testing.T) {
 				checkBlue,
 				"nginx reloaded with: server 127.0.0.1:8081;",
 				drain,
-				"docker compose --profile bluegreen stop --timeout 30 app_green",
+				"docker compose --profile bluegreen stop --timeout 55 app_green",
 			},
 			notCalls:     []string{"up -d", "docker image inspect"},
 			wantOut:      blueContainer + " is live on 127.0.0.1:8081 (version " + oldVersion + ", uid 10001)",
 			wantUpstream: "server 127.0.0.1:8081;",
 			wantKept:     []string{blueContainer, greenContainer},
+		},
+		{
+			name: "rollback away from a crash-looping green stops it at once, with no drain (it serves nothing), so it stays down",
+			setup: `looping ` + greenContainer + `; echo ` + newVersion + ` >"$S"/healthy/app_green; stopped app_blue ` +
+				blueContainer + ` ` + oldVersion + `; upstream 8082`,
+			args: "rollback",
+			wantCalls: []string{
+				"docker compose --profile bluegreen start app_blue",
+				"nginx reloaded with: server 127.0.0.1:8081;",
+				"docker compose --profile bluegreen stop --timeout 55 app_green",
+			},
+			notCalls:     []string{drain},
+			wantUpstream: "server 127.0.0.1:8081;",
+			wantKept:     []string{blueContainer, greenContainer},
+		},
+		{
+			name:  "a crash-looping stop-start app next to the slots is not counted as stopped: not removed",
+			setup: `live app_blue ` + blueContainer + ` ` + oldVersion + `; looping ` + appContainer + `; upstream 8081`,
+			wantCalls: []string{
+				upGreen,
+				"nginx reloaded with: server 127.0.0.1:8082;",
+			},
+			notCalls:     []string{rmApp},
+			wantUpstream: "server 127.0.0.1:8082;",
+			wantKept:     []string{appContainer},
 		},
 		{
 			name:  "rollback after the first blue-green deploy goes back to the stop-start app",
@@ -387,7 +425,7 @@ func TestDeployScript_I(t *testing.T) {
 			wantCalls: []string{
 				"docker compose --profile bluegreen start app",
 				"nginx reloaded with: server 127.0.0.1:8080;",
-				"docker compose --profile bluegreen stop --timeout 30 app_blue",
+				"docker compose --profile bluegreen stop --timeout 55 app_blue",
 			},
 			wantUpstream: "server 127.0.0.1:8080;",
 		},
@@ -490,7 +528,7 @@ func TestDeployScript_I(t *testing.T) {
 			wantCalls: []string{
 				upBlue,
 				"sleep 5",
-				"docker compose --profile bluegreen stop --timeout 30 app",
+				"docker compose --profile bluegreen stop --timeout 55 app",
 			},
 			wantUpstream: "server 127.0.0.1:8081;",
 		},

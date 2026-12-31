@@ -373,8 +373,9 @@ func logAllowedOrigins(ctx context.Context, origins []string) {
 }
 
 // backgroundStopTimeout bounds stopBackground as a whole, jobs then alerts:
-// deploy.sh force-stops 30 s after SIGTERM, the server drain takes up to 5 s,
-// this 20 s, which leaves 5 s to close the pools and exit (decision 0005).
+// deploy.sh (and compose's stop_grace_period) force-stop 55 s after SIGTERM,
+// the server drain takes up to 30 s, this 20 s, which leaves 5 s to close the
+// pools and exit (decisions 0005, 0022 item 11).
 const backgroundStopTimeout = 20 * time.Second
 
 // alertDrainTimeout bounds how long shutdown waits for the last alerts: with

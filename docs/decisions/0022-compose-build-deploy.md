@@ -2,7 +2,7 @@
 
 Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `deploy.sh`, `.dockerignore`;
 amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9), 2026-12-24 (item 3, by 0032) and
-2026-12-31 (item 10)
+2026-12-31 (items 10 and 11)
 
 ## Decision
 1. **Two version variables.** `APP_VERSION` is the app version baked into the binary (`-ldflags -X main.Version`,
@@ -25,7 +25,7 @@ amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9), 2026-12-2
 5. The app port is published as `${LOCAL_ADDRESS}:${ADDRESS}` (host : container) — on `127.0.0.1` since item 8 —
    and the app has no compose profile.
 6. Kept from before: the builder image pinned to the `toolchain` patch, `CGO_ENABLED=0` and `-s -w`, the
-   non-root uid 10001 (0002), the graceful SIGTERM swap in `deploy.sh` (30 s, then `docker compose stop`).
+   non-root uid 10001 (0002), the graceful SIGTERM swap in `deploy.sh` (30 s, then `docker compose stop`; a stop of 55 s since item 11).
 7. **Amended 2026-11-30: the EC keys never enter the build, and on the server they belong to uid 10001.**
    `.dockerignore` lists `**/*.pem` (it said `*.pem`, which only matches the context root — the keys in
    `internal/platform/config/` were copied into the builder stage on every build). On each server the mounted keys
@@ -80,6 +80,27 @@ amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9), 2026-12-2
      password, the healthcheck passes and fails with a wrong one, `CapEff` 0, the password in no process's command
      line nor the `Cmd`); `make ci_image` (the image starts read-only without capabilities up to its config check and
      has `wget`).
+11. **Amended 2026-12-31: the app comes back on its own, and every stop gives it its whole shutdown.**
+   - `restart: unless-stopped` on `x-app` (it was `"no"`, with no recorded reason): after a crash, an OOM kill or a
+     host reboot the API starts again instead of waiting for someone. A container stopped on purpose stays down,
+     reboot included — the old slot of a blue-green deploy is the rollback and must not come back as a second live
+     slot. So `deploy.sh`'s recreate path **stops** the app (`docker compose stop --timeout`), never `docker kill`: a
+     kill would read as a crash on another Docker version. A crash loop (a bad config) restarts with Docker's backoff;
+     the deploy's own check (`/healthz` reports the new version) is what catches it. A crash-looping container is
+     "restarting" to Docker, not "running": `deploy.sh` treats it as active (`active`: running or restarting), so a
+     recreate or a retired slot that is looping is stopped (no drain: it serves nothing) instead of being left to come
+     back, and a looping stop-start `app` next to the slots is not removed as if it were stopped.
+   - **The server drains as long as a request may run**: `server.ShutdownTimeout` = `writeTimeout` (30 s, 0031); it
+     was 5 s, which cut a request still inside its deadline. With nothing in flight `Shutdown` returns at once, so a
+     normal deploy is no slower.
+   - **One stop budget, 55 s**: the drain (30 s) + the background group (`backgroundStopTimeout`, 20 s, 0005) + 5 s to
+     close the pools and exit. `deploy.sh`'s `TIMEOUT` (recreate and blue-green stops) and compose's
+     `stop_grace_period` (every other stop: `compose down`, the daemon at a reboot; Docker's default was 10 s) are both
+     55 s.
+   - Tests: `TestServer_Run_Shutdown_U` (a 6 s request started before the shutdown gets its answer; an idle server
+     stops at once), `TestShutdownBudget_U` (`TIMEOUT` and `stop_grace_period` ≥ drain + background + 5 s),
+     `TestCompose_AppRestartsAndStopsGracefully_U` (the policy, the grace period equal to `TIMEOUT`, no slot
+     overriding them, recreate stops instead of killing), `TestDeployScript_I` (the stop calls).
 
 ## Why
 Every service deploys the same way on the same hosts; one layout means one runbook. The version split lets a dev
@@ -93,6 +114,14 @@ Copy the four files and `.dockerignore`, rename the containers, volumes, label a
 `DB_SOURCE` (and `REDIS_URL`, if set) at the compose service names on the server; create both networks on the host
 before the first deploy, and give the EC keys to uid 10001 (`chown 10001:10001`, private `400`, public `444`; item 7)
 before the first 10001 image runs. Keep the repo's own extra services (e.g. a headless browser).
+
+Item 11 (per-line `sed` on a server's own compose file and `deploy.sh`, then `grep -n`): `restart: unless-stopped` and
+`stop_grace_period: 55s` on the app service (or its anchor); `deploy.sh`'s `TIMEOUT=55` and its recreate stop as
+`docker compose stop --timeout "$TIMEOUT" app` instead of `docker kill` + the wait loop, and an `active` check
+(running or restarting) wherever the script decides whether to stop a container; the server's shutdown timeout =
+its write timeout (`ShutdownTimeout`, exported for `TestShutdownBudget_U`). A service whose background group or write
+timeout differs adds its own numbers. Then `./build.sh` (the Go change goes into the image) and `./deploy.sh`, never a
+`restart`.
 
 Item 9: back up the server's `Dockerfile` (`cp` to `.bak-*`), change the runtime stage's `FROM alpine:latest` to the
 exact tag the boilerplate pins, and add `ARG
@@ -121,6 +150,6 @@ the compose file; point every nginx `proxy_pass` / upstream for this app at `127
 DB client) and move it to the proxy or an SSH tunnel; change each `ports:` line with a per-line `sed` (server
 compose files differ — never paste a whole file); recreate, never `restart`: `docker compose up -d postgres redis`,
 then `./deploy.sh` for the app (it exports `VERSION`, the image tag, which `.env` doesn't hold — a bare `docker
-compose up -d` resolves the app's image to `<name>:` and fails — and swaps the app with its 30 s SIGTERM). Verify:
+compose up -d` resolves the app's image to `<name>:` and fails — and swaps the app with its graceful stop). Verify:
 `docker ps` / `ss -ltnp` show only `127.0.0.1:` for these ports, the domain still answers, `client_ip` in the
 access log is the real client (else fix `TRUSTED_PROXIES`), and `<server IP>:<port>` from another machine fails.

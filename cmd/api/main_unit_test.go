@@ -10,6 +10,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +25,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/server"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -452,6 +457,38 @@ func TestRegisterMetrics_U(t *testing.T) {
 			err := registerMetrics(db, queue)
 			require.ErrorAs(t, err, &dup)
 			require.Equal(t, 3, strings.Count(err.Error(), "duplicate metrics collector registration attempted"), "all three refused")
+		})
+	}
+}
+
+// TestShutdownBudget_U: decisions 0005, 0022 item 11 — deploy.sh and compose wait at least as long as the app's own
+// worst-case shutdown (the server's drain, then the background group, then a margin to close the pools and exit)
+// before they SIGKILL it, so a deploy never cuts a request or the last background work short.
+func TestShutdownBudget_U(t *testing.T) {
+	root := utility.ProjectRoot()
+	script, err := os.ReadFile(filepath.Join(root, "deploy.sh"))
+	require.NoError(t, err)
+	compose, err := os.ReadFile(filepath.Join(root, "docker-compose.yml"))
+	require.NoError(t, err)
+
+	testCases := []struct {
+		name    string
+		pattern string
+		in      []byte
+	}{
+		{name: "deploy.sh's TIMEOUT (recreate and blue-green stops)", pattern: `(?m)^TIMEOUT=(\d+)\s`, in: script},
+		{name: "compose's stop_grace_period (every other stop: compose down, the daemon)", pattern: `(?m)^  stop_grace_period: (\d+)s\r?$`, in: compose},
+	}
+	const exitMargin = 5 * time.Second
+	need := server.ShutdownTimeout + backgroundStopTimeout + exitMargin
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := regexp.MustCompile(tc.pattern).FindSubmatch(tc.in)
+			require.NotNil(t, m, "not found")
+			seconds, err := strconv.Atoi(string(m[1]))
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, time.Duration(seconds)*time.Second, need,
+				"server drain %s + background %s + exit %s", server.ShutdownTimeout, backgroundStopTimeout, exitMargin)
 		})
 	}
 }

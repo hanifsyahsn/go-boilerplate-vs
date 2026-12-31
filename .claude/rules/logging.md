@@ -48,8 +48,9 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   `bgCtx` only **after** `srv.Run` returned (requests drained), then `bg.Wait()`, then stops the **alert sender**
   (its own ctx and group, `stopBackground` in `main.go`: a job finishing late can still alert), then the DB pool
   closes — so the last requests' work is flushed, not lost (`TestStopBackground_U`, `TestGroup_U`).
-  **One deadline over both** (`backgroundStopTimeout` = 20 s: deploy.sh's 30 s − the 5 s server drain − 5 s to
-  close and exit): a job that ignores its cancel is given up at it (warn `background: jobs not finished before
+  **One deadline over both** (`backgroundStopTimeout` = 20 s: deploy.sh's 55 s (and compose's `stop_grace_period`) −
+  the 30 s server drain (`server.ShutdownTimeout` = the write timeout) − 5 s to close and exit; decision 0022 item 11,
+  `TestShutdownBudget_U`): a job that ignores its cancel is given up at it (warn `background: jobs not finished before
   shutdown`), the alerts get what's left, at most `alertDrainTimeout` = 10 s (warn `notifier: alerts not sent
   before shutdown`); nothing is waited for past it but `minWait` (50 ms) (`TestStopBackground_Deadline_U`). A new
   job still returns on its ctx — the deadline is the safety net, not the way to stop it. A service that starts such work takes a `utility.GoFunc` (main passes

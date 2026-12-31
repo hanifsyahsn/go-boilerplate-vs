@@ -128,7 +128,8 @@ make sqlc                      # regenerate every */sqlc package
 make mock SOURCE=path/file.go DESTINATION=path/mock_file.go PKG_NAME=pkg
 make ec_private && make ec_public
 make test_account EMAIL=qa@app.test NAME=QA  # login-OTP test account (password on stdin, hidden at a terminal) → prints its env entry
-./build.sh && ./deploy.sh      # image go_boilerplate_vs_api:$(cat VERSION); deploy = graceful SIGTERM swap
+./build.sh && ./deploy.sh      # image go_boilerplate_vs_api:$(cat VERSION); deploy = graceful stop-start swap
+                               # (55 s stop budget, the app restarts on its own unless stopped: 0022 item 11)
                                # (APP_VERSION = /healthz version via compose build args, VERSION = image tag;
                                # decision 0022); DEPLOY_STRATEGY=bluegreen = blue-green instead, with
                                # `./deploy.sh rollback` (decision 0035)

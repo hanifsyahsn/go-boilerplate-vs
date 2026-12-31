@@ -12,8 +12,11 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 )
 
-// shutdownTimeout is how long in-flight requests get to finish on shutdown.
-const shutdownTimeout = 5 * time.Second
+// ShutdownTimeout is how long in-flight requests get to finish on shutdown:
+// writeTimeout, so a request still inside its own deadline is never cut by a
+// deploy (decision 0022 item 11). With nothing in flight Shutdown returns at
+// once; the wait is only ever as long as the slowest request.
+const ShutdownTimeout = writeTimeout
 
 // The HTTP server's limits (decision 0031), so a slow or idle client can't
 // hold a connection and its goroutine for ever. The reverse proxy has its own;
@@ -89,7 +92,7 @@ func (server *Server) Run(ctx context.Context) error {
 
 	slog.InfoContext(ctx, "shutting down server")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
 	defer cancel()
 
 	if err := server.httpServer.Shutdown(shutdownCtx); err != nil {

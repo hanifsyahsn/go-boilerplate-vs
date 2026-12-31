@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 # ./deploy.sh rollback   blue-green only: back to the slot that ran before
 #
 # DEPLOY_STRATEGY (.env, or the environment first, decision 0035) picks how:
-# - recreate (default): SIGTERM the running container (30 s grace, then stop), then start the new one. A few seconds
-#   with no app behind nginx.
+# - recreate (default): stop the running container (SIGTERM, TIMEOUT = 55 s, then SIGKILL), then start the new one. A
+#   few seconds with no app behind nginx.
 # - bluegreen: start the idle slot (app_blue / app_green), check its /healthz version on the port nginx will use,
 #   point nginx's upstream file at it (nginx -t, reload), wait DEPLOY_DRAIN_SECONDS for the old slot's last requests,
 #   then SIGTERM it. The old container is stopped, not removed: `./deploy.sh rollback` goes back to it.
@@ -19,7 +19,8 @@ export VERSION=$(cat VERSION)
 APP_VERSION=$(cat VERSION)
 CONTAINER_NAME="go_boilerplate_vs_api" # the app service's; the slots add _blue / _green
 IMAGE_TAG="go_boilerplate_vs_api:${VERSION}"
-TIMEOUT=30      # seconds between SIGTERM and stop (the app needs 5 s for requests + 20 s for its background work)
+TIMEOUT=55      # seconds between SIGTERM and SIGKILL: the app's drain (30 s) + its background work (20 s) + 5 s to exit;
+                # docker-compose.yml's stop_grace_period is the same (decision 0022 item 11)
 HEALTH_TRIES=30 # /healthz attempts, one a second, each at most 2 s
 
 ACTION=${1:-deploy}
@@ -45,25 +46,17 @@ fail() {
 # running NAME / exists NAME: the container by its exact name (a plain name filter also matches name_blue). No pipe
 # into `grep -q`: under pipefail, docker writing after grep quit would read as "not running".
 running() { [ -n "$(docker ps -q --filter "name=^$1\$" --filter "status=running")" ]; }
+# active NAME: running, or crash-looping under the restart policy (unless-stopped; Docker's status is then
+# "restarting", not "running"). Only a stop ends that loop: a check for "running" alone would leave it to come back.
+active() { [ -n "$(docker ps -q --filter "name=^$1\$" --filter "status=running" --filter "status=restarting")" ]; }
 exists() { [ -n "$(docker ps -aq --filter "name=^$1\$")" ]; }
 
 deploy_recreate() {
-    if running "$CONTAINER_NAME"; then
-        echo "⏳ Sending SIGTERM to $CONTAINER_NAME..."
-        docker kill --signal=SIGTERM $CONTAINER_NAME
-
-        echo "⏳ Waiting for container to finish (timeout: ${TIMEOUT}s)..."
-        ELAPSED=0
-        while running "$CONTAINER_NAME"; do
-            if [ $ELAPSED -ge $TIMEOUT ]; then
-                echo "⚠️  Timeout reached, force stopping container..."
-                docker compose stop app
-                break
-            fi
-            echo "ℹ️ still running... ($ELAPSED s)"
-            sleep 2
-            ELAPSED=$((ELAPSED + 2))
-        done
+    if active "$CONTAINER_NAME"; then
+        # A stop, not a kill: Docker records it as stopped on purpose, so the restart policy (unless-stopped) leaves it
+        # down. SIGTERM, then SIGKILL after TIMEOUT if it hasn't exited.
+        echo "⏳ Stopping $CONTAINER_NAME (SIGTERM, ${TIMEOUT}s)..."
+        docker compose stop --timeout "$TIMEOUT" app
         echo "✅ Old container stopped."
     else
         echo "ℹ️ No running container found, skipping graceful shutdown..."
@@ -199,12 +192,16 @@ give_up() {
     fail "$(slot_container "$1") stopped; $(slot_container "$LIVE") still serves, nginx unchanged"
 }
 
-# retire SLOT: after the switch, let its requests end, then SIGTERM it (stopped, not removed: the rollback).
+# retire SLOT: after the switch, let its requests end, then SIGTERM it (stopped, not removed: the rollback). A slot
+# that is crash-looping serves nothing: stopped at once, no drain, so the restart policy doesn't bring it back.
 retire() {
     if running "$(slot_container "$1")"; then
         echo "⏳ Draining $(slot_container "$1") for ${DRAIN}s (its requests from before the switch end on their own)..."
         sleep "$DRAIN"
         echo "⏳ Stopping $(slot_container "$1") (SIGTERM, ${TIMEOUT}s)..."
+        compose stop --timeout "$TIMEOUT" "$1"
+    elif active "$(slot_container "$1")"; then
+        echo "⏳ Stopping $(slot_container "$1"), restarting after a crash (no drain: it serves nothing)..."
         compose stop --timeout "$TIMEOUT" "$1"
     fi
 }
@@ -232,7 +229,7 @@ deploy_bluegreen() {
     retire "$LIVE"
     # The stop-start app is the rollback only right after the first blue-green deploy. Once a slot follows a slot it
     # is two releases back: removed, so a rollback can never start it.
-    if [ "$LIVE" != app ] && exists "$(slot_container app)" && ! running "$(slot_container app)"; then
+    if [ "$LIVE" != app ] && exists "$(slot_container app)" && ! active "$(slot_container app)"; then
         compose rm -f app || true
         echo "🧹 Removed $(slot_container app): two releases back, no longer a rollback"
     fi
