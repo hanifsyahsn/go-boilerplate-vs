@@ -15,6 +15,8 @@ func TestKnownLabelsServedFromStart_U(t *testing.T) {
 			series: []string{`activitylog_rows_dropped_total{reason="queue_full"}`, `activitylog_rows_dropped_total{reason="write_failed"}`}},
 		{name: "both cleanup results are served before the first run",
 			series: []string{`cleanup_runs_total{result="ok"}`, `cleanup_runs_total{result="failed"}`}},
+		{name: "both background pools' refusals are served before the first one (decision 0047)",
+			series: []string{`background_jobs_refused_total{pool="jobs"}`, `background_jobs_refused_total{pool="login_codes"}`}},
 		{name: "every result of both login steps is served before the first attempt",
 			series: []string{
 				`auth_login_attempts_total{result="ok"}`, `auth_login_attempts_total{result="failed"}`,

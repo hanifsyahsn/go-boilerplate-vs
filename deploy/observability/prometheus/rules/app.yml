@@ -58,6 +58,14 @@ groups:
           summary: "{{ $labels.service }}: activity log rows lost ({{ $labels.reason }})"
           description: "The audit trail has a gap: rows were dropped in the last 10 minutes (queue_full = the 4096 queue was full, write_failed = a batch insert failed)."
 
+      - alert: BackgroundJobsRefused
+        expr: sum by (service, pool) (increase(background_jobs_refused_total{job="app"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: requests refused, the {{ $labels.pool }} queue is full"
+          description: "Requests were answered 503 in the last 10 minutes because a background pool's queue was full (decision 0047): a flood, a slow mail server (log `send email failed`), or a pool too small for the load (background_queue_jobs on the dashboard)."
+
       - alert: CleanupFailed
         expr: sum by (service) (increase(cleanup_runs_total{job="app", result="failed"}[25h])) > 0
         labels:

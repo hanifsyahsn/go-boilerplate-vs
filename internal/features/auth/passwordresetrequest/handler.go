@@ -32,6 +32,8 @@ func (h *handler) Request(c *gin.Context) {
 		return
 	}
 
-	h.service.Request(c, req)
+	if handlerutil.WriteError(c, h.service.Request(c, req), "Password Reset Request Handler") {
+		return
+	}
 	handlerutil.WriteMeta(c, http.StatusAccepted, map[string]string{"message": SentMessage})
 }

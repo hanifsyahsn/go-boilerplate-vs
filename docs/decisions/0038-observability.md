@@ -37,7 +37,9 @@ metrics, one place to read its logs, and one dashboard.
        `activitylog_queue_rows`; `cleanup_runs_total{result}` (`ok` / `failed` when any table failed; a run a
        shutdown stopped isn't counted) and `cleanup_deleted_rows_total{table}`; `security_alerts_total{rule}` and
        `security_alert_failures_total{rule}` (0029); `notifier_alerts_dropped_total` and
-       `notifier_send_failures_total` (0011).
+       `notifier_send_failures_total` (0011); `background_jobs_refused_total{pool}` and the gauge
+       `background_queue_jobs{pool}` (`jobs`, `login_codes`; 0047, added 2027-01-01 with the alert
+       `BackgroundJobsRefused`).
    - **Labels are bounded sets only.** Never a user id, an email, an IP, a path, a request id or an error text in a
      label: each new value is a new series kept in memory and on disk, and the metrics port has no auth. A per-user
      question is answered by the activity log (0008), not a metric.

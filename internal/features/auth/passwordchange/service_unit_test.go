@@ -15,6 +15,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
@@ -168,7 +169,7 @@ func TestService_Change_U(t *testing.T) {
 				limiter = ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: 15 * time.Minute})
 			}
 			fake := &mailer.Fake{}
-			svc := NewService(q, store, limiter, authshared.Emailer{Mailer: fake, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+			svc := NewService(q, store, limiter, authshared.Emailer{Mailer: fake, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 			svc.(*service).check = func(hash, plain string) bool { return hash == "hash-of:"+plain }
 			svc.(*service).hash = func(plain string) (string, error) { return "hash-of:" + plain, tc.hashErr }
 
@@ -235,7 +236,7 @@ func TestService_Change_FailureLimit_U(t *testing.T) {
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, fn func(Querier) error) error { return fn(tq) }).AnyTimes()
 			svc := NewService(q, store, ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: 15 * time.Minute}),
-				authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+				authshared.Emailer{Mailer: &mailer.Fake{}, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 			svc.(*service).check = func(hash, plain string) bool { return hash == "hash-of:"+plain }
 			svc.(*service).hash = func(plain string) (string, error) { return "hash-of:" + plain, nil }
 
@@ -277,7 +278,7 @@ func TestService_Change_ParallelGuesses_U(t *testing.T) {
 			q := sqlc.NewMockQuerier(ctrl)
 			q.EXPECT().GetUserPassword(gomock.Any(), gomock.Any()).Return("hash-of:Passw0rd!", nil).AnyTimes()
 			svc := NewService(q, NewMockStoreI(ctrl), ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: 15 * time.Minute}),
-				authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+				authshared.Emailer{Mailer: &mailer.Fake{}, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 			var mu sync.Mutex
 			compared := 0
 			svc.(*service).check = func(string, string) bool {
@@ -337,7 +338,7 @@ func TestService_Change_ResetOutlivesRequest_U(t *testing.T) {
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).Return(context.Canceled).AnyTimes()
 			limiter := &ctxLimiter{}
 			svc := NewService(q, store, limiter,
-				authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+				authshared.Emailer{Mailer: &mailer.Fake{}, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 			svc.(*service).check = func(hash, plain string) bool { return hash == "hash-of:"+plain }
 			svc.(*service).hash = func(plain string) (string, error) { return "hash-of:" + plain, nil }
 
@@ -347,6 +348,61 @@ func TestService_Change_ResetOutlivesRequest_U(t *testing.T) {
 
 			require.Len(t, limiter.resetCtxErrs, 1)
 			require.NoError(t, limiter.resetCtxErrs[0], "the reset ran on the cancelled request ctx")
+		})
+	}
+}
+
+// countingLimiter counts the Takes asked of it and refuses when told to.
+type countingLimiter struct {
+	refuse bool
+	takes  int
+}
+
+func (l *countingLimiter) Take(context.Context, string) (ratelimit.Decision, error) {
+	l.takes++
+	return ratelimit.Decision{Allowed: !l.refuse, RetryAfter: time.Minute}, nil
+}
+func (*countingLimiter) Reset(context.Context, string) error  { return nil }
+func (*countingLimiter) Return(context.Context, string) error { return nil }
+
+// TestService_Change_QueueFull_U pins decision 0047 for the change: the
+// notice's place is reserved first, so a full queue is a 503 with no attempt
+// counted and nothing changed, and an error later gives the place back.
+func TestService_Change_QueueFull_U(t *testing.T) {
+	testCases := []struct {
+		name      string
+		jobs      func() *workpool.Pool
+		limiter   *countingLimiter
+		wantCode  apperror.Code
+		wantTakes int
+		placeFree bool
+	}{
+		{name: "the queue is full: 503 with Retry-After, no attempt counted, nothing read or written", jobs: workpool.Busy,
+			limiter: &countingLimiter{}, wantCode: workpool.CodeBusy},
+		{name: "refused by the failure limit after the place was taken: 429, and the place is free again",
+			jobs: func() *workpool.Pool { return workpool.New("", 1, 1) }, limiter: &countingLimiter{refuse: true},
+			wantCode: apperror.CodeTooManyRequests, wantTakes: 1, placeFree: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t) // no expectations: any query fails the test
+			fake := &mailer.Fake{}
+			jobs := tc.jobs()
+			svc := NewService(sqlc.NewMockQuerier(ctrl), NewMockStoreI(ctrl), tc.limiter, authshared.Emailer{Mailer: fake, Jobs: jobs})
+
+			err := svc.Change(context.Background(), 7, uuid.New(), Request{CurrentPassword: "Passw0rd!", Password: "N3wPassw0rd!"})
+			var appErr *apperror.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, tc.wantCode, appErr.Code)
+			require.Equal(t, tc.wantTakes, tc.limiter.takes)
+			require.Empty(t, fake.Sent())
+			if tc.wantCode == workpool.CodeBusy {
+				require.Equal(t, workpool.RetryAfter, appErr.RetryAfter)
+			}
+			if tc.placeFree {
+				_, err := jobs.Reserve("test")
+				require.NoError(t, err, "the notice's place was given back")
+			}
 		})
 	}
 }

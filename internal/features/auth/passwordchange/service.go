@@ -66,6 +66,14 @@ func internal(err error) error {
 }
 
 func (s *service) Change(ctx context.Context, userID int64, sessionID uuid.UUID, req Request) error {
+	// The notice's place first (decision 0047): a full queue is a 503 before
+	// anything is counted or changed.
+	slot, err := s.emailer.Jobs.Reserve(feature)
+	if err != nil {
+		return err
+	}
+	defer slot.Release()
+
 	key := failureKey(userID)
 	d, err := s.failures.Take(ctx, key)
 	if err != nil {
@@ -121,6 +129,6 @@ func (s *service) Change(ctx context.Context, userID int64, sessionID uuid.UUID,
 	}
 	authshared.CountSessionsRevoked(authshared.RevokeReasonPasswordChanged, revoked)
 
-	s.emailer.Send(ctx, authshared.EmailPasswordChanged, userID, authshared.PasswordChangedEmail(email))
+	s.emailer.Send(ctx, slot, authshared.EmailPasswordChanged, userID, authshared.PasswordChangedEmail(email))
 	return nil
 }

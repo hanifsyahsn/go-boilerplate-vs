@@ -58,6 +58,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	middlewaresqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
@@ -89,7 +90,7 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 	testAccounts, err := testaccount.Parse([]string{"qa@app.test:482913"})
 	require.NoError(t, err)
 	emailer := authshared.Emailer{Mailer: mail, AppBaseURL: "https://app.example.com",
-		Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
+		Jobs: workpool.Inline(), Codes: workpool.Inline()}
 
 	handlers := Handlers{
 		Register: authregister.NewHandler(authregister.NewService(authregister.NewStore(db), authSharedQuerier,

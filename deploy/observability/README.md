@@ -108,7 +108,7 @@ them there). Its logs need nothing: Alloy follows every container.
 ## Alerts
 
 `prometheus/rules/app.yml` holds examples, each grouped by `service`: `AppDown`, `AppHighErrorRate`,
-`AppSlowRequests`, `DBPoolExhausted`, `ActivityLogRowsDropped`, `CleanupFailed`, `SecurityAlertCheckFailing`,
+`AppSlowRequests`, `DBPoolExhausted`, `ActivityLogRowsDropped`, `BackgroundJobsRefused`, `CleanupFailed`, `SecurityAlertCheckFailing`,
 `OpsAlertsNotDelivered`, `RefreshTokenReuse`, `LoginFailuresHigh`. Prometheus evaluates them and shows them at
 `http://localhost:9090/alerts` (through the tunnel) and sends the firing ones to the stack's **Alertmanager**,
 which sends them to **Telegram** (decision 0038 item 4):

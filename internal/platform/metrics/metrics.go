@@ -91,6 +91,18 @@ var (
 	})
 )
 
+// The pools of background work (decision 0047): the label of BackgroundRefused and background_queue_jobs.
+const (
+	PoolJobs       = "jobs"        // register, the password reset request, the auth emails but the login codes
+	PoolLoginCodes = "login_codes" // the login-code emails: their own workers, so other work can't hold up a sign-in
+)
+
+// BackgroundRefused counts the requests answered 503 because their pool's queue was full, by pool (decision 0047).
+var BackgroundRefused = factory.NewCounterVec(prometheus.CounterOpts{
+	Name: "background_jobs_refused_total",
+	Help: "Requests refused with a 503 before any work because their background pool's queue was full, by pool.",
+}, []string{"pool"})
+
 // Auth (decision 0038 item 2): counts only, never who. A spike of failed or limited is the dashboard's sign of
 // guessing; the activity log and the security alerts say against which account or from which IP.
 var (
@@ -125,6 +137,9 @@ func init() {
 	for _, result := range []string{ResultOK, ResultFailed} {
 		CleanupRuns.WithLabelValues(result)
 	}
+	for _, pool := range []string{PoolJobs, PoolLoginCodes} {
+		BackgroundRefused.WithLabelValues(pool)
+	}
 	for _, result := range []string{ResultOK, ResultFailed, ResultLimited, ResultError} {
 		AuthLogins.WithLabelValues(result)
 		AuthLoginCodes.WithLabelValues(result)
@@ -152,6 +167,16 @@ func RegisterBuildInfo(version string) error {
 func RegisterQueue(name, help string, length func() int) error {
 	return Registry.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help},
 		func() float64 { return float64(length()) }))
+}
+
+// RegisterPoolQueue adds background_queue_jobs{pool} read at scrape time: the jobs a background pool has queued
+// and not yet started (decision 0047). Called once per pool, by main.
+func RegisterPoolQueue(pool string, length func() int) error {
+	return Registry.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name:        "background_queue_jobs",
+		Help:        "Jobs a background pool has queued and not yet started, by pool; at the pool's capacity, requests get a 503.",
+		ConstLabels: prometheus.Labels{"pool": pool},
+	}, func() float64 { return float64(length()) }))
 }
 
 // Handler serves the registry in the Prometheus text format.

@@ -15,7 +15,6 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 )
 
 const feature = "Password Reset Request service"
@@ -36,7 +35,10 @@ type S interface {
 	// RESET_PASSWORD token (1 h; earlier unused links stop working) for an
 	// active account, then the email. Unknown email, inactive account, a
 	// limit and a failure all end quietly.
-	Request(ctx context.Context, req Request)
+	//
+	// The one error: the job pool's queue is full (decision 0047), a 503 with
+	// Retry-After before any work — the same for every email.
+	Request(ctx context.Context, req Request) error
 }
 
 type service struct {
@@ -58,10 +60,14 @@ func recipientKey(folded string) string {
 	return "reset:" + folded
 }
 
-func (s *service) Request(ctx context.Context, req Request) {
+func (s *service) Request(ctx context.Context, req Request) error {
+	slot, err := s.emailer.Jobs.Reserve(feature)
+	if err != nil {
+		return err
+	}
 	email := strings.TrimSpace(req.Email)
-	// main's background group (emailer.Go = bg.Go): a shutdown waits for it.
-	s.emailer.Go(requestid.Detach(ctx), func(ctx context.Context) { s.reset(ctx, email) })
+	slot.Go(ctx, func(ctx context.Context) { s.reset(ctx, email) })
+	return nil
 }
 
 // reset is the work behind a request, off the request path. Logs never carry
@@ -107,5 +113,5 @@ func (s *service) reset(ctx context.Context, email string) {
 		return
 	}
 
-	s.emailer.Send(ctx, authshared.PurposeResetPassword, user.ID, authshared.ResetEmail(s.emailer.AppBaseURL, user.Email, plain))
+	s.emailer.Deliver(ctx, authshared.PurposeResetPassword, user.ID, authshared.ResetEmail(s.emailer.AppBaseURL, user.Email, plain))
 }

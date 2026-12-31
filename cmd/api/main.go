@@ -63,6 +63,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/server"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
@@ -110,6 +111,19 @@ var (
 	passwordChangeRate = ratelimit.Rate{Burst: 5, Per: 15 * time.Minute}
 	// verifyResendRate caps new verification links per user.
 	verifyResendRate = ratelimit.Rate{Burst: 3, Per: time.Hour}
+)
+
+// Background pools (decision 0047): fixed workers and a bounded queue, so a
+// flood answers 503 + Retry-After instead of growing goroutines without end.
+const (
+	// jobWorkers run register (a bcrypt each: 4 at once is a whole CPU), the
+	// password reset request and the auth notices; jobQueue waits behind them.
+	jobWorkers = 4
+	jobQueue   = 500
+	// loginCodeWorkers send the login codes, mostly waiting on SMTP; their own
+	// pool, so the jobs above can't hold up a sign-in.
+	loginCodeWorkers = 8
+	loginCodeQueue   = 200
 )
 
 func main() {
@@ -226,8 +240,8 @@ func main() {
 	// lets requests through instead.
 	limits, rdb := newLimiters(ctx, conf.RedisURL)
 
-	// Emails go out off the request path, in the background group main
-	// waits for at shutdown. No SMTP_HOST (development only) logs them.
+	// Emails go out off the request path, through the pools below. No
+	// SMTP_HOST (development only) logs them.
 	var mail mailer.Mailer = mailer.NewLog()
 	if conf.SMTPHost != "" {
 		mail = mailer.NewSMTP(mailer.SMTPConfig{Host: conf.SMTPHost, Port: conf.SMTPPort,
@@ -236,7 +250,16 @@ func main() {
 		// The recipient and subject only, never the body (decision 0040).
 		slog.WarnContext(ctx, "SMTP_HOST is empty: emails are logged, not sent")
 	}
-	emailer := authshared.Emailer{Mailer: mail, Go: bg.Go, AppBaseURL: conf.AppBaseURL, Alerts: alerts}
+	// In main's background group: at shutdown each pool runs what it queued,
+	// within the stop deadline (decision 0047).
+	jobs := workpool.New(metrics.PoolJobs, jobWorkers, jobQueue)
+	loginCodes := workpool.New(metrics.PoolLoginCodes, loginCodeWorkers, loginCodeQueue)
+	if err = registerPoolMetrics(jobs, loginCodes); err != nil {
+		logging.Fatal("register metrics failed", "err", err)
+	}
+	bg.Go(bgCtx, jobs.Run)
+	bg.Go(bgCtx, loginCodes.Run)
+	emailer := authshared.Emailer{Mailer: mail, Jobs: jobs, Codes: loginCodes, AppBaseURL: conf.AppBaseURL, Alerts: alerts}
 
 	// Login OTP test accounts (decision 0023): a fixed code, no email. Every
 	// sign-in of one is logged, and alerted outside development.
@@ -328,6 +351,14 @@ func registerMetrics(conn *sql.DB, activityQueue func() int) error {
 		metrics.RegisterDB(conn),
 		metrics.RegisterQueue("activitylog_queue_rows", "Activity log rows queued, not yet written (the queue holds 4096).",
 			activityQueue),
+	)
+}
+
+// registerPoolMetrics adds each pool's queue gauge (background_queue_jobs).
+func registerPoolMetrics(jobs, loginCodes *workpool.Pool) error {
+	return errors.Join(
+		metrics.RegisterPoolQueue(metrics.PoolJobs, jobs.Len),
+		metrics.RegisterPoolQueue(metrics.PoolLoginCodes, loginCodes.Len),
 	)
 }
 

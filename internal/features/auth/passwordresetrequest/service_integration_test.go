@@ -10,6 +10,7 @@ import (
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
@@ -26,7 +27,7 @@ func TestService_Request_I(t *testing.T) {
 		run  func(t *testing.T, svc S, fake *mailer.Fake, userID int64)
 	}{
 		{name: "a known user gets one email whose link carries a token ConsumeAuthToken accepts", run: func(t *testing.T, svc S, fake *mailer.Fake, userID int64) {
-			svc.Request(context.Background(), Request{Email: "JANE@example.com"})
+			require.NoError(t, svc.Request(context.Background(), Request{Email: "JANE@example.com"}))
 			sent := fake.Sent()
 			require.Len(t, sent, 1)
 			plain := sent[0].Text[strings.Index(sent[0].Text, "token=")+len("token="):]
@@ -42,8 +43,8 @@ func TestService_Request_I(t *testing.T) {
 			require.WithinDuration(t, time.Now().Add(time.Hour), tokens[0].ExpiresAt, 5*time.Second, "a reset link lives 1 h")
 		}},
 		{name: "a second request spends the first token", run: func(t *testing.T, svc S, _ *mailer.Fake, userID int64) {
-			svc.Request(context.Background(), Request{Email: "jane@example.com"})
-			svc.Request(context.Background(), Request{Email: "jane@example.com"})
+			require.NoError(t, svc.Request(context.Background(), Request{Email: "jane@example.com"}))
+			require.NoError(t, svc.Request(context.Background(), Request{Email: "jane@example.com"}))
 			tokens := testhelper.GetAuthTokens(t, testDB, userID)
 			require.Len(t, tokens, 2)
 			require.True(t, tokens[0].UsedAt.Valid, "the first link no longer works")
@@ -51,13 +52,13 @@ func TestService_Request_I(t *testing.T) {
 		}},
 		{name: "the 4th request in an hour sends nothing", run: func(t *testing.T, svc S, fake *mailer.Fake, userID int64) {
 			for range 4 {
-				svc.Request(context.Background(), Request{Email: "jane@example.com"})
+				require.NoError(t, svc.Request(context.Background(), Request{Email: "jane@example.com"}))
 			}
 			require.Len(t, fake.Sent(), 3)
 			require.Len(t, testhelper.GetAuthTokens(t, testDB, userID), 3)
 		}},
 		{name: "an unknown email: no token, no email", run: func(t *testing.T, svc S, fake *mailer.Fake, userID int64) {
-			svc.Request(context.Background(), Request{Email: "nobody@example.com"})
+			require.NoError(t, svc.Request(context.Background(), Request{Email: "nobody@example.com"}))
 			require.Empty(t, fake.Sent())
 			require.Empty(t, testhelper.GetAuthTokens(t, testDB, userID))
 		}},
@@ -69,7 +70,7 @@ func TestService_Request_I(t *testing.T) {
 			userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
 			fake := &mailer.Fake{}
 			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
-				Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
+				Jobs: workpool.Inline(), Codes: workpool.Inline()}
 			svc := NewService(authsharedsqlc.New(testDB), NewStore(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}), emailer)
 			tc.run(t, svc, fake, userID)
 		})
@@ -95,11 +96,15 @@ func TestService_Request_BackgroundGroup_I(t *testing.T) {
 			defer testhelper.Truncate(t, testDB)
 			userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
 			fake := &mailer.Fake{}
+			pool := workpool.New("", 2, 10)
+			bgCtx, stopBg := context.WithCancel(context.Background())
 			var bg utility.Group
-			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Go: bg.Go}
+			bg.Go(bgCtx, pool.Run)
+			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Jobs: pool}
 			svc := NewService(authsharedsqlc.New(testDB), NewStore(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}), emailer)
 
-			svc.Request(context.Background(), Request{Email: "jane@example.com"})
+			require.NoError(t, svc.Request(context.Background(), Request{Email: "jane@example.com"}))
+			stopBg()
 			bg.Wait()
 
 			require.Len(t, testhelper.GetAuthTokens(t, testDB, userID), 1)
@@ -129,12 +134,12 @@ func TestService_Request_FoldedLikeTheLookup_I(t *testing.T) {
 			testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "ƛjane@example.com"})
 			fake := &mailer.Fake{}
 			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
-				Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
+				Jobs: workpool.Inline(), Codes: workpool.Inline()}
 			svc := NewService(authsharedsqlc.New(testDB), NewStore(testDB),
 				ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}), emailer)
 
 			for i := range 4 {
-				svc.Request(context.Background(), Request{Email: tc.spellings[i%len(tc.spellings)]})
+				require.NoError(t, svc.Request(context.Background(), Request{Email: tc.spellings[i%len(tc.spellings)]}))
 			}
 			require.Len(t, fake.Sent(), 3)
 		})

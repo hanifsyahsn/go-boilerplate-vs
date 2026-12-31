@@ -128,6 +128,25 @@ tests:
               summary: "svc: activity log rows lost (queue_full)"
               description: "The audit trail has a gap: rows were dropped in the last 10 minutes (queue_full = the 4096 queue was full, write_failed = a batch insert failed)."
 
+  - name: BackgroundJobsRefused fires per pool on the first refusal (the series is served at 0), and not for a pool that refused none
+    interval: 1m
+    input_series:
+      - series: 'background_jobs_refused_total{job="app", service="svc", instance="a:9091", pool="login_codes"}'
+        values: '0 0 0 3 3 3'
+      - series: 'background_jobs_refused_total{job="app", service="svc", instance="a:9091", pool="jobs"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BackgroundJobsRefused
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: BackgroundJobsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, service: svc, pool: login_codes}
+            exp_annotations:
+              summary: "svc: requests refused, the login_codes queue is full"
+              description: "Requests were answered 503 in the last 10 minutes because a background pool's queue was full (decision 0047): a flood, a slow mail server (log `send email failed`), or a pool too small for the load (background_queue_jobs on the dashboard)."
+
   - name: CleanupFailed fires on a failed run, and not on ok runs
     interval: 1m
     input_series:

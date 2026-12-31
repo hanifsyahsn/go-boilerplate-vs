@@ -19,6 +19,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
@@ -95,7 +96,7 @@ func TestService_Resend_FailedSendAlerts_U(t *testing.T) {
 				func(_ context.Context, fn func(Querier) error) error { return fn(q) })
 			alerts := &alertRecorder{}
 			emailer := authshared.Emailer{Mailer: &mailer.Fake{Err: tc.mailErr}, Alerts: alerts,
-				Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
+				Jobs: workpool.Inline(), Codes: workpool.Inline()}
 
 			_, err := NewService(store, emailer, &stubLimiter{}, testaccount.Accounts{}).Resend(context.Background(), Request{ChallengeToken: "tok"})
 			require.NoError(t, err)
@@ -143,6 +144,8 @@ func TestService_Resend_U(t *testing.T) {
 		wantPtr    string
 		wantRetry  time.Duration // > 0: exactly this wait
 		wantLimits []string
+		codes      func() *workpool.Pool // the login-code pool; nil = inline
+		placeFree  bool                  // after it, the one place of a 1-place pool is free again
 	}{
 		{
 			name: "a live challenge past the wait: a new code (the old one dies), the expiry and the wait start over, one resend fewer; the code is emailed and the send counted",
@@ -277,6 +280,29 @@ func TestService_Resend_U(t *testing.T) {
 				q.EXPECT().ResendLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
 			},
 			wantCode: apperror.CodeInternal, wantLimits: []string{"Take otpsend:7", "Return otpsend:7"},
+			codes: func() *workpool.Pool { return workpool.New("", 1, 1) }, placeFree: true,
+		},
+		{
+			name: "the login-code queue is full: 503 with Retry-After, the code is not changed, the send is given back, no email",
+			send: &stubLimiter{},
+			stub: func(q *MockQuerier) {
+				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(live, nil)
+				q.EXPECT().GetUserForResend(gomock.Any(), int64(7)).Return(user, nil)
+			},
+			wantCode: workpool.CodeBusy, wantMsg: workpool.BusyMessage, wantRetry: workpool.RetryAfter,
+			wantLimits: []string{"Take otpsend:7", "Return otpsend:7"}, codes: workpool.Busy,
+		},
+		{
+			name: "a test account resends with the login-code queue full: it sends nothing, so needs no place",
+			send: &stubLimiter{},
+			stub: func(q *MockQuerier) {
+				q.EXPECT().LockLoginChallenge(gomock.Any(), gomock.Any()).Return(live, nil)
+				q.EXPECT().GetUserForResend(gomock.Any(), int64(7)).Return(qa, nil)
+				q.EXPECT().ResendLoginChallenge(gomock.Any(), gomock.Any()).Return(nil)
+			},
+			want: authshared.LoginChallengeResource{ID: id.String(), ChallengeToken: token, EmailMasked: "Q***@app.test",
+				ExpiresAt: now.Add(5 * time.Minute), ResendAvailableAt: now.Add(time.Minute), ResendsLeft: 1},
+			wantLimits: []string{"Take otpsend:7"}, codes: workpool.Busy,
 		},
 	}
 
@@ -306,7 +332,10 @@ func TestService_Resend_U(t *testing.T) {
 					return tc.commitErr
 				})
 			mail := &mailer.Fake{}
-			emailer := authshared.Emailer{Mailer: mail, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
+			emailer := authshared.Emailer{Mailer: mail, Jobs: workpool.Inline(), Codes: workpool.Inline()}
+			if tc.codes != nil {
+				emailer.Codes = tc.codes()
+			}
 
 			svc := NewService(store, emailer, tc.send, accounts)
 			svc.(*service).newCode = func() string { return "111111" }
@@ -340,6 +369,10 @@ func TestService_Resend_U(t *testing.T) {
 			}
 			if tc.wantRetry > 0 {
 				require.Equal(t, tc.wantRetry, appErr.RetryAfter)
+			}
+			if tc.placeFree {
+				_, err := emailer.Codes.Reserve("test")
+				require.NoError(t, err, "the code's place was given back")
 			}
 		})
 	}

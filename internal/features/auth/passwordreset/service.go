@@ -41,6 +41,14 @@ func NewService(store StoreI, emailer authshared.Emailer) S {
 }
 
 func (s *service) Reset(ctx context.Context, req Request) error {
+	// The notice's place first (decision 0047): a full queue is a 503 before
+	// the token is spent, so the link still works on the retry.
+	slot, err := s.emailer.Jobs.Reserve(feature)
+	if err != nil {
+		return err
+	}
+	defer slot.Release()
+
 	// bcrypt before the transaction, so it doesn't hold the token row.
 	hash, err := s.hash(req.Password)
 	if err != nil {
@@ -90,6 +98,6 @@ func (s *service) Reset(ctx context.Context, req Request) error {
 	}
 	authshared.CountSessionsRevoked(authshared.RevokeReasonPasswordReset, revoked)
 
-	s.emailer.Send(ctx, authshared.EmailPasswordChanged, userID, authshared.PasswordChangedEmail(email))
+	s.emailer.Send(ctx, slot, authshared.EmailPasswordChanged, userID, authshared.PasswordChangedEmail(email))
 	return nil
 }

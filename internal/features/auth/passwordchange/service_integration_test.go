@@ -10,6 +10,7 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
@@ -63,7 +64,7 @@ func TestService_Change_I(t *testing.T) {
 			other := testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: uuid.New(), UserID: userID})
 			fake := &mailer.Fake{}
 			svc := NewService(sqlc.New(testDB), NewStore(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: 15 * time.Minute}),
-				authshared.Emailer{Mailer: fake, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+				authshared.Emailer{Mailer: fake, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 
 			err := svc.Change(context.Background(), userID, mine, Request{CurrentPassword: tc.current, Password: tc.next})
 
@@ -88,7 +89,7 @@ func TestService_Change_I(t *testing.T) {
 
 func newChangeService() S {
 	return NewService(sqlc.New(testDB), NewStore(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 5, Per: 15 * time.Minute}),
-		authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+		authshared.Emailer{Mailer: &mailer.Fake{}, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 }
 
 // TestService_Change_EndsLoginChallenges_I: a code sent to a login started

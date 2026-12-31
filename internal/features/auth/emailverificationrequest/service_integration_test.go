@@ -9,6 +9,7 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/stretchr/testify/require"
@@ -39,7 +40,7 @@ func TestService_Request_I(t *testing.T) {
 			testhelper.SeedAuthToken(t, testDB, testhelper.SeedAuthTokenParams{UserID: userID, Plain: "old", Purpose: authshared.PurposeVerifyEmail})
 			fake := &mailer.Fake{}
 			svc := NewService(sqlc.New(testDB), NewStore(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}),
-				authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+				authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Jobs: workpool.Inline(), Codes: workpool.Inline()})
 
 			err := svc.Request(context.Background(), userID)
 

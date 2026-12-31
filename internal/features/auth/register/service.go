@@ -16,7 +16,6 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/lib/pq"
 )
@@ -36,10 +35,11 @@ const ReservedEmailMessage = "This email can't be used to register."
 
 type S interface {
 	// Register checks what can be refused without telling anything about an
-	// account, hands the rest to main's background group and returns, so a
-	// new and a taken email take the same time to answer (decision 0033; the
-	// password reset request's way, Q16). The only error is the request's
-	// own: an email under the reserved .test domain is a 422 on
+	// account, hands the rest to main's job pool and returns, so a new and a
+	// taken email take the same time to answer (decision 0033; the password
+	// reset request's way, Q16). A full job queue is the 503 server_busy before
+	// any work (decision 0047), the same for both. The only other error is the
+	// request's own: an email under the reserved .test domain is a 422 on
 	// /data/attributes/email — those are the login-OTP test accounts'
 	// (decision 0023), made only by cmd/testaccount, so no public account can
 	// ever be listed in LOGIN_OTP_TEST_ACCOUNTS.
@@ -84,9 +84,14 @@ func (s *service) Register(ctx context.Context, req Request) error {
 		return apperror.New(apperror.CodeUnprocessableEntity, ReservedEmailMessage,
 			fmt.Errorf("(%s): a .test email can't register", feature)).WithPointer("/data/attributes/email")
 	}
+	// A place in main's job pool first (decision 0047): a full queue is a 503
+	// before anything is done, the same for a new and a taken email.
+	slot, err := s.emailer.Jobs.Reserve(feature)
+	if err != nil {
+		return err
+	}
 	params := sqlc.CreateUserParams{Name: strings.TrimSpace(req.Name), Email: strings.TrimSpace(req.Email)}
-	// main's background group (emailer.Go = bg.Go): a shutdown waits for it.
-	s.emailer.Go(requestid.Detach(ctx), func(ctx context.Context) { s.register(ctx, params, req.Password) })
+	slot.Go(ctx, func(ctx context.Context) { s.register(ctx, params, req.Password) })
 	return nil
 }
 
@@ -129,7 +134,7 @@ func (s *service) register(ctx context.Context, params sqlc.CreateUserParams, pl
 		return
 	}
 
-	s.emailer.Send(ctx, authshared.PurposeVerifyEmail, user.ID, authshared.VerifyEmail(s.emailer.AppBaseURL, user.Email, plain))
+	s.emailer.Deliver(ctx, authshared.PurposeVerifyEmail, user.ID, authshared.VerifyEmail(s.emailer.AppBaseURL, user.Email, plain))
 }
 
 // notifyOwner tells the owner of a taken email that someone tried to register
@@ -155,5 +160,5 @@ func (s *service) notifyOwner(ctx context.Context, email string) {
 		slog.WarnContext(ctx, "register: recipient limit reached", "recipient_id", owner.ID)
 		return
 	}
-	s.emailer.Send(ctx, authshared.EmailAccountExists, owner.ID, authshared.AccountExistsEmail(s.emailer.AppBaseURL, owner.Email))
+	s.emailer.Deliver(ctx, authshared.EmailAccountExists, owner.ID, authshared.AccountExistsEmail(s.emailer.AppBaseURL, owner.Email))
 }

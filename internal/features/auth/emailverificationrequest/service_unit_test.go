@@ -12,6 +12,7 @@ import (
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -101,7 +102,7 @@ func TestService_Request_U(t *testing.T) {
 			}
 			fake := &mailer.Fake{}
 			svc := NewService(q, store, limiter, authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
-				Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+				Jobs: workpool.Inline(), Codes: workpool.Inline()})
 
 			var err error
 			for range tc.calls {
@@ -131,3 +132,67 @@ func TestService_Request_U(t *testing.T) {
 		})
 	}
 }
+
+// TestService_Request_QueueFull_U pins decision 0047 for a new verification
+// link: the email's place is reserved before the first write, so a full queue
+// is a 503 with nothing counted or issued, and an error later gives the place
+// back. An already verified email is still the 409 (checked first, nothing
+// to send).
+func TestService_Request_QueueFull_U(t *testing.T) {
+	testCases := []struct {
+		name      string
+		verified  bool
+		jobs      func() *workpool.Pool
+		refuse    bool
+		wantCode  apperror.Code
+		wantTakes int
+		placeFree bool
+	}{
+		{name: "the queue is full: 503 with Retry-After, nothing counted or issued", jobs: workpool.Busy,
+			wantCode: workpool.CodeBusy},
+		{name: "already verified with the queue full: still the 409", verified: true, jobs: workpool.Busy,
+			wantCode: CodeEmailAlreadyVerified},
+		{name: "refused by the per-user limit after the place was taken: 429, and the place is free again",
+			jobs: func() *workpool.Pool { return workpool.New("", 1, 1) }, refuse: true,
+			wantCode: apperror.CodeTooManyRequests, wantTakes: 1, placeFree: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			q := sqlc.NewMockQuerier(ctrl)
+			q.EXPECT().GetUserForVerification(gomock.Any(), int64(7)).Return(
+				sqlc.GetUserForVerificationRow{Email: "jane@example.com", EmailVerified: tc.verified}, nil)
+			limiter := &takeCounter{refuse: tc.refuse}
+			fake := &mailer.Fake{}
+			jobs := tc.jobs()
+			svc := NewService(q, NewMockStoreI(ctrl), limiter, authshared.Emailer{Mailer: fake, Jobs: jobs})
+
+			err := svc.Request(context.Background(), 7)
+			var appErr *apperror.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, tc.wantCode, appErr.Code)
+			require.Equal(t, tc.wantTakes, limiter.takes)
+			require.Empty(t, fake.Sent())
+			if tc.wantCode == workpool.CodeBusy {
+				require.Equal(t, workpool.RetryAfter, appErr.RetryAfter)
+			}
+			if tc.placeFree {
+				_, err := jobs.Reserve("test")
+				require.NoError(t, err, "the email's place was given back")
+			}
+		})
+	}
+}
+
+// takeCounter counts the Takes asked of it and refuses when told to.
+type takeCounter struct {
+	refuse bool
+	takes  int
+}
+
+func (l *takeCounter) Take(context.Context, string) (ratelimit.Decision, error) {
+	l.takes++
+	return ratelimit.Decision{Allowed: !l.refuse, RetryAfter: time.Minute}, nil
+}
+func (*takeCounter) Reset(context.Context, string) error  { return nil }
+func (*takeCounter) Return(context.Context, string) error { return nil }

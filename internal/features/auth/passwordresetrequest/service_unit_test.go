@@ -17,6 +17,8 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -120,11 +122,11 @@ func TestService_Request_U(t *testing.T) {
 				func(ctx context.Context, fn func(Querier) error) error { return fn(tq) }).AnyTimes()
 			fake := &mailer.Fake{}
 			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
-				Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
+				Jobs: workpool.Inline(), Codes: workpool.Inline()}
 
 			svc := NewService(q, store, tc.limiter, emailer)
 			svc.(*service).now = func() time.Time { return time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC) }
-			svc.Request(context.Background(), Request{Email: "  Jane@Example.com "})
+			require.NoError(t, svc.Request(context.Background(), Request{Email: "  Jane@Example.com "}))
 
 			require.Equal(t, []string{"reset:jane@example.com"}, tc.limiter.keys, "the limit is taken first, per trimmed lowercase email")
 			if !tc.wantEmail {
@@ -183,39 +185,33 @@ func TestService_Request_AnswersBeforeWork_U(t *testing.T) {
 			limiter := &stubLimiter{allowed: true}
 			fake := &mailer.Fake{}
 
-			// Go holds the work instead of running it, like a busy background group.
-			var held []func()
-			var workCtx context.Context
-			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
-				Go: func(ctx context.Context, fn func(context.Context)) {
-					if workCtx == nil {
-						workCtx = ctx
-					}
-					held = append(held, func() { fn(ctx) })
-				}}
+			// A pool whose workers haven't started holds the work, like a busy one.
+			pool := workpool.New("", 1, 10)
+			mail := &ctxMailer{Fake: fake}
+			emailer := authshared.Emailer{Mailer: mail, AppBaseURL: "https://app.example.com", Jobs: pool}
 
 			reqCtx, cancel := context.WithCancel(requestid.With(context.Background(), "req-1"))
-			NewService(q, store, limiter, emailer).Request(reqCtx, Request{Email: "jane@example.com"})
+			require.NoError(t, NewService(q, store, limiter, emailer).Request(reqCtx, Request{Email: "jane@example.com"}))
 			cancel() // the request is over
 
 			// Answered: no limit taken, no lookup, no write, nothing sent (the
 			// mocks have no expectations yet, so any call would fail the test).
 			require.Empty(t, limiter.keys)
 			require.Empty(t, fake.Sent())
-			require.Len(t, held, 1, "the work was handed to the background group")
-			require.Equal(t, "req-1", requestid.FromContext(workCtx), "its logs keep the request id")
-			require.NoError(t, workCtx.Err(), "it outlives the request's cancellation")
+			require.Equal(t, 1, pool.Len(), "the work was handed to the job pool")
 
 			tc.stub(q, tq)
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, fn func(Querier) error) error { return fn(tq) }).AnyTimes()
-			for len(held) > 0 { // the work, then the send it starts
-				next := held[0]
-				held = held[1:]
-				next()
-			}
+			stopped, stop := context.WithCancel(context.Background())
+			stop()
+			pool.Run(stopped) // a stopped pool runs what it queued, then returns
 			require.Equal(t, []string{"reset:jane@example.com"}, limiter.keys)
 			require.Len(t, fake.Sent(), map[bool]int{true: 1, false: 0}[tc.wantEmail])
+			if tc.wantEmail {
+				require.Equal(t, "req-1", requestid.FromContext(mail.ctx), "the work's logs keep the request id")
+				require.NoError(t, mail.ctx.Err(), "it outlives the request's cancellation")
+			}
 		})
 	}
 }
@@ -250,9 +246,9 @@ func TestService_Request_FoldEmail_U(t *testing.T) {
 			}
 			limiter := &stubLimiter{allowed: true}
 			fake := &mailer.Fake{}
-			emailer := authshared.Emailer{Mailer: fake, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
+			emailer := authshared.Emailer{Mailer: fake, Jobs: workpool.Inline(), Codes: workpool.Inline()}
 
-			NewService(sq, NewMockStoreI(ctrl), limiter, emailer).Request(context.Background(), Request{Email: " ꟜJane@example.com "})
+			require.NoError(t, NewService(sq, NewMockStoreI(ctrl), limiter, emailer).Request(context.Background(), Request{Email: " ꟜJane@example.com "}))
 
 			require.Equal(t, tc.wantKey, limiter.keys)
 			require.Empty(t, fake.Sent())
@@ -260,6 +256,46 @@ func TestService_Request_FoldEmail_U(t *testing.T) {
 				require.Contains(t, buf.String(), `"msg":"`+tc.wantLog+`"`)
 				require.NotContains(t, buf.String(), "example.com")
 			}
+		})
+	}
+}
+
+// ctxMailer records the ctx the send ran on, then sends through the Fake.
+type ctxMailer struct {
+	*mailer.Fake
+	ctx context.Context
+}
+
+func (m *ctxMailer) Send(ctx context.Context, msg mailer.Message) error {
+	m.ctx = ctx
+	return m.Fake.Send(ctx, msg)
+}
+
+// TestService_Request_QueueFull_U: with the job pool's queue full, the
+// request is a 503 with Retry-After before any work (decision 0047): nothing
+// folded, counted, looked up or sent — whatever the email.
+func TestService_Request_QueueFull_U(t *testing.T) {
+	testCases := []struct {
+		name  string
+		email string
+	}{
+		{name: "any email: 503, nothing done", email: "jane@example.com"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t) // no expectations: any query fails the test
+			limiter := &stubLimiter{allowed: true}
+			fake := &mailer.Fake{}
+			svc := NewService(authsharedsqlc.NewMockQuerier(ctrl), NewMockStoreI(ctrl), limiter,
+				authshared.Emailer{Mailer: fake, Jobs: workpool.Busy()})
+
+			err := svc.Request(context.Background(), Request{Email: tc.email})
+			var appErr *apperror.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, workpool.CodeBusy, appErr.Code)
+			require.Equal(t, workpool.RetryAfter, appErr.RetryAfter)
+			require.Empty(t, limiter.keys)
+			require.Empty(t, fake.Sent())
 		})
 	}
 }

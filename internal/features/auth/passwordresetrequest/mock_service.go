@@ -41,9 +41,11 @@ func (m *MockS) EXPECT() *MockSMockRecorder {
 }
 
 // Request mocks base method.
-func (m *MockS) Request(ctx context.Context, req Request) {
+func (m *MockS) Request(ctx context.Context, req Request) error {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "Request", ctx, req)
+	ret := m.ctrl.Call(m, "Request", ctx, req)
+	ret0, _ := ret[0].(error)
+	return ret0
 }
 
 // Request indicates an expected call of Request.

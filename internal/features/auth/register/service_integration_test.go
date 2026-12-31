@@ -9,6 +9,7 @@ import (
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
@@ -99,7 +100,7 @@ func TestService_Register_I(t *testing.T) {
 
 			fake := &mailer.Fake{}
 			svc := NewService(NewStore(testDB), authsharedsqlc.New(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}),
-				authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Go: inline})
+				authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Jobs: workpool.Inline(), Codes: workpool.Inline()})
 			for _, email := range tc.emails {
 				require.NoError(t, svc.Register(context.Background(), Request{Name: "Jane", Email: email, Password: "Passw0rd!"}))
 			}
@@ -133,13 +134,19 @@ func TestService_Register_BackgroundGroup_I(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			defer testhelper.Truncate(t, testDB)
 			fake := &mailer.Fake{}
+			// main's way: the pool in a background group, stopped (cancel) and
+			// waited for at shutdown — the queued work is still done.
+			pool := workpool.New("", 2, 10)
+			bgCtx, stopBg := context.WithCancel(context.Background())
 			var bg utility.Group
+			bg.Go(bgCtx, pool.Run)
 			svc := NewService(NewStore(testDB), authsharedsqlc.New(testDB), ratelimit.NewMemory(ratelimit.Rate{Burst: 3, Per: time.Hour}),
-				authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Go: bg.Go})
+				authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Jobs: pool})
 
 			for range tc.registers {
 				require.NoError(t, svc.Register(context.Background(), Request{Name: "Jane", Email: "jane@example.com", Password: "Passw0rd!"}))
 			}
+			stopBg()
 			bg.Wait()
 
 			require.Equal(t, int64(1), countUsers(t))

@@ -5,11 +5,6 @@ import (
 	"sync"
 )
 
-// GoFunc starts fn in the background with ctx. Services that work off the
-// request path (sending an email, …) take one: main wires Group.Go, tests
-// pass one that runs fn inline.
-type GoFunc func(ctx context.Context, fn func(ctx context.Context))
-
 // Group runs background goroutines that main waits for at shutdown. A panic
 // in one is recovered, logged and reported, as with SafeGoContext.
 //
@@ -26,7 +21,7 @@ func (g *Group) Go(ctx context.Context, fn func(ctx context.Context)) {
 	g.wg.Add(1)
 	go func() {
 		defer g.wg.Done()
-		runRecovered(ctx, fn)
+		RunRecovered(ctx, fn)
 	}()
 }
 

@@ -7,6 +7,7 @@ paths:
   - "internal/features/securityalert/**"
   - "internal/platform/notifier/**"
   - "internal/platform/metrics/**"
+  - "internal/platform/workpool/**"
   - "internal/platform/ratelimit/observe*"
   - "internal/features/auth/shared/metrics*"
   - "deploy/observability/**"
@@ -54,9 +55,17 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   `TestShutdownBudget_U`): a job that ignores its cancel is given up at it (warn `background: jobs not finished before
   shutdown`), the alerts get what's left, at most `alertDrainTimeout` = 10 s (warn `notifier: alerts not sent
   before shutdown`); nothing is waited for past it but `minWait` (50 ms) (`TestStopBackground_Deadline_U`). A new
-  job still returns on its ctx — the deadline is the safety net, not the way to stop it. A service that starts such work takes a `utility.GoFunc` (main passes
-  `bg.Go`; tests pass one that runs `fn` inline) and hands it `requestid.Detach(ctx)`. A worker returns when its
+  job still returns on its ctx — the deadline is the safety net, not the way to stop it. A worker returns when its
   ctx is done, after flushing.
+- **A request's work off the request path goes through a bounded pool** (`internal/platform/workpool`, decision
+  0047), never one goroutine per request: the service **reserves a place first**, before its first side effect
+  (`slot, err := pool.Reserve(feature)` — a full queue is the `503` `server_busy` with `Retry-After`, returned as it
+  is), `defer slot.Release()`, and hands the job over at the end with `slot.Go(ctx, fn)` (it detaches the ctx:
+  request id and caller kept, the cancel dropped). main runs each pool in the background group (`bg.Go(bgCtx,
+  pool.Run)`): at shutdown it runs what is queued, then returns. A job already running in a pool does its sends
+  inline (`Emailer.Deliver`), never through a second place. Pools: `jobs` (register, reset request, the auth
+  emails) and `login_codes`; tests use `workpool.Inline()` / `workpool.Busy()`; metrics
+  `background_jobs_refused_total{pool}` and `background_queue_jobs{pool}`.
 - A goroutine that outlives the request: `utility.SafeGoContext(requestid.Detach(ctx), fn)` — `Detach` keeps
   the request id and the caller, so its logs (and a recovered panic) carry both. **Never `context.WithoutCancel(c)` on a `*gin.Context`**: gin reuses it for the next
   request. Anything async (an emailer, …) takes a ctx for the same reason.

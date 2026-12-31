@@ -10,10 +10,10 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
-	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 )
 
 // The purposes of auth_tokens (the column's CHECK allows exactly these).
@@ -95,12 +95,19 @@ func AccountExistsEmail(appBaseURL, to string) mailer.Message {
 
 // Emailer sends the auth emails off the request path: the response never
 // waits for SMTP, and forgot-password and register answer in the same time
-// whether the email has an account or not (their Go runs all their work).
+// whether the email has an account or not (their whole work runs in Jobs).
+//
+// Every send goes through a place reserved before the request did any work
+// (decision 0047): a full queue is a 503 with Retry-After and nothing done,
+// never work whose email is then dropped.
 type Emailer struct {
 	Mailer mailer.Mailer
-	// Go starts the send in main's background group (utility.Group.Go), so a
-	// shutdown waits for it; tests pass one that runs it inline.
-	Go utility.GoFunc
+	// Jobs is main's pool for register, the password reset request and every
+	// auth email but the login codes (workpool.Inline in tests).
+	Jobs *workpool.Pool
+	// Codes is the login codes' own pool: a flood of registrations fills
+	// Jobs, never the queue a sign-in waits on.
+	Codes *workpool.Pool
 	// AppBaseURL is APP_BASE_URL, the front end the links point at.
 	AppBaseURL string
 	// Alerts takes an ops alert when an email nobody can do without fails
@@ -108,24 +115,31 @@ type Emailer struct {
 	Alerts notifier.Notifier
 }
 
-// Send sends m in the background. A failure is logged with the purpose and
-// the recipient's user id (recipient_id: user_id is the caller, from ctx) —
+// Send sends m in the background through slot (reserved from Jobs before
+// the request's work). A failure is logged with the purpose and the
+// recipient's user id (recipient_id: user_id is the caller, from ctx) —
 // never the address or the link (it carries a token).
-func (e Emailer) Send(ctx context.Context, purpose string, userID int64, m mailer.Message) {
-	e.Go(requestid.Detach(ctx), func(ctx context.Context) {
-		if err := e.Mailer.Send(ctx, m); err != nil {
-			slog.ErrorContext(ctx, "send email failed", "purpose", purpose, "recipient_id", userID, "err", err)
-		}
-	})
+func (e Emailer) Send(ctx context.Context, slot *workpool.Slot, purpose string, userID int64, m mailer.Message) {
+	slot.Go(ctx, func(ctx context.Context) { e.Deliver(ctx, purpose, userID, m) })
+}
+
+// Deliver sends m now, in the caller's goroutine: for a job already running
+// in a pool (register's, the reset request's), which would only wait for
+// a second place. A failure is logged like Send's.
+func (e Emailer) Deliver(ctx context.Context, purpose string, userID int64, m mailer.Message) {
+	if err := e.Mailer.Send(ctx, m); err != nil {
+		slog.ErrorContext(ctx, "send email failed", "purpose", purpose, "recipient_id", userID, "err", err)
+	}
 }
 
 // SendAlerting is Send for an email the service can't work without — a login
-// code: with SMTP down nobody signs in. A failure is logged like Send's and
-// also raised as an ops alert (title "send email failed: <purpose>") whose
-// text is fixed: an alert never carries a mail server's reply — the log record
-// (same request_id) has the error, the address redacted by mailer.SMTP.
-func (e Emailer) SendAlerting(ctx context.Context, purpose string, userID int64, m mailer.Message) {
-	e.Go(requestid.Detach(ctx), func(ctx context.Context) {
+// code (slot from Codes): with SMTP down nobody signs in. A failure is logged
+// like Send's and also raised as an ops alert (title "send email failed:
+// <purpose>") whose text is fixed: an alert never carries a mail server's
+// reply — the log record (same request_id) has the error, the address
+// redacted by mailer.SMTP.
+func (e Emailer) SendAlerting(ctx context.Context, slot *workpool.Slot, purpose string, userID int64, m mailer.Message) {
+	slot.Go(ctx, func(ctx context.Context) {
 		err := e.Mailer.Send(ctx, m)
 		if err == nil {
 			return

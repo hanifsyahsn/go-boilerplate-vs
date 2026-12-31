@@ -15,6 +15,7 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
@@ -70,7 +71,15 @@ func (s *service) Resend(ctx context.Context, req Request) (authshared.LoginChal
 		fixed   bool
 		taken   bool
 		sendKey string
+		slot    *workpool.Slot
 	)
+	// Given back when the code isn't sent (an error, a test account's fixed
+	// code); a no-op once the send used it.
+	defer func() {
+		if slot != nil {
+			slot.Release()
+		}
+	}()
 	err := s.store.RunInTx(ctx, func(q Querier) error {
 		ch, err := q.LockLoginChallenge(ctx, onetimetoken.Hash(req.ChallengeToken))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -116,6 +125,11 @@ func (s *service) Resend(ctx context.Context, req Request) (authshared.LoginChal
 		// database's too.
 		code, fixed = s.testAccounts.Code(user.Email)
 		if !fixed {
+			// The code's place before the new code is stored (decision 0047):
+			// a full queue is a 503, nothing changes and the send goes back.
+			if slot, err = s.emailer.Codes.Reserve(feature); err != nil {
+				return err
+			}
 			code = s.newCode()
 		}
 		expiresAt := now.Add(authshared.LoginCodeTTL)
@@ -151,7 +165,7 @@ func (s *service) Resend(ctx context.Context, req Request) (authshared.LoginChal
 	}
 
 	if !fixed {
-		s.emailer.SendAlerting(ctx, authshared.EmailLoginCode, userID, authshared.LoginCodeEmail(email, code))
+		s.emailer.SendAlerting(ctx, slot, authshared.EmailLoginCode, userID, authshared.LoginCodeEmail(email, code))
 	}
 	return res, nil
 }

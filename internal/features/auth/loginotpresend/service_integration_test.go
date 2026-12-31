@@ -10,6 +10,7 @@ import (
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
@@ -37,7 +38,7 @@ func TestService_Resend_I(t *testing.T) {
 		t.Skip("skipping integration test in short mode")
 	}
 	newService := func(mail *mailer.Fake) S {
-		return NewService(NewStore(testDB), authshared.Emailer{Mailer: mail, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }},
+		return NewService(NewStore(testDB), authshared.Emailer{Mailer: mail, Jobs: workpool.Inline(), Codes: workpool.Inline()},
 			ratelimit.NewMemory(ratelimit.Rate{Burst: 100, Per: time.Minute}), testaccount.Accounts{})
 	}
 	// seed stores a challenge for testToken whose code is oldCode, last sent sentAgo ago.
@@ -103,7 +104,7 @@ func TestService_Resend_I(t *testing.T) {
 				accounts, err := testaccount.Parse([]string{"qa@app.test:482913"})
 				require.NoError(t, err)
 				mail := &mailer.Fake{}
-				_, err = NewService(NewStore(testDB), authshared.Emailer{Mailer: mail, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }},
+				_, err = NewService(NewStore(testDB), authshared.Emailer{Mailer: mail, Jobs: workpool.Inline(), Codes: workpool.Inline()},
 					ratelimit.NewMemory(ratelimit.Rate{Burst: 100, Per: time.Minute}), accounts).Resend(context.Background(), Request{ChallengeToken: testToken})
 				require.NoError(t, err)
 				require.Empty(t, mail.Sent())

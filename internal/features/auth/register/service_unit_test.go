@@ -16,6 +16,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/lib/pq"
@@ -36,9 +37,6 @@ func (l *stubLimiter) Take(_ context.Context, key string) (ratelimit.Decision, e
 }
 func (*stubLimiter) Reset(context.Context, string) error  { return nil }
 func (*stubLimiter) Return(context.Context, string) error { return nil }
-
-// inline runs background work at once, like a test's background group.
-func inline(ctx context.Context, fn func(context.Context)) { fn(ctx) }
 
 func TestService_Register_U(t *testing.T) {
 	now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
@@ -184,7 +182,7 @@ func TestService_Register_U(t *testing.T) {
 				func(ctx context.Context, fn func(Querier) error) error { return fn(q) }).AnyTimes()
 			fake := &mailer.Fake{}
 
-			svc := NewService(store, sq, tc.limiter, authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Go: inline}).(*service)
+			svc := NewService(store, sq, tc.limiter, authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Jobs: workpool.Inline(), Codes: workpool.Inline()}).(*service)
 			svc.hash = func(p string) (string, error) {
 				require.Equal(t, "Passw0rd!", p, "the password as sent")
 				return "hashed", tc.hashErr
@@ -251,7 +249,7 @@ func TestService_Register_Emails_U(t *testing.T) {
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, fn func(Querier) error) error { return fn(q) })
 			fake := &mailer.Fake{}
-			svc := NewService(store, sq, &stubLimiter{allowed: true}, authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Go: inline}).(*service)
+			svc := NewService(store, sq, &stubLimiter{allowed: true}, authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com", Jobs: workpool.Inline(), Codes: workpool.Inline()}).(*service)
 			svc.hash = func(string) (string, error) { return "hashed", nil }
 
 			require.NoError(t, svc.Register(context.Background(), Request{Name: "Jane", Email: "jane@example.com", Password: "Passw0rd!"}))
@@ -290,16 +288,10 @@ func TestService_Register_AnswersBeforeWork_U(t *testing.T) {
 			fake := &mailer.Fake{}
 			hashed := 0
 
-			// Go holds the work instead of running it, like a busy background group.
-			var held []func()
-			var workCtx context.Context
-			emailer := authshared.Emailer{Mailer: fake, AppBaseURL: "https://app.example.com",
-				Go: func(ctx context.Context, fn func(context.Context)) {
-					if workCtx == nil {
-						workCtx = ctx
-					}
-					held = append(held, func() { fn(ctx) })
-				}}
+			// A pool whose workers haven't started holds the work, like a busy one.
+			pool := workpool.New("", 1, 10)
+			mail := &ctxMailer{Fake: fake}
+			emailer := authshared.Emailer{Mailer: mail, AppBaseURL: "https://app.example.com", Jobs: pool}
 			svc := NewService(store, sq, limiter, emailer).(*service)
 			svc.hash = func(string) (string, error) { hashed++; return "hashed", nil }
 
@@ -312,9 +304,7 @@ func TestService_Register_AnswersBeforeWork_U(t *testing.T) {
 			require.Zero(t, hashed)
 			require.Empty(t, limiter.keys)
 			require.Empty(t, fake.Sent())
-			require.Len(t, held, 1, "the work was handed to the background group")
-			require.Equal(t, "req-1", requestid.FromContext(workCtx), "its logs keep the request id")
-			require.NoError(t, workCtx.Err(), "it outlives the request's cancellation")
+			require.Equal(t, 1, pool.Len(), "the work was handed to the job pool")
 
 			if tc.taken {
 				q.EXPECT().CreateUser(gomock.Any(), gomock.Any()).Return(sqlc.CreateUserRow{}, &pq.Error{Code: "23505"})
@@ -326,12 +316,12 @@ func TestService_Register_AnswersBeforeWork_U(t *testing.T) {
 			}
 			store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, fn func(Querier) error) error { return fn(q) })
-			for len(held) > 0 { // the work, then the send it starts
-				next := held[0]
-				held = held[1:]
-				next()
-			}
+			stopped, stop := context.WithCancel(context.Background())
+			stop()
+			pool.Run(stopped) // a stopped pool runs what it queued, then returns
 			require.Equal(t, 1, hashed, "the password is hashed on both paths")
+			require.Equal(t, "req-1", requestid.FromContext(mail.ctx), "the work's logs keep the request id")
+			require.NoError(t, mail.ctx.Err(), "it outlives the request's cancellation")
 			sent := fake.Sent()
 			require.Len(t, sent, 1)
 			require.Equal(t, tc.wantSent, sent[0].Subject)
@@ -350,9 +340,9 @@ func TestService_Register_ReservedEmail_U(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			started := false
+			pool := workpool.New("", 1, 10)
 			svc := NewService(NewMockStoreI(ctrl), authsharedsqlc.NewMockQuerier(ctrl), &stubLimiter{allowed: true},
-				authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(context.Context, func(context.Context)) { started = true }})
+				authshared.Emailer{Mailer: &mailer.Fake{}, Jobs: pool})
 
 			err := svc.Register(context.Background(), Request{Name: "QA", Email: tc.email, Password: "Passw0rd!"})
 			var appErr *apperror.AppError
@@ -360,7 +350,52 @@ func TestService_Register_ReservedEmail_U(t *testing.T) {
 			require.Equal(t, apperror.CodeUnprocessableEntity, appErr.Code)
 			require.Equal(t, ReservedEmailMessage, appErr.Message)
 			require.Equal(t, "/data/attributes/email", appErr.Source.Pointer)
-			require.False(t, started, "no background work")
+			require.Zero(t, pool.Len(), "no background work")
+		})
+	}
+}
+
+// ctxMailer records the ctx the send ran on, then sends through the Fake.
+type ctxMailer struct {
+	*mailer.Fake
+	ctx context.Context
+}
+
+func (m *ctxMailer) Send(ctx context.Context, msg mailer.Message) error {
+	m.ctx = ctx
+	return m.Fake.Send(ctx, msg)
+}
+
+// TestService_Register_QueueFull_U: with the job pool's queue full, register
+// is a 503 with Retry-After before any work (decision 0047): nothing hashed,
+// written, looked up or counted — the same answer for a new and a taken
+// email, since neither is looked at.
+func TestService_Register_QueueFull_U(t *testing.T) {
+	testCases := []struct {
+		name  string
+		email string
+	}{
+		{name: "a new email: 503, nothing done", email: "new@example.com"},
+		{name: "a taken email: the same 503, nothing done", email: "jane@example.com"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t) // no expectations: any query fails the test
+			limiter := &stubLimiter{allowed: true}
+			fake := &mailer.Fake{}
+			svc := NewService(NewMockStoreI(ctrl), authsharedsqlc.NewMockQuerier(ctrl), limiter,
+				authshared.Emailer{Mailer: fake, Jobs: workpool.Busy()}).(*service)
+			hashed := 0
+			svc.hash = func(string) (string, error) { hashed++; return "hashed", nil }
+
+			err := svc.Register(context.Background(), Request{Name: "Jane", Email: tc.email, Password: "Passw0rd!"})
+			var appErr *apperror.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, workpool.CodeBusy, appErr.Code)
+			require.Equal(t, workpool.RetryAfter, appErr.RetryAfter)
+			require.Zero(t, hashed)
+			require.Empty(t, limiter.keys)
+			require.Empty(t, fake.Sent())
 		})
 	}
 }

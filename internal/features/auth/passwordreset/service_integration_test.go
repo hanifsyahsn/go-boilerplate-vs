@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
@@ -50,7 +51,7 @@ func TestService_Reset_I(t *testing.T) {
 			laptop := testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: uuid.New(), UserID: userID})
 			phone := testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: uuid.New(), UserID: userID})
 			fake := &mailer.Fake{}
-			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: fake, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: fake, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 
 			err := svc.Reset(context.Background(), Request{Token: "tok", Password: newPassword})
 
@@ -98,7 +99,7 @@ func TestService_Reset_ParallelOneToken_I(t *testing.T) {
 			defer testhelper.Truncate(t, testDB)
 			userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{})
 			testhelper.SeedAuthToken(t, testDB, testhelper.SeedAuthTokenParams{UserID: userID, Plain: "tok"})
-			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: &mailer.Fake{}, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 
 			var wg sync.WaitGroup
 			errs := make([]error, tc.parallel)
@@ -157,7 +158,7 @@ func TestService_Reset_EndsLoginChallenges_I(t *testing.T) {
 			testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "h2", CodeHash: "c",
 				EndReason: authshared.ChallengeEndSuperseded})
 			testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: otherID, TokenHash: "h3", CodeHash: "c"})
-			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: &mailer.Fake{}, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 
 			err := svc.Reset(context.Background(), Request{Token: tc.token, Password: "N3w-Passw0rd"})
 
@@ -201,7 +202,7 @@ func TestService_Reset_VerifyInFlight_I(t *testing.T) {
 			userID := testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{})
 			testhelper.SeedAuthToken(t, testDB, testhelper.SeedAuthTokenParams{UserID: userID, Plain: "tok"})
 			challengeID := testhelper.SeedLoginChallenge(t, testDB, testhelper.SeedLoginChallengeParams{UserID: userID, TokenHash: "h1", CodeHash: "c"})
-			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: &mailer.Fake{}, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+			svc := NewService(NewStore(testDB), authshared.Emailer{Mailer: &mailer.Fake{}, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 
 			verification := testhelper.BeginVerification(t, testDB, challengeID, userID)
 			done := testhelper.Async(func() error {

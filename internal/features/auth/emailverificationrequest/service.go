@@ -59,6 +59,14 @@ func (s *service) Request(ctx context.Context, userID int64) error {
 			fmt.Errorf("(%s): user %d is verified already", feature, userID))
 	}
 
+	// The email's place before the first write (decision 0047): a full queue
+	// is a 503 with nothing counted or issued.
+	slot, err := s.emailer.Jobs.Reserve(feature)
+	if err != nil {
+		return err
+	}
+	defer slot.Release()
+
 	d, err := s.limit.Take(ctx, "verify:"+strconv.FormatInt(userID, 10))
 	if err != nil {
 		return internal(fmt.Errorf("limit.Take() (%s): %w", feature, err))
@@ -78,6 +86,6 @@ func (s *service) Request(ctx context.Context, userID int64) error {
 		return internal(fmt.Errorf("IssueAuthToken(%d) (%s): %w", userID, feature, err))
 	}
 
-	s.emailer.Send(ctx, authshared.PurposeVerifyEmail, userID, authshared.VerifyEmail(s.emailer.AppBaseURL, user.Email, plain))
+	s.emailer.Send(ctx, slot, authshared.PurposeVerifyEmail, userID, authshared.VerifyEmail(s.emailer.AppBaseURL, user.Email, plain))
 	return nil
 }

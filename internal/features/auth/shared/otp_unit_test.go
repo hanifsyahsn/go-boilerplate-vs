@@ -11,6 +11,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/stretchr/testify/require"
@@ -143,18 +144,21 @@ func TestEmailer_SendAlerting_U(t *testing.T) {
 
 			fake := &mailer.Fake{Err: tc.mailErr}
 			rec := &alertRecorder{}
-			var gotCtx context.Context
-			e := Emailer{Mailer: fake, Go: func(ctx context.Context, fn func(context.Context)) { gotCtx = ctx; fn(ctx) }}
+			mail := &ctxMailer{Fake: fake}
+			e := Emailer{Mailer: mail, Codes: workpool.Inline()}
 			if !tc.noAlerts {
 				e.Alerts = rec
 			}
 
 			ctx, cancel := context.WithCancel(requestid.With(context.Background(), "req-1"))
 			cancel() // the request is over; the send must not inherit its cancellation
-			e.SendAlerting(ctx, EmailLoginCode, 7, msg)
+			slot, err := e.Codes.Reserve("test")
+			require.NoError(t, err)
+			e.SendAlerting(ctx, slot, EmailLoginCode, 7, msg)
 
 			require.Equal(t, []mailer.Message{msg}, fake.Sent())
-			require.NoError(t, gotCtx.Err(), "the background send has its own context")
+			require.NoError(t, mail.ctx.Err(), "the background send has its own context")
+			require.Equal(t, "req-1", requestid.FromContext(mail.ctx))
 			require.Equal(t, tc.wantAlerts, rec.alerts)
 			for _, a := range rec.alerts {
 				require.NotContains(t, a.Text, "jane@example.com")

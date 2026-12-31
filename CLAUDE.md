@@ -46,7 +46,7 @@ Cross-topic map (touching the left → also read the right):
   `middleware/rate_limit.go`, `server.Security`) → `auth.md` (*Rate limits and the client IP*) + `jsonapi.md`
   (*Request flow*).
 - **An error shape / status code** → `jsonapi.md` (*Errors*, *Request flow* step 4) + `logging.md`.
-- **A goroutine / background worker, the activity log, an ops alert, a security alert (`securityalert`), a metric
+- **A goroutine / background worker, a bounded pool (`internal/platform/workpool`), the activity log, an ops alert, a security alert (`securityalert`), a metric
   (`internal/platform/metrics`), the host observability stack (`deploy/observability`: dashboard, alert rules)** →
   `logging.md`.
 - **A migration** → *Gotchas* here + the rule of the table's feature (`users` / `refresh_tokens` → `auth.md`,
@@ -186,7 +186,8 @@ Windows".
   refusals), `metrics` (Prometheus collectors on their own registry, the `/metrics` listener — decision 0038,
   logging.md *Metrics*), `memlimit` (the Go heap's soft limit = 90% of the container's cgroup limit, first thing in
   `main`; decision 0022 item 13), `mailer`
-  (`Mailer` interface: `NewSMTP`, the development `NewLog`, `Fake` for tests), `notifier` (ops alerts: `NewTelegram`
+  (`Mailer` interface: `NewSMTP`, the development `NewLog`, `Fake` for tests), `workpool` (a request's background work: fixed workers + a bounded queue, a place
+  reserved before any work, full → 503 `server_busy`; pools `jobs` and `login_codes`, decision 0047), `notifier` (ops alerts: `NewTelegram`
   / `NewNoop`), `netguard` (SSRF guard for a server-side fetch of a user's URL: `Policy`, `Control`, `NewClient`;
   unused until a slice needs it, decision 0028), `jwttoken` (ES256), `db/tx` (generic
   transaction helper), `db/migration`, `db/dbrole` (the startup check of the app's DB role, decision 0025),
@@ -198,7 +199,7 @@ Windows".
   `RegisterGinValidators`), `pagination`,
   `password` (bcrypt on the NFC form, decision 0019), `enum` (`Role`: `user` / `admin`), `requestid` (`Header`, `Key`, `With` / `FromContext` / `Detach`),
   `dto`, `testaccount` (the login-OTP test accounts: `.test` rule, `Parse`, `Code`), `constant` (context keys, cookie names), `onetimetoken` (email-link tokens: `New` → plain + SHA-256 hash),
-  `utility` (`SafeGo` / `SafeGoContext`, `Group` + `GoFunc` for
+  `utility` (`SafeGo` / `SafeGoContext` / `RunRecovered`, `Group` for
   background work main waits for at shutdown, …), `testhelper`.
 - `internal/features/<domain>/<action>` — the vertical slices:
   `auth/{register,login,loginotpverification,loginotpresend,refresh,logout,passwordresetrequest,passwordreset,

@@ -15,6 +15,7 @@ import (
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/authsharedtest"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -58,7 +59,7 @@ func testEmailer() authshared.Emailer {
 
 // emailerOver sends inline into mail.
 func emailerOver(mail *mailer.Fake) authshared.Emailer {
-	return authshared.Emailer{Mailer: mail, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }}
+	return authshared.Emailer{Mailer: mail, Jobs: workpool.Inline(), Codes: workpool.Inline()}
 }
 
 func TestService_Login_U(t *testing.T) {
@@ -209,6 +210,8 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 		insertErr error
 		inserts   bool
 		notOpened bool // the insert matched 0 rows: the stored hash changed after the check
+		busy      bool // the login-code pool's queue is full
+		placeFree bool // a 1-place pool: its place is free again afterwards
 		wantCode  apperror.Code
 		wantMails int
 		wantGives int // sends given back
@@ -219,9 +222,11 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 		{name: "a limiter error: 500, no challenge, no email", send: &stubLimiter{takeErr: errors.New("redis down")},
 			wantCode: apperror.CodeInternal},
 		{name: "a failed insert: 500, no email, the send is given back", send: &stubLimiter{}, inserts: true,
-			insertErr: sql.ErrConnDone, wantCode: apperror.CodeInternal, wantGives: 1},
+			insertErr: sql.ErrConnDone, wantCode: apperror.CodeInternal, wantGives: 1, placeFree: true},
 		{name: "the password was reset / changed after it was checked: no challenge, the same 401 as a wrong password, no email, the send is given back, logged",
-			send: &stubLimiter{}, inserts: true, notOpened: true, wantCode: apperror.CodeUnauthorized, wantGives: 1},
+			send: &stubLimiter{}, inserts: true, notOpened: true, wantCode: apperror.CodeUnauthorized, wantGives: 1, placeFree: true},
+		{name: "the login-code queue is full: 503 with Retry-After, no challenge opened (none superseded), no email, the send is given back",
+			send: &stubLimiter{}, busy: true, wantCode: workpool.CodeBusy, wantGives: 1},
 	}
 
 	for _, tc := range testCases {
@@ -245,7 +250,14 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 			mail := &mailer.Fake{}
 			emailLimit, ipLimit := &stubLimiter{}, &stubLimiter{}
 			limits := Limiters{Email: emailLimit, IP: ipLimit, Send: tc.send}
-			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailerOver(mail), limits, testaccount.Accounts{})
+			emailer := emailerOver(mail)
+			if tc.busy {
+				emailer.Codes = workpool.Busy()
+			}
+			if tc.placeFree {
+				emailer.Codes = workpool.New("", 1, 1)
+			}
+			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailer, limits, testaccount.Accounts{})
 
 			before := authsharedtest.ResultCounts(metrics.AuthLogins)
 			_, err = svc.Login(context.Background(), Request{Email: "jane@example.com", Password: "Passw0rd!"}, testClient)
@@ -271,6 +283,13 @@ func TestService_Login_SendLimit_U(t *testing.T) {
 			if tc.wantCode == apperror.CodeTooManyRequests {
 				require.Equal(t, authshared.TooManyCodesSentMessage, appErr.Message)
 				require.Positive(t, appErr.RetryAfter, "the 429 says how long to wait")
+			}
+			if tc.busy {
+				require.Equal(t, workpool.RetryAfter, appErr.RetryAfter, "the 503 says how long to wait")
+			}
+			if tc.placeFree {
+				_, err := emailer.Codes.Reserve("test")
+				require.NoError(t, err, "the code's place was given back")
 			}
 			if tc.notOpened {
 				require.Equal(t, invalidCredentialsMessage, appErr.Message, "indistinguishable from a wrong password")
@@ -923,8 +942,11 @@ func TestService_Login_TestAccount_U(t *testing.T) {
 		email     string // as typed at login
 		wantCode  string // the code the challenge is keyed by
 		wantMails int
+		busy      bool // the login-code queue is full
 	}{
 		{name: "a test account (typed in another case): its fixed code, no email", email: "QA@App.test", wantCode: "482913"},
+		{name: "a test account signs in even with the login-code queue full: it sends nothing, so needs no place",
+			email: "qa@app.test", wantCode: "482913", busy: true},
 		{name: "any other account: the random code, by email", email: "jane@app.test", wantCode: "111111", wantMails: 1},
 	}
 	for _, tc := range testCases {
@@ -941,7 +963,11 @@ func TestService_Login_TestAccount_U(t *testing.T) {
 			send := &stubLimiter{}
 			limits := wideLimits()
 			limits.Send = send
-			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailerOver(mail), limits, accounts)
+			emailer := emailerOver(mail)
+			if tc.busy {
+				emailer.Codes = workpool.Busy()
+			}
+			svc := NewService(q, authsharedtest.FoldingQuerier(ctrl), emailer, limits, accounts)
 			svc.(*service).newToken = func() (string, string) { return token, "hash" }
 			svc.(*service).newCode = func() string { return "111111" }
 

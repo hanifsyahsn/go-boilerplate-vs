@@ -34,6 +34,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/server"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	internalshareddto "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/dto"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
@@ -467,6 +468,35 @@ func TestRegisterMetrics_U(t *testing.T) {
 			err := registerMetrics(db, queue)
 			require.ErrorAs(t, err, &dup)
 			require.Equal(t, 3, strings.Count(err.Error(), "duplicate metrics collector registration attempted"), "all three refused")
+		})
+	}
+}
+
+func TestRegisterPoolMetrics_U(t *testing.T) {
+	testCases := []struct{ name string }{
+		{name: "each pool's queue length is served under its pool label; a second registration is refused, never doubled"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			jobs := workpool.New(metrics.PoolJobs, 1, 5)
+			loginCodes := workpool.New(metrics.PoolLoginCodes, 1, 5)
+			for range 2 {
+				s, err := jobs.Reserve("test")
+				require.NoError(t, err)
+				s.Go(context.Background(), func(context.Context) {})
+			}
+			var dup prometheus.AlreadyRegisteredError
+			if err := registerPoolMetrics(jobs, loginCodes); !errors.As(err, &dup) { // AlreadyRegistered: an earlier -count run
+				require.NoError(t, err)
+				w := httptest.NewRecorder()
+				metrics.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, metrics.Path, nil))
+				require.Contains(t, w.Body.String(), `background_queue_jobs{pool="jobs"} 2`)
+				require.Contains(t, w.Body.String(), `background_queue_jobs{pool="login_codes"} 0`)
+			}
+
+			err := registerPoolMetrics(jobs, loginCodes)
+			require.ErrorAs(t, err, &dup)
+			require.Equal(t, 2, strings.Count(err.Error(), "duplicate metrics collector registration attempted"), "both refused")
 		})
 	}
 }

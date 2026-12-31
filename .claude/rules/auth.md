@@ -53,9 +53,10 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   `TestFitsNFC_U`, `TestService_Change_I`.
 - **Register answers the same for a new and a taken email** (decision 0033): a `users` document; role is always
   `user` (a `role` attribute is a 403); a `.test` email is a 422; no query parameter applies (empty `QuerySpec`).
-  Then **always `202`** meta-only (`register.AcceptedMessage`), answered **before any work**: `Register` hands the
-  rest to main's background group (`emailer.Go`, `requestid.Detach`) and returns — no bcrypt, insert or lookup
-  before the answer (the reset request's Q16 rule). In the background: hash (both paths), then one tx `CreateUser`
+  Then **always `202`** meta-only (`register.AcceptedMessage`), answered **before any work**: `Register` reserves a
+  place in the `jobs` pool and hands it the rest (`emailer.Jobs.Reserve` → `slot.Go`, decision 0047) and returns —
+  no bcrypt, insert or lookup before the answer (the reset request's Q16 rule); a full queue is the `503`
+  `server_busy` (`Retry-After`), the same for a new and a taken email. In the background: hash (both paths), then one tx `CreateUser`
   + `VERIFY_EMAIL` token → the link; a taken email (`users_email_lower_key`, pq `23505`, any case) → the shared
   `GetUserByEmail` → an **active** owner gets `authshared.AccountExistsEmail` at the stored address (log label
   `ACCOUNT_EXISTS`, no token), at most 3 / h per account (`registerRecipientRate`, key `register:` + id; refused or
@@ -233,15 +234,17 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   `authshared.IssueAuthToken` (in the caller's tx) spends the user's unused tokens of that purpose, then inserts
   the new one — only the latest link works; `ConsumeAuthToken` is the atomic single use (`UPDATE … WHERE unused
   AND unexpired RETURNING user_id`: two parallel requests with one token → one row). Emails go out through
-  `authshared.Emailer.Send` — off the request path in main's background group (`utility.GoFunc`), a failure logged
+  `authshared.Emailer.Send` / `SendAlerting` — off the request path through a place the service reserved **before its
+  first side effect** in a bounded pool (`Emailer.Jobs`, the login codes `Emailer.Codes`; full → `503` `server_busy`
+  with `Retry-After`, nothing done; decision 0047 and logging.md), a failure logged
   `send email failed` with `purpose` and `recipient_id`, **never the address or the link** (the SMTP mailer's
   error text has the address replaced by `[recipient]`, decision 0007 amended 2026-11-30). Texts and links
   (`APP_BASE_URL + "/reset-password?token="`, `"/verify-email?token="`) are `authshared.ResetEmail` /
   `PasswordChangedEmail` / `VerifyEmail`.
 - **Forgot password** (slices `auth/passwordresetrequest`, `auth/passwordreset`, both in the `limited` group):
   `POST /api/auth/password-reset-requests` (`password-reset-requests`, attribute `email`) is **always 202** with
-  one meta message, **answered before any work** (Q16, 2026-11-12): `Request` only hands the work to main's
-  background group (`emailer.Go`, `requestid.Detach`) and returns nothing, so a known and an unknown email take
+  one meta message, **answered before any work** (Q16, 2026-11-12): `Request` only reserves a place in the `jobs`
+  pool and hands it the work (decision 0047; full → the `503` `server_busy`, whatever the email), so a known and an unknown email take
   the same time (a lookup or token write before answering told them apart). In the background: the
   per-recipient limit (3 / h, key `reset:` + the trimmed email folded by Postgres (`FoldEmail`), taken **before** the lookup; refused or
   failing → nothing sent), the lookup (`authshared` `GetUserByEmail`, register's too), a `RESET_PASSWORD` token (1 h) for an active account, the email. Every

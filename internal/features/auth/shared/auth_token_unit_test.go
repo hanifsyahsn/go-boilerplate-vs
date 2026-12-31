@@ -13,6 +13,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/stretchr/testify/require"
@@ -135,16 +136,18 @@ func TestEmailer_Send_U(t *testing.T) {
 			defer slog.SetDefault(prev)
 
 			fake := &mailer.Fake{Err: tc.mailErr}
-			var gotCtx context.Context
-			e := Emailer{Mailer: fake, Go: func(ctx context.Context, fn func(context.Context)) { gotCtx = ctx; fn(ctx) }}
+			mail := &ctxMailer{Fake: fake}
+			e := Emailer{Mailer: mail, Jobs: workpool.Inline()}
 
 			ctx, cancel := context.WithCancel(requestid.With(context.Background(), "req-1"))
 			cancel() // the request is over; the send must not inherit its cancellation
-			e.Send(ctx, PurposeResetPassword, 7, msg)
+			slot, err := e.Jobs.Reserve("test")
+			require.NoError(t, err)
+			e.Send(ctx, slot, PurposeResetPassword, 7, msg)
 
 			require.Equal(t, []mailer.Message{msg}, fake.Sent())
-			require.NoError(t, gotCtx.Err(), "the background send has its own context")
-			require.Equal(t, "req-1", requestid.FromContext(gotCtx))
+			require.NoError(t, mail.ctx.Err(), "the background send has its own context")
+			require.Equal(t, "req-1", requestid.FromContext(mail.ctx))
 			if !tc.wantLogs {
 				require.Empty(t, buf.String())
 				return
@@ -160,4 +163,15 @@ func TestEmailer_Send_U(t *testing.T) {
 			require.NotContains(t, buf.String(), "secret-token", "no link in the log")
 		})
 	}
+}
+
+// ctxMailer records the ctx the send ran on, then sends through the Fake.
+type ctxMailer struct {
+	*mailer.Fake
+	ctx context.Context
+}
+
+func (m *ctxMailer) Send(ctx context.Context, msg mailer.Message) error {
+	m.ctx = ctx
+	return m.Fake.Send(ctx, msg)
 }

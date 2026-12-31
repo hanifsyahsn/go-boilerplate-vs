@@ -20,7 +20,7 @@ const repoRoot = "../../.."
 
 var (
 	// A metric name of this service in a PromQL text: its own prefixes, the Go / process collectors and go_sql_*.
-	usedName = regexp.MustCompile(`\b((?:http|auth|ratelimit|activitylog|cleanup|security_alerts?|notifier|app|go|process)_[a-z0-9_]+)\b`)
+	usedName = regexp.MustCompile(`\b((?:http|auth|ratelimit|activitylog|background|cleanup|security_alerts?|notifier|app|go|process)_[a-z0-9_]+)\b`)
 	// A metric the code declares: `Name: "…"` in metrics.go, RegisterQueue("…") in main.
 	declaredName = regexp.MustCompile(`(?:Name:\s+|RegisterQueue\()"([a-z0-9_]+)"`)
 	alertName    = regexp.MustCompile(`(?m)^\s*- alert: (\S+)$`)

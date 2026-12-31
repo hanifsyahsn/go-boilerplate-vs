@@ -11,6 +11,7 @@ import (
 	authsharedsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -121,7 +122,7 @@ func TestService_Reset_U(t *testing.T) {
 					return tc.commitErr
 				}).AnyTimes()
 			fake := &mailer.Fake{}
-			svc := NewService(store, authshared.Emailer{Mailer: fake, Go: func(ctx context.Context, fn func(context.Context)) { fn(ctx) }})
+			svc := NewService(store, authshared.Emailer{Mailer: fake, Jobs: workpool.Inline(), Codes: workpool.Inline()})
 			svc.(*service).hash = func(string) (string, error) { return "hashed", tc.hashErr }
 
 			revoked := metrics.AuthSessionsRevoked.WithLabelValues(authshared.RevokeReasonPasswordReset)
@@ -146,6 +147,54 @@ func TestService_Reset_U(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, []mailer.Message{authshared.PasswordChangedEmail("jane@example.com")}, fake.Sent())
+		})
+	}
+}
+
+// TestService_Reset_QueueFull_U pins decision 0047 for the reset: the
+// notice's place is reserved first, so a full queue is a 503 with the link
+// unspent (it still works on the retry), and an error later gives the place
+// back.
+func TestService_Reset_QueueFull_U(t *testing.T) {
+	testCases := []struct {
+		name      string
+		jobs      func() *workpool.Pool
+		runsTx    bool
+		wantCode  apperror.Code
+		placeFree bool
+	}{
+		{name: "the queue is full: 503 with Retry-After, nothing hashed, the token not consumed", jobs: workpool.Busy,
+			wantCode: workpool.CodeBusy},
+		{name: "an unknown link after the place was taken: 422, and the place is free again",
+			jobs: func() *workpool.Pool { return workpool.New("", 1, 1) }, runsTx: true, wantCode: authshared.CodeInvalidToken, placeFree: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			store := NewMockStoreI(ctrl)
+			if tc.runsTx {
+				store.EXPECT().RunInTx(gomock.Any(), gomock.Any()).Return(
+					apperror.New(authshared.CodeInvalidToken, authshared.InvalidTokenMessage, errors.New("unknown")))
+			}
+			fake := &mailer.Fake{}
+			jobs := tc.jobs()
+			svc := NewService(store, authshared.Emailer{Mailer: fake, Jobs: jobs}).(*service)
+			hashed := 0
+			svc.hash = func(string) (string, error) { hashed++; return "hashed", nil }
+
+			err := svc.Reset(context.Background(), Request{Token: "tok", Password: "N3wPassw0rd!"})
+			var appErr *apperror.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, tc.wantCode, appErr.Code)
+			require.Empty(t, fake.Sent())
+			if tc.wantCode == workpool.CodeBusy {
+				require.Equal(t, workpool.RetryAfter, appErr.RetryAfter)
+				require.Zero(t, hashed)
+			}
+			if tc.placeFree {
+				_, err := jobs.Reserve("test")
+				require.NoError(t, err, "the notice's place was given back")
+			}
 		})
 	}
 }

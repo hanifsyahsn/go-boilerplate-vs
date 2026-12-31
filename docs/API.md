@@ -244,6 +244,13 @@ The client IP is the connection's address; `X-Forwarded-For` / `X-Real-IP` count
 `TRUSTED_PROXIES`. On a 429, show the message (and, if you like, the wait from `Retry-After`) and don't retry
 automatically before that wait is over.
 
+**`503` `server_busy`** (register, login, code resends, forgot password, reset password, password change and a new
+verification link): the work these hand to the background — hashing a new account's password, sending an email
+— waits in a bounded queue. When the queue is full the request is refused **before anything is done**, with a
+`Retry-After` header (5 seconds): no account, no code, no token spent, nothing counted against a limit. Retry the
+same request after the wait (a login: the same email and password; a reset: the same link). A sign-in code has its
+own queue, so a flood of registrations never delays one.
+
 ### `POST /api/auth/register`
 
 Starts creating an account. The role is always `user` — there is no way to register an admin.
@@ -303,6 +310,7 @@ curl -X POST "$BASE/api/auth/register" -H "$CT" -d '{
 | 403 | `forbidden` | an attribute that isn't writable — `"role" can't be set on this endpoint.` |
 | 422 | `unprocessable_entity` | a field failed validation — one error per field (see [Validation error](#validation-error)) |
 | 429 | `too_many_requests` | the IP used up its register + login budget (see *Rate limits* above) |
+| 503 | `server_busy` | `We're handling a lot of requests right now. Please try again in a few seconds.` — the server's queue for this work is full; **nothing was done**, retry after the `Retry-After` header (seconds) |
 
 ### `POST /api/auth/login`
 
@@ -369,6 +377,7 @@ Such accounts always have an email under `.test` and can't be made through regis
 | 401 | `account_inactive` | `Your account is no longer active.` — only **after** the password matched |
 | 422 | `unprocessable_entity` | a field failed validation |
 | 429 | `too_many_requests` | the email or the IP used up its failed logins, the IP its register + login budget, or the account its codes sent (see *Rate limits* above) |
+| 503 | `server_busy` | `We're handling a lot of requests right now. Please try again in a few seconds.` — the server's queue for this work is full; **no code was sent and no sign-in opened** (the password was right: the account's code budget is given back), retry after the `Retry-After` header (seconds) |
 | 500 | `internal_error` | DB failure |
 
 ### `POST /api/auth/login-otp-verifications`
@@ -490,6 +499,7 @@ the fixed one). Supports `fields[login-challenges]`.
 | Status | `code` | When → what to do |
 | --- | --- | --- |
 | 429 | `too_many_requests` | `Please wait a moment before asking for a new code.` — before `resend_available_at`; `Retry-After` says how long. Or `We've sent too many sign-in codes. Please wait a few minutes and try again.` — the account's 5 codes / 15 min (with login) |
+| 503 | `server_busy` | `We're handling a lot of requests right now. Please try again in a few seconds.` — the server's queue for this work is full; **no new code** (the one already sent still works; nothing counted), retry after the `Retry-After` header (seconds) |
 | 422 | `resend_limit_reached` | `No more codes can be sent for this sign-in. Please sign in again.` — `source.pointer` `/data/attributes/challenge_token`; the code already sent still works until it expires |
 | 422 | `invalid_challenge` | the challenge is unknown, expired, used or ended by a newer login or a password reset / change → back to the password step |
 | 401 | `account_inactive` | the account was deactivated meanwhile |
@@ -613,6 +623,7 @@ curl -s -X POST "$BASE/api/auth/password-reset-requests" -H "$CT" \
 | --- | --- | --- |
 | 422 | `unprocessable_entity` | `email` missing or not an email |
 | 429 | `too_many_requests` | the IP's budget (see *Rate limits*) |
+| 503 | `server_busy` | `We're handling a lot of requests right now. Please try again in a few seconds.` — the server's queue for this work is full; **nothing was done**, retry after the `Retry-After` header (seconds) |
 
 ### `POST /api/auth/password-resets`
 
@@ -630,6 +641,7 @@ curl -s -X POST "$BASE/api/auth/password-resets" -H "$CT" \
 | 422 | `invalid_token` | `This link is invalid or has expired. Ask for a new one.` — `source.pointer` `/data/attributes/token`: unknown, already used or expired |
 | 422 | `unprocessable_entity` | `password` under 8 characters, over 72 bytes or with a character Unicode hasn't assigned yet, `token` missing or over 64 characters |
 | 429 | `too_many_requests` | the IP's budget (see *Rate limits*) |
+| 503 | `server_busy` | `We're handling a lot of requests right now. Please try again in a few seconds.` — the server's queue for this work is full; **nothing was done** — the link isn't spent, retry after the `Retry-After` header (seconds) |
 
 ```json
 {
@@ -660,6 +672,7 @@ curl -s -X POST "$BASE/api/auth/password-changes" -H "$CT" -H "Authorization: Be
 | 422 | `wrong_password` | `The current password is incorrect.` — `source.pointer` `/data/attributes/current_password` |
 | 422 | `unprocessable_entity` | a password missing, the new one under 8 characters or with a character Unicode hasn't assigned yet, either over 72 bytes |
 | 429 | `too_many_requests` | `Too many wrong attempts. Please wait a few minutes and try again.` — 5 wrong current passwords / 15 min per account (then one more every 3 min), the right one too until a try comes back; with a `Retry-After` header (seconds) |
+| 503 | `server_busy` | `We're handling a lot of requests right now. Please try again in a few seconds.` — the server's queue for this work is full; **nothing was done** — the password is unchanged, no attempt counted, retry after the `Retry-After` header (seconds) |
 
 ### `POST /api/auth/email-verifications`
 
@@ -695,6 +708,7 @@ Emails the caller a new verification link (the earlier ones stop working). No bo
 | --- | --- | --- |
 | 409 | `email_already_verified` | `Your email is already verified.` |
 | 429 | `too_many_requests` | `Too many attempts. Please wait a few minutes and try again.` — 3 links / 1 h per account; with a `Retry-After` header (seconds) |
+| 503 | `server_busy` | `We're handling a lot of requests right now. Please try again in a few seconds.` — the server's queue for this work is full; **nothing was done**, retry after the `Retry-After` header (seconds) |
 
 ### `GET /api/me`
 
@@ -998,6 +1012,7 @@ The links keep the request's other parameters (filters, sort, fields) — follow
 | `unprocessable_entity` | 422 | A field failed validation / has the wrong JSON type |
 | `too_many_requests` | 429 | A rate limit (per IP, failed logins per email / per IP, sign-in codes sent / wrong codes per account, wrong current passwords, verification links); always with a `Retry-After` header (seconds) |
 | `internal_error` | 500 | Unexpected server error (`Something went wrong, please try again.`) — also a panic |
+| `server_busy` | 503 | The background queue for the endpoint's work is full (register, login, code resends, forgot / reset / change password, a new verification link): nothing was done; always with a `Retry-After` header (seconds) — retry the same request after it |
 | `not_ready` | 503 | `GET /readyz` only: the instance can't reach its database (`The service can't reach its database.`) → take it out of rotation, retry later |
 
 ---

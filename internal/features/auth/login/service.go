@@ -16,6 +16,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/onetimetoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
@@ -248,6 +249,18 @@ func (s *service) startChallenge(ctx context.Context, userID int64, checkedHash,
 	id := s.newChallengeID()
 	token, tokenHash := s.newToken()
 	code, fixed := s.testAccounts.Code(folded)
+	// The code's place in the login-code pool before the challenge opens
+	// (decision 0047): a full queue is a 503 and the send goes back, so no
+	// challenge waits on a code that is never sent (and none is superseded).
+	// A test account sends nothing and needs none.
+	var slot *workpool.Slot
+	if !fixed {
+		if slot, err = s.emailer.Codes.Reserve(feature); err != nil {
+			s.giveBack(ctx, "send", s.limits.Send.Return(context.WithoutCancel(ctx), sendKey))
+			return authshared.LoginChallengeResource{}, err
+		}
+		defer slot.Release()
+	}
 	if !fixed {
 		code = s.newCode()
 	}
@@ -277,7 +290,7 @@ func (s *service) startChallenge(ctx context.Context, userID int64, checkedHash,
 	}
 
 	if !fixed {
-		s.emailer.SendAlerting(ctx, authshared.EmailLoginCode, userID, authshared.LoginCodeEmail(email, code))
+		s.emailer.SendAlerting(ctx, slot, authshared.EmailLoginCode, userID, authshared.LoginCodeEmail(email, code))
 	}
 	return authshared.LoginChallengeResource{
 		ID:                id.String(),
