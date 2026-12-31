@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -214,5 +215,89 @@ func TestObservabilityStack_ContainersHardened_U(t *testing.T) {
 	})
 	t.Run("Alloy runs as its image's own non-root user, not the image's default root", func(t *testing.T) {
 		require.Regexp(t, `(?m)^    user: "473:473"$`, services["alloy"])
+	})
+}
+
+// mebibytes reads a compose size ("1g", "512m") as MiB.
+func mebibytes(t *testing.T, s string) float64 {
+	t.Helper()
+	m := regexp.MustCompile(`^(\d+)([mg])$`).FindStringSubmatch(strings.ToLower(s))
+	require.NotNil(t, m, "size %q", s)
+	n, err := strconv.Atoi(m[1])
+	require.NoError(t, err)
+	if m[2] == "g" {
+		n *= 1024
+	}
+	return float64(n)
+}
+
+// TestObservabilityStack_ResourceLimits_U (decision 0038 item 3, amended 2026-12-31): no container of the stack can
+// take the memory, CPU or process table the services on the same host need, none swaps, and the defaults are the
+// ones .env.example writes out.
+func TestObservabilityStack_ResourceLimits_U(t *testing.T) {
+	services := composeServices(t, readRepoFile(t, "deploy/observability/docker-compose.yml"))
+	require.Len(t, services, 6, "the stack's six containers not found: the pattern no longer matches the compose file")
+	env := strings.ReplaceAll(readRepoFile(t, "deploy/observability/.env.example"), "\r\n", "\n")
+	memory := regexp.MustCompile(`(?m)^    mem_limit: \$\{(\w+)_MEMORY_LIMIT:-(\S+)\}$`)
+	cpus := regexp.MustCompile(`(?m)^    cpus: \$\{(\w+)_CPUS:-([0-9.]+)\}$`)
+	pids := regexp.MustCompile(`(?m)^    pids_limit: (\d+)$`)
+
+	names := make([]string, 0, len(services))
+	for name := range services {
+		names = append(names, name)
+	}
+	sort.Strings(names) // every container in the file, a seventh one too
+	t.Run("each container has its own .env name prefix", func(t *testing.T) {
+		owner := map[string]string{}
+		for _, name := range names {
+			mem := memory.FindStringSubmatch(services[name])
+			require.NotNil(t, mem, "%s: no mem_limit with a <NAME>_MEMORY_LIMIT default", name)
+			require.NotContains(t, owner, mem[1], "%s and %s share one prefix", owner[mem[1]], name)
+			owner[mem[1]] = name
+		}
+	})
+	for _, name := range names {
+		block := services[name]
+		t.Run(name+" has a memory limit with no swap, a CPU limit and a process limit", func(t *testing.T) {
+			mem := memory.FindStringSubmatch(block)
+			require.NotNil(t, mem, "no mem_limit with a <NAME>_MEMORY_LIMIT default")
+			require.Regexp(t, `(?m)^    memswap_limit: \$\{`+mem[1]+`_MEMORY_LIMIT:-`+regexp.QuoteMeta(mem[2])+`\}$`, block,
+				"memswap_limit must be the same value as mem_limit (no swap)")
+			require.Positive(t, mebibytes(t, mem[2]))
+			cpu := cpus.FindStringSubmatch(block)
+			require.NotNil(t, cpu, "no cpus limit with a <NAME>_CPUS default")
+			require.Equal(t, mem[1], cpu[1], "one name prefix per container")
+			c, err := strconv.ParseFloat(cpu[2], 64)
+			require.NoError(t, err)
+			require.Positive(t, c, "cpus 0 means no limit")
+			p := pids.FindStringSubmatch(block)
+			require.NotNil(t, p, "no pids_limit")
+			n, err := strconv.Atoi(p[1])
+			require.NoError(t, err)
+			require.Positive(t, n, "pids_limit 0 means no limit")
+		})
+		t.Run(name+"'s default limits are the ones .env.example writes out", func(t *testing.T) {
+			mem, cpu := memory.FindStringSubmatch(block), cpus.FindStringSubmatch(block)
+			require.NotNil(t, mem)
+			require.NotNil(t, cpu)
+			require.Regexp(t, `(?m)^`+mem[1]+`_MEMORY_LIMIT=`+regexp.QuoteMeta(mem[2])+`$`, env)
+			require.Regexp(t, `(?m)^`+cpu[1]+`_CPUS=`+regexp.QuoteMeta(cpu[2])+`$`, env)
+		})
+	}
+	t.Run("the defaults add up to the 3.2 GB and 3.5 CPUs the compose file and .env.example tell the host to keep free", func(t *testing.T) {
+		totalMemory, totalCPUs := 0.0, 0.0
+		for _, name := range names {
+			mem, cpu := memory.FindStringSubmatch(services[name]), cpus.FindStringSubmatch(services[name])
+			require.NotNil(t, mem, name)
+			require.NotNil(t, cpu, name)
+			totalMemory += mebibytes(t, mem[2])
+			c, err := strconv.ParseFloat(cpu[2], 64)
+			require.NoError(t, err)
+			totalCPUs += c
+		}
+		require.InDelta(t, 3264, totalMemory, 0, "MiB")
+		require.InDelta(t, 3.5, totalCPUs, 0.001)
+		require.Contains(t, readRepoFile(t, "deploy/observability/docker-compose.yml"), "about 3.2 GB and 3.5 CPUs")
+		require.Contains(t, env, "about 3.2 GB and 3.5 CPUs")
 	})
 }

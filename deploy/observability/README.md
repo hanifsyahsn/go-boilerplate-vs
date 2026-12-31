@@ -53,11 +53,13 @@ service containers ──/metrics (internal_network)──► Prometheus ──�
    `secrets/telegram_chat_id`, then `chmod 644 secrets/telegram_*` (Alertmanager runs as 65534; the folder's `700`
    keeps them from the host's users). Before the first `docker compose up`, like step 3: started without them,
    Docker makes empty folders in their place and Alertmanager **starts but sends nothing** (it reads the files only
-   when it sends; every alert fails with `Notify attempt failed`) — the test alert of step 6 shows it. Then `docker
+   when it sends; every alert fails with `Notify attempt failed`) — the test alert of step 7 shows it. Then `docker
    compose down`, `sudo rmdir secrets/telegram_bot_token secrets/telegram_chat_id`, write the files, `up -d`.
 5. Each service on the host has its targets file (next section).
-6. `docker compose up -d`, then check:
-   - `docker compose ps`: six containers up;
+6. The host has room for the stack's limits (*Resource limits* below): about 3.2 GB of memory and 3.5 CPUs at most,
+   next to the services' own limits, Postgres, Redis and nginx; change them in `.env` before the first start if not.
+7. `docker compose up -d`, then check:
+   - `docker compose ps`: six containers up; `docker stats --no-stream` shows each one's memory limit;
    - Prometheus targets (tunnel below, `http://localhost:9090/targets`, user `prometheus`): every `app` target of a
      running service `UP`, and `prometheus`, `loki`, `alloy`, `alertmanager` `UP`;
    - `http://localhost:9090/status` (the same login): *Alertmanagers* lists `http://alertmanager:9093/…` as active;
@@ -155,10 +157,35 @@ and one that stays quiet), `make obs_check`, then `docker compose restart promet
   473) and fail on a container that logged a write to its read-only filesystem, or a Grafana plugin that didn't
   start.
 - `go test ./internal/platform/metrics/`: the dashboard and the rules read only metrics a service serves, every
-  metric the code declares has a panel, every rule has a test, and every container in the compose file drops every
+  metric the code declares has a panel, every rule has a test, every container has a memory limit with no swap, a
+  CPU and a process limit whose defaults are the ones `.env.example` writes out, and every container in the compose file drops every
   capability, has a read-only root filesystem and `no-new-privileges`, adds no capability back, isn't privileged
   (plus Grafana's and the proxy's tmpfs, Alloy's user, and Alertmanager's volume, secrets, `127.0.0.1` port, its one
   network and single instance).
+
+## Resource limits
+
+Every container has a memory limit with no swap (`mem_limit` = `memswap_limit`), a CPU limit and a process limit
+(`pids_limit`), so a Prometheus or Loki that grows with many series or a wide query can't take the memory the
+services on the same host need (decision 0038 item 3, amended 2026-12-31; the services' own limits are 0022 item 13).
+The defaults (memory and CPUs overridable in `.env`, the process limit fixed in `docker-compose.yml`):
+
+| Container | `.env` keys | Memory | CPUs | Processes |
+|---|---|---|---|---|
+| Prometheus | `PROMETHEUS_MEMORY_LIMIT`, `PROMETHEUS_CPUS` | 1g | 1.0 | 256 |
+| Loki | `LOKI_MEMORY_LIMIT`, `LOKI_CPUS` | 1g | 1.0 | 256 |
+| Grafana | `GRAFANA_MEMORY_LIMIT`, `GRAFANA_CPUS` | 512m | 0.5 | 256 |
+| Alloy | `ALLOY_MEMORY_LIMIT`, `ALLOY_CPUS` | 512m | 0.5 | 256 |
+| Alertmanager | `ALERTMANAGER_MEMORY_LIMIT`, `ALERTMANAGER_CPUS` | 128m | 0.25 | 64 |
+| docker-socket-proxy | `SOCKET_PROXY_MEMORY_LIMIT`, `SOCKET_PROXY_CPUS` | 64m | 0.25 | 64 |
+
+About 3.2 GB and 3.5 CPUs at most; idle on a laptop the six used about 400 MB together (Grafana ~190 MB the
+most). A container that reaches its memory limit is killed and started again (`restart: unless-stopped`; `docker
+inspect -f '{{.State.OOMKilled}}' <container>` says so): raise its limit in `.env`, then `docker compose up -d`
+(recreates only the changed one). Prometheus keeps its Go heap under 90% of its limit by itself (`--auto-gomemlimit`,
+on by default; its log says `GOMEMLIMIT is updated` at start). Prometheus' memory grows with the number of series
+(services × routes × statuses), Loki's with the log volume and the width of a query: watch them in `docker stats`
+after adding services.
 
 ## Upgrading an image
 

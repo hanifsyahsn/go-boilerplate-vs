@@ -398,7 +398,9 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   (both scripts in a container with stub docker / curl / sudo / sleep).
 - **Every container has resource limits and every image a digest** (decision 0022 item 13): `mem_limit` =
   `memswap_limit`, `cpus`, `pids_limit` on `x-app` (`APP_MEMORY_LIMIT` / `APP_CPUS`) and Redis (`--maxmemory` half of
-  its limit, `volatile-ttl`), `TestCompose_ResourceLimits_U`; each `FROM`, `RACE_IMAGE` and the test Postgres are
+  its limit, `volatile-ttl`), `TestCompose_ResourceLimits_U`; the six containers of `deploy/observability` too
+  (`<NAME>_MEMORY_LIMIT` / `<NAME>_CPUS` in its `.env`, decision 0038 item 3, `TestObservabilityStack_ResourceLimits_U`);
+  each `FROM`, `RACE_IMAGE` and the test Postgres are
   `tag@sha256:…`, bumped tag and digest together (`TestImages_PinnedByDigest_U`).
 - **The app and Redis containers are hardened** (decision 0022 item 10): `read_only`, `cap_drop: [ALL]`,
   `no-new-privileges` on `x-app` and Redis, an app healthcheck on `/healthz`, Redis pinned by digest

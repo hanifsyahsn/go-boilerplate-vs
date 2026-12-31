@@ -22,6 +22,14 @@
 # start ("Unable to validate web configuration file"): it never runs without its login.
 #
 # Images are pinned by tag and digest; bump them on purpose (README.md *Upgrading*), then `make obs_check`.
+#
+# Every container has a memory limit with no swap (memswap_limit = mem_limit), a CPU limit and a process limit
+# (decision 0038 item 3, amended 2026-12-31; the services' own containers: 0022 item 13): the stack shares the host
+# with the services, and a Prometheus or Loki that grows with a burst of series or a wide query must not take the
+# memory the API needs. The defaults add up to about 3.2 GB and 3.5 CPUs at most (each container usually uses far
+# less); <NAME>_MEMORY_LIMIT / <NAME>_CPUS in .env change them. A container that reaches its limit is killed and
+# started again (restart: unless-stopped). Prometheus keeps its Go heap under 90% of its limit by itself
+# (--auto-gomemlimit, on by default).
 
 x-logging: &logging
   driver: "json-file"
@@ -51,6 +59,10 @@ services:
     secrets:
       - prometheus_web.yml
       - prometheus_password
+    mem_limit: ${PROMETHEUS_MEMORY_LIMIT:-1g}
+    memswap_limit: ${PROMETHEUS_MEMORY_LIMIT:-1g}
+    cpus: ${PROMETHEUS_CPUS:-1.0}
+    pids_limit: 256
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     read_only: true
@@ -79,6 +91,10 @@ services:
     secrets:
       - telegram_bot_token
       - telegram_chat_id
+    mem_limit: ${ALERTMANAGER_MEMORY_LIMIT:-128m}
+    memswap_limit: ${ALERTMANAGER_MEMORY_LIMIT:-128m}
+    cpus: ${ALERTMANAGER_CPUS:-0.25}
+    pids_limit: 64
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     read_only: true
@@ -94,6 +110,10 @@ services:
     volumes:
       - ./loki/loki.yml:/etc/loki/loki.yml:ro
       - loki_data:/loki
+    mem_limit: ${LOKI_MEMORY_LIMIT:-1g}
+    memswap_limit: ${LOKI_MEMORY_LIMIT:-1g}
+    cpus: ${LOKI_CPUS:-1.0}
+    pids_limit: 256
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     read_only: true
@@ -114,6 +134,10 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./socket-proxy/haproxy.cfg.template:/usr/local/etc/haproxy/haproxy.cfg.template:ro
+    mem_limit: ${SOCKET_PROXY_MEMORY_LIMIT:-64m}
+    memswap_limit: ${SOCKET_PROXY_MEMORY_LIMIT:-64m}
+    cpus: ${SOCKET_PROXY_CPUS:-0.25}
+    pids_limit: 64
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     read_only: true
@@ -142,6 +166,10 @@ services:
     depends_on:
       - loki
       - docker-socket-proxy
+    mem_limit: ${ALLOY_MEMORY_LIMIT:-512m}
+    memswap_limit: ${ALLOY_MEMORY_LIMIT:-512m}
+    cpus: ${ALLOY_CPUS:-0.5}
+    pids_limit: 256
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     read_only: true
@@ -177,6 +205,10 @@ services:
     depends_on:
       - prometheus
       - loki
+    mem_limit: ${GRAFANA_MEMORY_LIMIT:-512m}
+    memswap_limit: ${GRAFANA_MEMORY_LIMIT:-512m}
+    cpus: ${GRAFANA_CPUS:-0.5}
+    pids_limit: 256
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     read_only: true

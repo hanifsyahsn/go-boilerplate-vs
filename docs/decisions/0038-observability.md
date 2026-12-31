@@ -3,7 +3,8 @@
 Status: built (2026-12-29) — items 1 (the app's metrics), 2 (auth counters) and 3 (the host stack); amended
 2026-12-30: Prometheus asks for a login (item 3); amended 2026-12-31: the socket proxy allows only Alloy's
 requests, and every container drops all capabilities with a read-only root filesystem (item 3); amended 2026-12-31:
-the alerts are delivered, an Alertmanager sends them to Telegram (item 4)
+the alerts are delivered, an Alertmanager sends them to Telegram (item 4); amended 2026-12-31: every container
+of the stack has a memory, CPU and process limit (item 3)
 
 A service told us what happened only through its logs (`log/slog`, JSON in production) and the ops alerts (0011):
 nothing showed a trend (requests per route, latency, the DB pool filling up, a rate limit refusing more and more), and
@@ -84,7 +85,13 @@ metrics, one place to read its logs, and one dashboard.
    - Every published port on `127.0.0.1` (Grafana, Prometheus, and Alertmanager since item 4), reached through an SSH tunnel; images pinned by tag
      + digest. **Every container runs with no Linux capability, a read-only root filesystem and `no-new-privileges`**
      (amended 2026-12-31: `cap_drop: [ALL]` on all five, and Alertmanager since item 4, Grafana read-only too with a tmpfs `/tmp`); data only in the
-     named volumes. A unit test holds the compose file to it; `login_test.sh` and `socket_proxy_test.sh` run the five
+     named volumes. **Every container has resource limits** (amended 2026-12-31, like the services' own, 0022 item
+     13): a memory limit with no swap (`mem_limit` = `memswap_limit`), `cpus` and `pids_limit`, the first two
+     overridable in the stack's `.env` (`<NAME>_MEMORY_LIMIT`, `<NAME>_CPUS`): Prometheus and Loki 1g / 1 CPU, Grafana
+     and Alloy 512m / 0.5, Alertmanager 128m / 0.25, the socket proxy 64m / 0.25; about 3.2 GB and 3.5 CPUs at most.
+     Before, the stack shared the host with the services unbounded: a Prometheus or Loki grown by many series or a
+     wide query could take the memory the API needs. One at its limit is killed and restarted; Prometheus keeps
+     its Go heap under 90% of its limit itself (`--auto-gomemlimit`). A unit test holds the compose file to it; `login_test.sh` and `socket_proxy_test.sh` run the five
      images with the same flags. `make obs_check` (in `make ci` through `ci_config`) checks the configs with the images' own binaries;
      a unit test in `internal/platform/metrics` holds the dashboard and the rules to the metric names the code
      declares, and every declared metric to a panel.
@@ -126,5 +133,6 @@ metrics, one place to read its logs, and one dashboard.
 - `.env` gains `METRICS_ADDRESS`, `METRICS_PORT`, `LOCAL_METRICS_ADDRESS`, `LOCAL_METRICS_ADDRESS_BLUE`,
   `LOCAL_METRICS_ADDRESS_GREEN` (compose needs the last four; three different host ports).
 - `prometheus/client_golang` and `client_model` are direct dependencies (scanned by `make sec`, 0002).
-- A host runs one more stack (six containers since item 4, roughly 0.5–1 GB of memory and the disk for 90 days); a derived
+- A host runs one more stack (six containers since item 4, roughly 0.5–1 GB of memory in use, at most about 3.2 GB
+  and 3.5 CPUs by their limits, and the disk for 90 days); a derived
   service adds its targets file there, its new metrics to the dashboard, and an alert with its test if it needs one.
