@@ -5,3 +5,6 @@
 # reaches a log; never a real key.
 55dbd80f36714290dd8f38225b4535d2cadd79a6:internal/platform/middleware/recovery_unit_test.go:generic-api-key:93
 55dbd80f36714290dd8f38225b4535d2cadd79a6:internal/platform/server/router_unit_test.go:generic-api-key:627
+# A made-up key id (kid: 16 hex characters) in the key rotation test (decision 0044): it names a dropped key on
+# purpose, so the test can prove an unknown kid is refused; never a key.
+6f9960737d7ca8e473073f1035912e6998d35d6c:internal/platform/jwttoken/jwt_keyset_unit_test.go:generic-api-key:176
