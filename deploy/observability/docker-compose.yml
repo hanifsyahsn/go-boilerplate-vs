@@ -1,4 +1,4 @@
-# The observability stack (decision 0038 items 3 and 4): one per host, shared by every service on it.
+# The observability stack (decision 0038 items 3, 4 and 5): one per host, shared by every service on it.
 #
 #   Prometheus  scrapes each service's GET /metrics every 15 s over internal_network (the services' containers are
 #               there already), keeps 90 days, evaluates the alert rules in prometheus/rules/.
@@ -9,7 +9,16 @@
 #               (socket-proxy/haproxy.cfg.template): Alloy never holds the socket (it would be root on the host).
 #   Alertmanager
 #               sends the alerts Prometheus fires to Telegram (alertmanager/; the bot token and chat id in secrets/).
-#   Grafana     the dashboard (grafana/dashboards/) over both, with the alert rules shown under Alerting.
+#   Grafana     the dashboards (grafana/dashboards/) over both, with the alert rules shown under Alerting.
+#   node-exporter
+#               the host's disk, memory and CPU, and the textfile folder deploy/backup's backup.sh writes its last good
+#               run's time to (decision 0038 item 5).
+#   postgres-exporter
+#               the shared Postgres' statistics (up, connections against max_connections), signed in as the
+#               instance's role `monitor` (pg_monitor; postgres_monitor.sh makes it and its password in secrets/).
+#
+# Every alert carries the label host=HOST_LABEL (Prometheus' external label): one Telegram chat for several hosts
+# still says which one.
 #
 # Every published port binds 127.0.0.1 (decision 0022 item 8): Grafana, Prometheus and Alertmanager are reached
 # through an SSH tunnel, never through nginx or a public port. Loki and Alloy publish nothing. Prometheus asks for a login (user
@@ -17,7 +26,8 @@
 #
 # Before the first `docker compose up -d`: internal_network exists (the services create it), .env is filled from
 # .env.example, ./secrets.sh has made secrets/, the Telegram bot token and chat id are in secrets/ (README.md
-# *Alerts*; without them Alertmanager starts but every send fails), and each service has its targets file in
+# *Alerts*; without them Alertmanager starts but every send fails), so is the dead-man's switch's ping URL (README.md
+# *Dead-man's switch*), ./postgres_monitor.sh has set up the role `monitor`, and each service has its targets file in
 # prometheus/targets/ (see README.md). Started without secrets/, Docker puts empty folders where the two files belong and Prometheus refuses to
 # start ("Unable to validate web configuration file"): it never runs without its login.
 #
@@ -26,7 +36,7 @@
 # Every container has a memory limit with no swap (memswap_limit = mem_limit), a CPU limit and a process limit
 # (decision 0038 item 3, amended 2026-12-31; the services' own containers: 0022 item 13): the stack shares the host
 # with the services, and a Prometheus or Loki that grows with a burst of series or a wide query must not take the
-# memory the API needs. The defaults add up to about 3.2 GB and 3.5 CPUs at most (each container usually uses far
+# memory the API needs. The defaults add up to about 3.3 GB and 4 CPUs at most (each container usually uses far
 # less); <NAME>_MEMORY_LIMIT / <NAME>_CPUS in .env change them. A container that reaches its limit is killed and
 # started again (restart: unless-stopped). Prometheus keeps its Go heap under 90% of its limit by itself
 # (--auto-gomemlimit, on by default).
@@ -51,6 +61,9 @@ services:
       - --web.config.file=/run/secrets/prometheus_web.yml
       # No --web.enable-lifecycle / --web.enable-admin-api: nothing reaching the port can reload, delete or
       # shut it down. A config change is `docker compose restart prometheus`.
+    environment:
+      # Prometheus' external label `host` (prometheus.yml), on every alert it sends.
+      HOST_LABEL: ${HOST_LABEL:?set HOST_LABEL in deploy/observability/.env}
     ports:
       - "127.0.0.1:${PROMETHEUS_LOCAL_PORT:-9090}:9090"
     volumes:
@@ -91,6 +104,7 @@ services:
     secrets:
       - telegram_bot_token
       - telegram_chat_id
+      - healthchecks_ping_url
     mem_limit: ${ALERTMANAGER_MEMORY_LIMIT:-128m}
     memswap_limit: ${ALERTMANAGER_MEMORY_LIMIT:-128m}
     cpus: ${ALERTMANAGER_CPUS:-0.25}
@@ -178,6 +192,78 @@ services:
       - observability
       - socket_proxy
 
+  node-exporter:
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    container_name: observability_node_exporter
+    restart: unless-stopped
+    # As its image runs it: nobody, no capability, so it reads only what any user of the host can (no root-only file).
+    command:
+      # The host's file systems, /proc and /sys under /host. --path.rootfs alone isn't enough: /proc would stay the
+      # container's own, whose mount table shows /host read-only (every disk would read as read-only, so
+      # HostDiskAlmostFull could never fire) and the container's own bind mounts.
+      - --path.rootfs=/host
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      # The disks' udev properties (device names) are the host's too.
+      - --path.udev.data=/host/run/udev/data
+      # Only what the dashboard and the alerts read; nothing about the network (it would be this container's).
+      - --collector.disable-defaults
+      - --collector.cpu
+      - --collector.diskstats
+      - --collector.filesystem
+      - --collector.loadavg
+      - --collector.meminfo
+      - --collector.pressure
+      - --collector.stat
+      - --collector.time
+      - --collector.uname
+      - --collector.vmstat
+      - --collector.textfile
+      - --collector.textfile.directory=/textfile
+      - --web.listen-address=:9100
+    # No published port: Prometheus scrapes it on the observability network.
+    volumes:
+      - /:/host:ro,rslave
+      # deploy/backup's backup.sh writes postgres_backup.prom here (BACKUP_METRICS_DIR, the same folder).
+      - ${NODE_EXPORTER_TEXTFILE_DIR:-/var/lib/node_exporter/textfile}:/textfile:ro
+    mem_limit: ${NODE_EXPORTER_MEMORY_LIMIT:-64m}
+    memswap_limit: ${NODE_EXPORTER_MEMORY_LIMIT:-64m}
+    cpus: ${NODE_EXPORTER_CPUS:-0.25}
+    pids_limit: 64
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    logging: *logging
+    networks:
+      - observability
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
+    container_name: observability_postgres_exporter
+    restart: unless-stopped
+    environment:
+      # The shared Postgres on internal_network (decision 0032), its `postgres` database: the instance's statistics,
+      # no service's database.
+      DATA_SOURCE_URI: ${POSTGRES_EXPORTER_ADDRESS:-local_postgres:5432}/postgres?sslmode=disable
+      DATA_SOURCE_USER: monitor
+    command:
+      # The password from the secret file, never the environment (a container's environment is in docker inspect).
+      - --datasource.pass-file=/run/secrets/postgres_monitor_password
+      - --web.listen-address=:9187
+    secrets:
+      - postgres_monitor_password
+    mem_limit: ${POSTGRES_EXPORTER_MEMORY_LIMIT:-64m}
+    memswap_limit: ${POSTGRES_EXPORTER_MEMORY_LIMIT:-64m}
+    cpus: ${POSTGRES_EXPORTER_CPUS:-0.25}
+    pids_limit: 64
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    logging: *logging
+    # internal_network only: where Postgres is, and Prometheus scrapes it there.
+    networks:
+      - internal_network
+
   grafana:
     image: grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
     container_name: observability_grafana
@@ -229,6 +315,13 @@ secrets:
     file: ./secrets/telegram_bot_token
   telegram_chat_id:
     file: ./secrets/telegram_chat_id
+  # Written by hand (README.md *Dead-man's switch*): the healthchecks.io check's ping URL. Whoever has it can ping
+  # the check and hide a dead stack: a secret, never tracked.
+  healthchecks_ping_url:
+    file: ./secrets/healthchecks_ping_url
+  # Made by ./postgres_monitor.sh: the password of the Postgres role `monitor`.
+  postgres_monitor_password:
+    file: ./secrets/postgres_monitor_password
 
 networks:
   observability:

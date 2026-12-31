@@ -1,7 +1,8 @@
 #!/bin/bash
 # Daily backup of the host's shared Postgres (decision 0039): every database as its own pg_dump custom-format file,
 # the roles without their passwords, each encrypted with age to the people who can restore, kept 7 daily / 4 weekly
-# / 3 monthly, copied to BACKUP_REMOTE when it is set.
+# / 3 monthly, copied to BACKUP_REMOTE when it is set. A good run also writes its time for the host's node exporter
+# (BACKUP_METRICS_DIR, decision 0038 item 5): the alert BackupTooOld fires when none came for 26 h.
 #
 #   backup.sh          one run (the systemd timer starts it every night)
 #   backup.sh prune    apply the retention only
@@ -31,6 +32,8 @@ KEEP_MONTHLY=${KEEP_MONTHLY:-3}
 # The day of the run (YYYY-MM-DD); only a test or a drill sets it.
 BACKUP_DATE=${BACKUP_DATE:-$(date +%F)}
 HOST_LABEL=${HOST_LABEL:-$(uname -n)}
+# The node exporter's textfile folder (deploy/observability); empty = no metric written.
+BACKUP_METRICS_DIR=${BACKUP_METRICS_DIR-/var/lib/node_exporter/textfile}
 
 log() { printf '%s backup: %s\n' "$(date '+%F %T')" "$*"; }
 
@@ -105,6 +108,28 @@ seal() {
 	rm -f -- "$1"
 }
 
+# write_metrics DATABASES: the time of this good run and how many databases it dumped, as postgres_backup.prom in
+# BACKUP_METRICS_DIR, replaced whole (a scrape never reads half a file). Readable by the exporter (it runs as
+# nobody): the folder 755, the file 644, whatever the unit's umask. Only a good run writes it, so a failed or missed
+# night leaves the last good time and its age grows. A failure here is a warning: the backup itself is made.
+write_metrics() {
+	[ -n "$BACKUP_METRICS_DIR" ] || return 0
+	local dir=$BACKUP_METRICS_DIR tmp
+	if ! { (umask 022 && mkdir -p -- "$dir") && chmod 755 -- "$dir" && tmp=$(mktemp "$dir/.postgres_backup.XXXXXX") &&
+		printf '%s\n' \
+			'# HELP postgres_backup_last_success_timestamp_seconds When the last good backup run of this host ended.' \
+			'# TYPE postgres_backup_last_success_timestamp_seconds gauge' \
+			"postgres_backup_last_success_timestamp_seconds $(date +%s)" \
+			'# HELP postgres_backup_databases How many databases the last good backup run dumped.' \
+			'# TYPE postgres_backup_databases gauge' \
+			"postgres_backup_databases $1" >"$tmp" &&
+		chmod 644 -- "$tmp" && mv -f -- "$tmp" "$dir/postgres_backup.prom"; }; then
+		[ -n "${tmp:-}" ] && { rm -f -- "$tmp" || true; }
+		log "WARNING: the metric for the node exporter was not written to $dir"
+	fi
+	return 0
+}
+
 # fail TEXT: logs it, alerts and exits 1.
 fail() {
 	log "FAILED: $1"
@@ -168,7 +193,10 @@ run() {
 	else
 		log "WARNING: no BACKUP_REMOTE: the backups are on this host only, a lost disk loses them too"
 	fi
-	log "done: $(echo "$databases" | wc -w) databases in daily/$BACKUP_DATE"
+	local count
+	count=$(echo "$databases" | wc -w)
+	write_metrics "$count"
+	log "done: $count databases in daily/$BACKUP_DATE"
 }
 
 mode=${1:-run}

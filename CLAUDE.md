@@ -52,7 +52,8 @@ Cross-topic map (touching the left → also read the right):
 - **A migration** → *Gotchas* here + the rule of the table's feature (`users` / `refresh_tokens` → `auth.md`,
   `api_activity_logs` / `security_alerts` → `logging.md`)
   + `slice-patterns.md` §1 for an owned, soft-deleted table. `login_otps` → `auth.md`.
-- **Database roles, grants, `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `.env.db`** → *Gotchas*
+- **Database roles, grants, `scripts/postgres/roles.sh`, `internal/platform/db/dbrole`, `.env.db`, the instance's
+  `monitor` role (`deploy/observability/postgres_monitor.sh`, 0038 item 5)** → *Gotchas*
   here (*Database roles*) + `docs/decisions/0025-postgres-roles.md` + `docs/decisions/0032-shared-postgres.md`
   (the shared instance).
 - **Row level security** (a policy, `set_config('app.user_id', …)`, a `BYPASSRLS` job role) → `slice-patterns.md` §10
@@ -147,7 +148,9 @@ make ci                        # what CI runs (decision 0037): check, test_race,
                                # step runs, fails at the end if any did. GitHub Actions + Jenkinsfile call these targets
 make obs_check                 # deploy/observability: promtool config + alert rule tests, loki / alloy config,
                                # compose file, image pins, Prometheus' login end to end (login_test.sh),
-                               # the socket proxy's allow list end to end (socket_proxy_test.sh; decision 0038)
+                               # the socket proxy's allow list end to end (socket_proxy_test.sh; decision 0038),
+                               # alert delivery + the Watchdog (alert_delivery_test.sh), the monitor role and both
+                               # exporters (exporters_test.sh; 0038 item 5)
 make check                     # AFTER CODING: gofmt, go vet, lint, go test ./... (full); fails if any step did
 make check_short               # same with go test -short (no Docker) — for iterating, not the final run
 make test_race                 # go test -race -short in Docker (decision 0017); PACKAGE=./internal/... to narrow
@@ -404,7 +407,7 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   (both scripts in a container with stub docker / curl / sudo / sleep).
 - **Every container has resource limits and every image a digest** (decision 0022 item 13): `mem_limit` =
   `memswap_limit`, `cpus`, `pids_limit` on `x-app` (`APP_MEMORY_LIMIT` / `APP_CPUS`) and Redis (`--maxmemory` half of
-  its limit, `volatile-ttl`), `TestCompose_ResourceLimits_U`; the six containers of `deploy/observability` too
+  its limit, `volatile-ttl`), `TestCompose_ResourceLimits_U`; the eight containers of `deploy/observability` too
   (`<NAME>_MEMORY_LIMIT` / `<NAME>_CPUS` in its `.env`, decision 0038 item 3, `TestObservabilityStack_ResourceLimits_U`);
   each `FROM`, `RACE_IMAGE` and the test Postgres are
   `tag@sha256:…`, bumped tag and digest together (`TestImages_PinnedByDigest_U`).
@@ -448,7 +451,8 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
 - **The shared Postgres is backed up per host** (decision 0039, `deploy/backup`, runbook in its `README.md`): a systemd
   timer runs `backup.sh` every night (`pg_dump -Fc` per database, the roles **without** passwords, every file
   **encrypted with age** to `BACKUP_AGE_RECIPIENTS_FILE` — no private key on the host, no unencrypted dump kept —,
-  `SHA256SUMS` over the encrypted files, 7 / 4 / 3 kept, root-only), mirrored to `BACKUP_REMOTE` (none = on the same
+  `SHA256SUMS` over the encrypted files, 7 / 4 / 3 kept, root-only; a good run's time as a textfile metric, so the
+  stack's `BackupTooOld` fires after 26 h without one), mirrored to `BACKUP_REMOTE` (none = on the same
   disk, not safe: warned each run). `restore.sh <dump>.age <new db> <key file>` only restores into a **new** database; putting it in place is rename + `make db_roles` (a `pg_dump` carries no
   database settings, `CONNECT` or role timeouts) + `make migrate_up`. A new table needs nothing; a new database on the
   instance is picked up by itself. Tests: `internal/platform/backup` (real dumps in a shared Postgres, stub docker).

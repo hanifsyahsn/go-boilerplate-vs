@@ -4,7 +4,9 @@ Status: built (2026-12-29) — items 1 (the app's metrics), 2 (auth counters) an
 2026-12-30: Prometheus asks for a login (item 3); amended 2026-12-31: the socket proxy allows only Alloy's
 requests, and every container drops all capabilities with a read-only root filesystem (item 3); amended 2026-12-31:
 the alerts are delivered, an Alertmanager sends them to Telegram (item 4); amended 2026-12-31: every container
-of the stack has a memory, CPU and process limit (item 3)
+of the stack has a memory, CPU and process limit (item 3); amended 2027-01-01: the host and its shared Postgres are
+watched, the backup's age alerts, every alert names its host, and a dead-man's switch says when alerting itself is
+down (item 5)
 
 A service told us what happened only through its logs (`log/slog`, JSON in production) and the ops alerts (0011):
 nothing showed a trend (requests per route, latency, the DB pool filling up, a rate limit refusing more and more), and
@@ -128,6 +130,54 @@ metrics, one place to read its logs, and one dashboard.
    - The delivery's own failure (a revoked token) shows in Alertmanager's log and its
      `alertmanager_notifications_failed_total` (scraped); it can't alert through the channel that broke.
 
+5. **The host, its Postgres and the alerting itself are watched** (amended 2027-01-01). Before, the stack watched the
+   services only: a disk filling up, a host out of memory, the shared Postgres down or out of connections, and a
+   backup that stopped running were found by someone looking, and a dead Prometheus or Alertmanager sent nothing,
+   which looks the same as all being well. Two more containers (eight in all, about 3.3 GB and 4 CPUs at most):
+   - **node-exporter** (`prom/node-exporter`, pinned): the host's `/` mounted read-only at `/host`
+     (`--path.rootfs`), as its image's `nobody` with no capability, so it reads only what any user can; only the
+     collectors the dashboard and the rules read (`--collector.disable-defaults` + a list: none about the network,
+     which would be its own namespace's); no port published, on the `observability` network.
+   - **postgres-exporter** (`prometheuscommunity/postgres-exporter`, pinned), signed in to the shared Postgres
+     (`POSTGRES_EXPORTER_ADDRESS`, its `postgres` database) as **`monitor`**, an instance-wide role made by
+     `deploy/observability/postgres_monitor.sh`: LOGIN, member of `pg_monitor` only (statistics and settings, never a
+     row; not `pg_authid`), no other attribute, 3 connections, read-only sessions with a 10 s statement timeout; a rerun
+     takes back what a person added. Not a service's role (0025): `scripts/postgres/roles.sh` never gives it a
+     service's database. Its password is `secrets/postgres_monitor_password` (made once, kept on a rerun), read by the
+     exporter from the secret file (`--datasource.pass-file`), never the environment; it reaches psql through the
+     environment (`\getenv`) and never the server's log (the `SET log_statement = 'none'` of roles.sh). On
+     `internal_network` (where Postgres is), no port published.
+   - **The backup's age**: deploy/backup's `backup.sh` (0039 item 5) writes the time of each good run as a textfile
+     metric (`postgres_backup_last_success_timestamp_seconds`, `postgres_backup_databases`) into the node exporter's
+     textfile folder (`BACKUP_METRICS_DIR` = `NODE_EXPORTER_TEXTFILE_DIR`).
+   - **Alerts** (`prometheus/rules/host.yml`, each with a firing and a quiet `promtool` case in `tests/host_test.yml`):
+     `HostDiskAlmostFull` (a real file system > 85 % for 10 min), `HostMemoryLow` (< 10 % available for 10 min),
+     `HostOutOfMemoryKills`, `ExporterDown`, `PostgresDown` (2 min), `PostgresConnectionsNearLimit` (> 80 % of
+     `max_connections` less the superuser's reserved ones, 5 min), `BackupTooOld` (no good run for 26 h, or no metric at
+     all while the node exporter is up).
+   - **Every alert names its host**: Prometheus' external label `host` from `HOST_LABEL` (required in the stack's
+     `.env`), shown in the Telegram message (`<rule> — <service> @ <host>`): one chat serves several hosts.
+   - **Dead-man's switch**: the rule `Watchdog` always fires; Alertmanager routes it only to a webhook, the ping URL of a
+     healthchecks.io check (`secrets/healthchecks_ping_url`, a secret file: whoever has it can keep the check green), a
+     ping every 60–90 s (`group_interval` 30 s, `repeat_interval` 1 m: with both at 1 m Alertmanager pings every 2 min).
+     The check (period 2 min, grace 3 min) alerts through healthchecks.io's own channel when the pings stop: Prometheus,
+     Alertmanager, the rules or the host down, which no alert of this stack can report. A failed ping never logs its URL
+     (Alertmanager redacts it).
+   - A **Host overview** dashboard (`grafana/dashboards/host-overview.json`).
+   - **Checked:** `exporters_test.sh` in `make obs_check` (postgres_monitor.sh on a throwaway Postgres: the role, a rerun
+     that keeps the password and takes back a hand grant, no password in the server's or the exporter's log; the
+     exporter up with the password file and `pg_up 0` with a wrong one; the node exporter with the compose file's
+     command and a textfile like backup.sh's; every metric `host.yml` and the dashboard read served by one of them);
+     `alert_delivery_test.sh` (Watchdog pings the stub again 60–90 s later, never Telegram; the host on the message;
+     a failed ping logs no URL); `TestObservabilityStack_*_U` (eight containers, their limits, hardening, mounts,
+     networks, the secret files, `HOST_LABEL`, every rule file with its test file in `make obs_check`); the backup's
+     metric in `internal/platform/backup`. Run once as a whole stack on a laptop (eight containers up, every target up,
+     `pg_up` 1, Watchdog firing with `host`).
+   - Not chosen: `network_mode: host` / `pid: host` for the node exporter (its network metrics aren't needed, and the
+     container stays off the host's network); the exporter as a service's role (it would see one database, and
+     roles.sh revokes other logins); Alertmanager's own uptime as the dead-man's signal (it can't report itself);
+     healthchecks.io self-hosted (one more thing to watch: it must live off this host anyway).
+
 ## Consequences
 
 - A derived service gets the metrics by updating; it adds its own counters in `internal/platform/metrics` with the
@@ -135,6 +185,6 @@ metrics, one place to read its logs, and one dashboard.
 - `.env` gains `METRICS_ADDRESS`, `METRICS_PORT`, `LOCAL_METRICS_ADDRESS`, `LOCAL_METRICS_ADDRESS_BLUE`,
   `LOCAL_METRICS_ADDRESS_GREEN` (compose needs the last four; three different host ports).
 - `prometheus/client_golang` and `client_model` are direct dependencies (scanned by `make sec`, 0002).
-- A host runs one more stack (six containers since item 4, roughly 0.5–1 GB of memory in use, at most about 3.2 GB
-  and 3.5 CPUs by their limits, and the disk for 90 days); a derived
+- A host runs one more stack (eight containers since item 5, roughly 0.5–1 GB of memory in use, at most about 3.3 GB
+  and 4 CPUs by their limits, and the disk for 90 days); a derived
   service adds its targets file there, its new metrics to the dashboard, and an alert with its test if it needs one.

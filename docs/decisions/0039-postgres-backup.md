@@ -1,6 +1,7 @@
 # 0039 — Postgres backup and restore: nightly dumps per host, a tested restore, a monthly drill
 
-Status: built (2026-12-29); amended and built the same day — item 8, the dumps are encrypted (age)
+Status: built (2026-12-29); amended and built the same day — item 8, the dumps are encrypted (age); amended
+2027-01-01: a good run writes its time for the node exporter, and a missed night alerts (item 5, with 0038 item 5)
 
 Every service keeps its data in one Postgres per host, shared by the services (0032). Nothing backed it up: a lost
 disk, a wrong `DELETE` or a bad migration lost the data for good, and nobody had ever restored a database. Tier S:
@@ -34,6 +35,13 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
    read-only disk, a run still holding the lock, a refused rsync. The token reaches `curl` on its standard input,
    never its command line (every user of the host can read that); a refused alert is logged (`curl -f`). One run or
    prune at a time (`flock`); a killed run's temp folder is removed by the next one.
+   **A night that never ran is seen too** (amended 2027-01-01): a failed run alerts, but a timer switched off, a host
+   rebooted into a broken unit or a script removed sends nothing. So each good run writes its end time and database
+   count to `BACKUP_METRICS_DIR` (`postgres_backup.prom`, default `/var/lib/node_exporter/textfile`, the observability
+   stack's node exporter reads it, 0038 item 5), replaced whole, folder `755` and file `644` whatever the unit's umask;
+   a failed run leaves it as it was, and the stack's `BackupTooOld` fires when it is 26 h old or missing. A metric
+   that can't be written is a warning, never a failed backup. Tests: `TestBackup_I` (written with the run's time and
+   modes, unchanged by a failed night, a warning when it can't be written, none with an empty `BACKUP_METRICS_DIR`).
 6. **Restore never writes over a database:** `restore.sh <dump>.age <new database> <age key file>` checks the dump
    against its
    `SHA256SUMS`, refuses a database that exists, and stops at the first error (`--exit-on-error`) and drops the new

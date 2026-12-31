@@ -1,10 +1,10 @@
 {{/* The Telegram message of one alert group (alertmanager.yml): the state, the rule and the service, then each
      firing alert's summary and description, and the alerts of the group that cleared since the last message under
      "Resolved (n):". A group can hold several alerts (one per instance, reason or rule), so a partly cleared group
-     says which part cleared. Labels and annotations only: an alert carries no user data (decision 0038: no user id,
-     email or IP in a label). */}}
+     says which part cleared. The host (Prometheus' external label, decision 0038 item 5) ends the first line. Labels
+     and annotations only: an alert carries no user data (decision 0038: no user id, email or IP in a label). */}}
 {{ define "obs.telegram.message" -}}
-{{ if eq .Status "firing" }}FIRING ({{ .Alerts.Firing | len }}){{ else }}RESOLVED{{ end }}: {{ .CommonLabels.alertname }}{{ with .CommonLabels.service }} — {{ . }}{{ end }}
+{{ if eq .Status "firing" }}FIRING ({{ .Alerts.Firing | len }}){{ else }}RESOLVED{{ end }}: {{ .CommonLabels.alertname }}{{ with .CommonLabels.service }} — {{ . }}{{ end }}{{ with .CommonLabels.host }} @ {{ . }}{{ end }}
 {{ range .Alerts.Firing }}
 - {{ .Annotations.summary }}
 {{- with .Annotations.description }}

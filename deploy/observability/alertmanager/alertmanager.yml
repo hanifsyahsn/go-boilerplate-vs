@@ -1,5 +1,5 @@
-# Alertmanager of the observability stack (decision 0038 item 4): sends the alerts Prometheus evaluates
-# (prometheus/rules/app.yml) to Telegram. Mounted read-only at /etc/alertmanager; a change is
+# Alertmanager of the observability stack (decision 0038 items 4 and 5): sends the alerts Prometheus evaluates
+# (prometheus/rules/app.yml, host.yml) to Telegram, and the Watchdog only to healthchecks.io. Mounted read-only at /etc/alertmanager; a change is
 # `docker compose restart alertmanager` (`amtool check-config` first: make obs_check runs it).
 #
 # The bot token and the chat id are files in secrets/ (README.md *Alerts*), never in this file or in .env: compose
@@ -13,6 +13,16 @@ route:
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
+  routes:
+    # The dead-man's switch (rules/host.yml, decision 0038 item 5): the always-firing Watchdog pings healthchecks.io
+    # and goes nowhere else; healthchecks.io alerts on its own channel when the pings stop. A repeat is sent only at a
+    # group_interval tick at least repeat_interval after the last send, so with both at 1m a ping would come every
+    # 2 minutes: 30s makes it every 60 to 90 s (the check's period 2 min, grace 3 min: README.md).
+    - matchers: [alertname = "Watchdog"]
+      receiver: deadman
+      group_wait: 0s
+      group_interval: 30s
+      repeat_interval: 1m
 
 receivers:
   - name: telegram
@@ -24,6 +34,12 @@ receivers:
         # Plain text: an annotation with a < or a _ can't break the message's markup.
         parse_mode: ""
         message: '{{ template "obs.telegram.message" . }}'
+  - name: deadman
+    webhook_configs:
+      # The check's ping URL (https://hc-ping.com/<uuid>), a secret file like the bot token: whoever has it can keep
+      # the check green. A POST to it is a ping; the body (the alert) is ignored.
+      - url_file: /run/secrets/healthchecks_ping_url
+        send_resolved: false
 
 templates:
   - /etc/alertmanager/templates/*.tmpl

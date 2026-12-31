@@ -104,6 +104,7 @@ func TestImages_PinnedByDigest_U(t *testing.T) {
 		{name: "the scanner image (trivy)", file: "Makefile", re: `(?m)^TRIVY_IMAGE \?= (\S+:\S+?` + digest + `)$`},
 		{name: "the workflow linter image (actionlint)", file: "Makefile", re: `(?m)^ACTIONLINT_IMAGE \?= (\S+:\S+?` + digest + `)$`},
 		{name: "the shell script linter image (shellcheck)", file: "Makefile", re: `(?m)^SHELLCHECK_IMAGE \?= (\S+:\S+?` + digest + `)$`},
+		{name: "the Postgres of the exporters check", file: "Makefile", re: `(?m)^OBS_POSTGRES_IMAGE \?= (postgres:\S+?` + digest + `)$`},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name+" is pinned by digest", func(t *testing.T) {
@@ -115,6 +116,12 @@ func TestImages_PinnedByDigest_U(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("the exporters check runs postgres_monitor.sh on the test Postgres' own pin", func(t *testing.T) {
+		test := regexp.MustCompile(`const postgresImage = "(\S+)"`).FindStringSubmatch(read("internal/shared/testhelper/db.go"))
+		require.NotNil(t, test)
+		require.Regexp(t, `(?m)^OBS_POSTGRES_IMAGE \?= `+regexp.QuoteMeta(test[1])+`$`, read("Makefile"), "bump them together")
+	})
 
 	t.Run("the Dockerfile has no FROM without a digest", func(t *testing.T) {
 		for _, line := range strings.Split(read("Dockerfile"), "\n") {

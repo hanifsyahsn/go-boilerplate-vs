@@ -37,8 +37,9 @@ From the repo's folder on the host:
    `sudo install -m 700 deploy/backup/restore.sh /usr/local/sbin/postgres-restore`
 2. `sudo install -d -m 700 /etc/postgres-backup` and
    `sudo install -m 600 deploy/backup/.env.example /etc/postgres-backup/backup.env`, then set in it
-   `PG_CONTAINER` (the shared Postgres' container, `docker ps`), `BACKUP_REMOTE` (see *Off the host*) and the
-   Telegram pair to be told of a failed night. The recipients: `sudo tee /etc/postgres-backup/recipients.txt`, paste
+   `PG_CONTAINER` (the shared Postgres' container, `docker ps`), `BACKUP_REMOTE` (see *Off the host*), the
+   Telegram pair to be told of a failed night, and `BACKUP_METRICS_DIR` (the observability stack's
+   `NODE_EXPORTER_TEXTFILE_DIR`, the same path; the default is both's). The recipients: `sudo tee /etc/postgres-backup/recipients.txt`, paste
    one `age1…` line per person (a `# name` line above each helps), Ctrl-D; it stays `root:root`, mode `644`, in a
    folder only root can write to (a run refuses a file others can change, in a folder others can write to or behind a
    symlink: whoever adds a key there reads every backup after it). A person who leaves: take
@@ -46,7 +47,9 @@ From the repo's folder on the host:
 3. `sudo cp deploy/backup/postgres-backup.service deploy/backup/postgres-backup.timer /etc/systemd/system/`, then
    `sudo systemctl daemon-reload && sudo systemctl enable --now postgres-backup.timer`
 4. A first run by hand: `sudo systemctl start postgres-backup.service`, then `journalctl -u postgres-backup -n 30`
-   ends with `done: <n> databases in daily/<today>`; `sudo ls -l /var/backups/postgres/daily/<today>`.
+   ends with `done: <n> databases in daily/<today>`; `sudo ls -l /var/backups/postgres/daily/<today>`;
+   `cat /var/lib/node_exporter/textfile/postgres_backup.prom` has this run's time (the stack's *Host overview* shows
+   its age).
 5. `systemctl list-timers postgres-backup.timer` shows the next run.
 
 An update of the scripts: step 1 again (the settings and the backups stay).
@@ -73,6 +76,12 @@ The unit fails (`systemctl --failed` lists `postgres-backup.service`), the journ
 (`journalctl -u postgres-backup`), and with the Telegram pair set the ops chat gets `postgres backup — FAILED on
 <day>: <what failed>` — also for a full or read-only disk, a run still holding the lock, a refused copy to the
 remote. The earlier days are untouched and no half day is left. Fix the cause, then run it by hand (step 4).
+
+**A night that never ran** (the timer off, a broken unit, the script gone) sends no alert of its own: each good run
+writes its time to `BACKUP_METRICS_DIR/postgres_backup.prom` (decision 0039 item 5), and the observability stack's
+`BackupTooOld` fires when that is 26 hours old, or missing (decision 0038 item 5). A failed run leaves it as it was.
+A metric that can't be written is only a warning in the journal (`WARNING: the metric for the node exporter was not
+written`): the backup itself is made.
 
 ## Restore
 
@@ -117,6 +126,9 @@ steps 0–2; the timer once the databases are back), the restoring person's key 
    /var/backups/postgres/daily/<day>/<db>.dump.age <db> /root/restore.key`.
 4. From each service's folder: `make db_roles DB_CONTAINER=<pg>` (passwords, `CONNECT`, timeouts), then
    `make migrate_up`, then start the app and check it as in step 6 above; `sudo shred -u /root/restore.key`.
+5. The observability stack's role `monitor` (its password isn't in `globals.sql` either): from
+   `deploy/observability`, `./postgres_monitor.sh <pg>` (it keeps the password in `secrets/`, or makes one and then
+   `docker compose up -d --force-recreate postgres-exporter`); `pg_up` is `1` again.
 
 ## Monthly drill
 
@@ -148,5 +160,6 @@ at worst 14 days of dumps. A custom-format dump is compressed, usually a fractio
 and two recipients' keys: what is dumped and its modes, every file sealed to both keys and to no other, no plain file
 kept, the refusal without a recipient or with a recipients file others can change (the file, a folder above it, a
 symlink, another owner), a run stopped by a signal (no plain file left, an alert), the weekly / monthly links, the retention, a failed night (no half day, the earlier days
-intact, the alert with the token off the command line), the lock, the remote, every refusal of restore (a key the
+intact, the alert with the token off the command line), the metric for the node exporter (this run's time, readable
+by the exporter, unchanged by a failed night, a warning when it can't be written), the lock, the remote, every refusal of restore (a key the
 dump isn't encrypted to included), and both restores above end to end.

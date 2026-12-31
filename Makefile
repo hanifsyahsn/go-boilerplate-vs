@@ -266,6 +266,10 @@ OBS_ALLOY_IMAGE ?= grafana/alloy:v1.23.0@sha256:b209f37fad4426ba7ce4bc9911a5b4db
 OBS_GRAFANA_IMAGE ?= grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
 OBS_SOCKET_PROXY_IMAGE ?= tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
 OBS_ALERTMANAGER_IMAGE ?= prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+OBS_NODE_EXPORTER_IMAGE ?= prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+OBS_POSTGRES_EXPORTER_IMAGE ?= prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
+# The shared Postgres exporters_test.sh runs postgres_monitor.sh on: the test Postgres' pin (testhelper.postgresImage).
+OBS_POSTGRES_IMAGE ?= postgres:17.9-trixie@sha256:2a0d0fe14825b0939f78a8cad5cd4e6aa68bf94d0e5dd96e24b6d23af4315545
 
 obs_check:
 	@status=0; obs="$(CURDIR)/$(OBS_DIR)"; \
@@ -275,7 +279,7 @@ obs_check:
 		check config /etc/prometheus/prometheus.yml || status=1; \
 	echo "== obs: alert rule tests"; \
 	run -v "$$obs/prometheus:/etc/prometheus:ro" -w /etc/prometheus/tests --entrypoint promtool $(OBS_PROMETHEUS_IMAGE) \
-		test rules app_test.yml || status=1; \
+		test rules app_test.yml host_test.yml || status=1; \
 	echo "== obs: alertmanager config"; \
 	run -v "$$obs/alertmanager:/etc/alertmanager:ro" --entrypoint amtool $(OBS_ALERTMANAGER_IMAGE) \
 		check-config /etc/alertmanager/alertmanager.yml || status=1; \
@@ -286,12 +290,12 @@ obs_check:
 	run -v "$$obs/alloy:/etc/alloy:ro" $(OBS_ALLOY_IMAGE) fmt --test /etc/alloy/config.alloy \
 		|| { echo "alloy/config.alloy isn't formatted: alloy fmt"; status=1; }; \
 	echo "== obs: compose file"; \
-	GRAFANA_ADMIN_PASSWORD=checked-only docker compose -f $(OBS_DIR)/docker-compose.yml \
+	GRAFANA_ADMIN_PASSWORD=checked-only HOST_LABEL=checked-only docker compose -f $(OBS_DIR)/docker-compose.yml \
 		--env-file $(OBS_DIR)/.env.example config -q || status=1; \
 	pins=$$(grep -h "image: " $(OBS_DIR)/docker-compose.yml | grep -v "@sha256:"); \
 	if [ -n "$$pins" ]; then echo "images not pinned by digest:"; echo "$$pins"; status=1; fi; \
 	for img in $(OBS_PROMETHEUS_IMAGE) $(OBS_LOKI_IMAGE) $(OBS_ALLOY_IMAGE) $(OBS_GRAFANA_IMAGE) $(OBS_SOCKET_PROXY_IMAGE) \
-		$(OBS_ALERTMANAGER_IMAGE); do \
+		$(OBS_ALERTMANAGER_IMAGE) $(OBS_NODE_EXPORTER_IMAGE) $(OBS_POSTGRES_EXPORTER_IMAGE); do \
 		grep -q "image: $$img$$" $(OBS_DIR)/docker-compose.yml || { echo "$$img differs from the compose file's pin"; status=1; }; \
 	done; \
 	echo "== obs: prometheus login"; \
@@ -302,6 +306,9 @@ obs_check:
 		bash $(OBS_DIR)/socket_proxy_test.sh || status=1; \
 	echo "== obs: alert delivery"; \
 	OBS_ALERTMANAGER_IMAGE=$(OBS_ALERTMANAGER_IMAGE) bash $(OBS_DIR)/alert_delivery_test.sh || status=1; \
+	echo "== obs: exporters"; \
+	OBS_NODE_EXPORTER_IMAGE=$(OBS_NODE_EXPORTER_IMAGE) OBS_POSTGRES_EXPORTER_IMAGE=$(OBS_POSTGRES_EXPORTER_IMAGE) \
+		OBS_POSTGRES_IMAGE=$(OBS_POSTGRES_IMAGE) bash $(OBS_DIR)/exporters_test.sh || status=1; \
 	if [ $$status -ne 0 ]; then echo "== obs_check: FAILED (see above)"; else echo "== obs_check: all clean"; fi; \
 	exit $$status
 

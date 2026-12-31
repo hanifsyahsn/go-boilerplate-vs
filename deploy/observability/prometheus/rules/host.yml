@@ -1,0 +1,98 @@
+# Alert rules over the host and its shared Postgres (decision 0038 item 5): the node exporter (disk, memory, the
+# backup's textfile metric) and the postgres-exporter. Every alert also carries host=HOST_LABEL (the external label in
+# prometheus.yml), so the message says which host. Tests: tests/host_test.yml (`make obs_check`). The thresholds are a
+# starting point: tune them per host.
+groups:
+  - name: host
+    rules:
+      - alert: HostDiskAlmostFull
+        # Real file systems only (the node exporter's own excludes drop /proc, /sys, Docker's layers, …): tmpfs and
+        # overlay fill and empty with the containers.
+        expr: |
+          (1 - node_filesystem_avail_bytes{job="node", fstype!~"tmpfs|overlay|squashfs"}
+                 / node_filesystem_size_bytes{job="node", fstype!~"tmpfs|overlay|squashfs"}) > 0.85
+          and node_filesystem_readonly{job="node"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "disk {{ $labels.mountpoint }} {{ $value | humanizePercentage }} full"
+          description: "More than 85% of the file system on {{ $labels.mountpoint }} is used for 10 minutes. On a full disk Postgres stops writing and the backups fail: look at `du -xh --max-depth=1 {{ $labels.mountpoint }}`, docker system df, Prometheus' and Loki's volumes and /var/backups/postgres."
+
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes{job="node"} / node_memory_MemTotal_bytes{job="node"} < 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "only {{ $value | humanizePercentage }} of the memory available"
+          description: "Less than 10% of the host's memory was available for 10 minutes: the kernel kills a process next (a container at its own limit is killed first). `docker stats --no-stream` shows who uses it."
+
+      - alert: HostOutOfMemoryKills
+        expr: increase(node_vmstat_oom_kill{job="node"}[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "a process was killed for memory"
+          description: "The kernel killed a process because memory ran out (a container at its mem_limit, or the host). A container's `docker inspect` (State.OOMKilled) and `dmesg | grep -i oom` say which."
+
+      - alert: ExporterDown
+        expr: up{job=~"node|postgres"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "the {{ $labels.job }} exporter is unreachable"
+          description: "Prometheus has not reached {{ $labels.instance }} for 5 minutes, so the host's {{ $labels.job }} alerts can't fire. `docker compose ps` in deploy/observability."
+
+  - name: postgres
+    rules:
+      - alert: PostgresDown
+        expr: pg_up{job="postgres"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "the shared Postgres is down or refuses the monitor role"
+          description: "The postgres-exporter has not signed in to Postgres for 2 minutes: every service on the host loses its database. `docker ps -a` (local_postgres), `docker logs` of it; a changed password is ./postgres_monitor.sh."
+
+      - alert: PostgresConnectionsNearLimit
+        # Every backend Postgres counts against max_connections (the superuser's reserved ones aside).
+        expr: |
+          sum(pg_stat_activity_count{job="postgres"})
+            / (max(pg_settings_max_connections{job="postgres"}) - max(pg_settings_superuser_reserved_connections{job="postgres"}))
+            > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of Postgres' connections in use"
+          description: "More than 80% of max_connections was taken for 5 minutes: the next service pool or migration may be refused. Per database: SELECT datname, usename, count(*) FROM pg_stat_activity GROUP BY 1, 2; raise max_connections (README of the repo) or lower a role's connection limit."
+
+  - name: backup
+    rules:
+      - alert: BackupTooOld
+        # backup.sh writes the time of each good run (BACKUP_METRICS_DIR). No file at all is the same as an old one:
+        # a host whose backup never ran, or whose timer is off.
+        expr: |
+          time() - max by (job) (postgres_backup_last_success_timestamp_seconds{job="node"}) > 26 * 3600
+          or (absent(postgres_backup_last_success_timestamp_seconds{job="node"}) and on() count(up{job="node"} == 1) > 0)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "no good Postgres backup for more than 26 hours"
+          description: "The nightly backup (deploy/backup) has not finished well since the last night but one, or never ran here: `systemctl status postgres-backup.timer`, `journalctl -u postgres-backup`."
+
+  # The dead-man's switch: always firing, routed to healthchecks.io only (alertmanager.yml), never to Telegram. When
+  # the pings stop (Prometheus, Alertmanager or the host down, a broken rule file), healthchecks.io says so through a
+  # channel of its own.
+  - name: watchdog
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: "the alerting pipeline is alive"
+          description: "Always firing; healthchecks.io alerts when it stops arriving."

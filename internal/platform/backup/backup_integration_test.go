@@ -69,6 +69,7 @@ cat >"$W"/backup.env <<EOF
 PG_CONTAINER=pg
 BACKUP_DIR=$W/backups
 BACKUP_AGE_RECIPIENTS_FILE=/keys/recipients.txt
+BACKUP_METRICS_DIR=$W/metrics
 EOF
 cat >>"$W"/backup.env <<'EOF'
 ` + env + `
@@ -252,6 +253,67 @@ BACKUP_DATE=$d /src/backup.sh || exit 1; done`,
 			},
 		},
 		{
+			name:    "a good run writes its time and its database count for the node exporter, readable by it, replaced whole",
+			setup:   `backup 2026-12-01`,
+			command: `before=$(date +%s); BACKUP_DATE=2026-12-02 /src/backup.sh; c=$?; echo "$before" >"$S"/before; exit $c`,
+			check: `M=$(dirname "$PWD")/metrics
+stat -c '%a %n' "$M" "$M"/* | sed "s|$M|M|"
+ls -A "$M"
+t=$(sed -n 's/^postgres_backup_last_success_timestamp_seconds //p' "$M"/postgres_backup.prom)
+[ "$t" -ge "$(cat "$(dirname "$PWD")"/state/before)" ] && [ "$t" -le "$(date +%s)" ] && echo time-of-this-run
+grep -c '^postgres_backup_databases 2$' "$M"/postgres_backup.prom
+grep -c '^# TYPE postgres_backup_last_success_timestamp_seconds gauge$' "$M"/postgres_backup.prom`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Equal(t, "755 M\n644 M/postgres_backup.prom\npostgres_backup.prom\ntime-of-this-run\n1\n1\n", res.checks,
+					"one file, the exporter (nobody) can read it despite the unit's umask 077, no temp file left, the run's own time")
+			},
+		},
+		{
+			name:    "a metric folder made root-only before (700) is opened to the exporter again",
+			setup:   `mkdir -m 700 "$W"/metrics`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			check:   `stat -c %a "$(dirname "$PWD")"/metrics`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Equal(t, "755\n", res.checks)
+			},
+		},
+		{
+			name: "a failed night leaves the last good run's metric as it was, so its age grows",
+			setup: `backup 2026-12-01
+cp "$W"/metrics/postgres_backup.prom "$S"/good.prom
+sleep 1
+echo 'pg_dump .*app_db' >"$S"/garble`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			check:   `cmp "$(dirname "$PWD")"/metrics/postgres_backup.prom "$(dirname "$PWD")"/state/good.prom && echo unchanged`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 1, res.code, res.out)
+				require.Equal(t, "unchanged\n", res.checks)
+			},
+		},
+		{
+			name:    "a metric that can't be written is a warning: the backup itself is made",
+			setup:   `touch "$W"/metrics # a file where the folder should be`,
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			check:   `(cd daily/2026-12-02 && sha256sum -c --quiet SHA256SUMS) && echo day-ok`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Contains(t, res.out, "WARNING: the metric for the node exporter was not written to ")
+				require.Equal(t, "day-ok\n", res.checks)
+			},
+		},
+		{
+			name:    "an empty BACKUP_METRICS_DIR writes no metric",
+			env:     "BACKUP_METRICS_DIR=",
+			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
+			check:   `[ -e "$(dirname "$PWD")"/metrics ] || echo none`,
+			assert: func(t *testing.T, res result) {
+				require.Equal(t, 0, res.code, res.out)
+				require.Equal(t, "none\n", res.checks)
+			},
+		},
+		{
 			name:    "a stopped Postgres fails the run before anything is written",
 			setup:   `echo . >"$S"/fail`,
 			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
@@ -296,12 +358,14 @@ sleep 1`,
 			env:     "BACKUP_REMOTE=backup@backup-host:/srv/backups/db-host-1\nTELEGRAM_BOT_TOKEN=" + botToken + "\nTELEGRAM_CHAT_ID=-100200",
 			setup:   `touch "$S"/rsync_fail`,
 			command: `BACKUP_DATE=2026-12-02 /src/backup.sh`,
-			check:   `(cd daily/2026-12-02 && sha256sum -c --quiet SHA256SUMS) && echo day-ok`,
+			check: `(cd daily/2026-12-02 && sha256sum -c --quiet SHA256SUMS) && echo day-ok
+[ -e "$(dirname "$PWD")"/metrics/postgres_backup.prom ] || echo no-metric`,
 			assert: func(t *testing.T, res result) {
 				require.Equal(t, 1, res.code, res.out)
 				require.Contains(t, res.out, "Permission denied (publickey)")
 				require.Contains(t, res.calls, "FAILED on 2026-12-02: the run stopped")
-				require.Equal(t, "day-ok\n", res.checks, "the local backup is good, only the copy failed")
+				require.Equal(t, "day-ok\nno-metric\n", res.checks,
+					"the local backup is good, only the copy failed; a night that didn't leave the host isn't a good run")
 			},
 		},
 		{

@@ -1,0 +1,215 @@
+# Behaviour tests of rules/host.yml: `promtool test rules` (make obs_check). Each alert has a case where it fires and
+# one where it stays quiet. Series values: 'a+bxN' = start at a, add b, N more samples (one per minute). The external
+# label host is added by Prometheus when it sends an alert, not by the rule, so the expected labels leave it out.
+rule_files:
+  - ../rules/host.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: HostDiskAlmostFull fires on a real file system past 85% for 10 minutes, and not at 80%, on tmpfs or read-only
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{job="node", instance="node-exporter:9100", mountpoint="/", fstype="ext4", device="/dev/sda1"}'
+        values: '100x20'
+      - series: 'node_filesystem_avail_bytes{job="node", instance="node-exporter:9100", mountpoint="/", fstype="ext4", device="/dev/sda1"}'
+        values: '10x20'
+      - series: 'node_filesystem_readonly{job="node", instance="node-exporter:9100", mountpoint="/", fstype="ext4", device="/dev/sda1"}'
+        values: '0x20'
+      - series: 'node_filesystem_size_bytes{job="node", instance="node-exporter:9100", mountpoint="/srv", fstype="xfs", device="/dev/sdb1"}'
+        values: '100x20'
+      - series: 'node_filesystem_avail_bytes{job="node", instance="node-exporter:9100", mountpoint="/srv", fstype="xfs", device="/dev/sdb1"}'
+        values: '20x20'
+      - series: 'node_filesystem_readonly{job="node", instance="node-exporter:9100", mountpoint="/srv", fstype="xfs", device="/dev/sdb1"}'
+        values: '0x20'
+      - series: 'node_filesystem_size_bytes{job="node", instance="node-exporter:9100", mountpoint="/run", fstype="tmpfs", device="tmpfs"}'
+        values: '100x20'
+      - series: 'node_filesystem_avail_bytes{job="node", instance="node-exporter:9100", mountpoint="/run", fstype="tmpfs", device="tmpfs"}'
+        values: '1x20'
+      - series: 'node_filesystem_readonly{job="node", instance="node-exporter:9100", mountpoint="/run", fstype="tmpfs", device="tmpfs"}'
+        values: '0x20'
+      - series: 'node_filesystem_size_bytes{job="node", instance="node-exporter:9100", mountpoint="/snap/core", fstype="ext4", device="/dev/loop0"}'
+        values: '100x20'
+      - series: 'node_filesystem_avail_bytes{job="node", instance="node-exporter:9100", mountpoint="/snap/core", fstype="ext4", device="/dev/loop0"}'
+        values: '0x20'
+      - series: 'node_filesystem_readonly{job="node", instance="node-exporter:9100", mountpoint="/snap/core", fstype="ext4", device="/dev/loop0"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: HostDiskAlmostFull
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: HostDiskAlmostFull
+        exp_alerts:
+          - exp_labels: {severity: warning, job: node, instance: "node-exporter:9100", mountpoint: /, fstype: ext4, device: /dev/sda1}
+            exp_annotations:
+              summary: "disk / 90% full"
+              description: "More than 85% of the file system on / is used for 10 minutes. On a full disk Postgres stops writing and the backups fail: look at `du -xh --max-depth=1 /`, docker system df, Prometheus' and Loki's volumes and /var/backups/postgres."
+
+  - name: HostMemoryLow fires below 10% available for 10 minutes, and not at 15%
+    interval: 1m
+    input_series:
+      - series: 'node_memory_MemTotal_bytes{job="node", instance="node-exporter:9100"}'
+        values: '1000x40'
+      - series: 'node_memory_MemAvailable_bytes{job="node", instance="node-exporter:9100"}'
+        values: '150x15 50x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HostMemoryLow
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: HostMemoryLow
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: HostMemoryLow
+        exp_alerts:
+          - exp_labels: {severity: warning, job: node, instance: "node-exporter:9100"}
+            exp_annotations:
+              summary: "only 5% of the memory available"
+              description: "Less than 10% of the host's memory was available for 10 minutes: the kernel kills a process next (a container at its own limit is killed first). `docker stats --no-stream` shows who uses it."
+
+  - name: HostOutOfMemoryKills fires on a kill, and stays quiet while the counter stands still
+    interval: 1m
+    input_series:
+      - series: 'node_vmstat_oom_kill{job="node", instance="node-exporter:9100"}'
+        values: '3x10 4x10 4x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HostOutOfMemoryKills
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: HostOutOfMemoryKills
+        exp_alerts:
+          - exp_labels: {severity: warning, job: node, instance: "node-exporter:9100"}
+            exp_annotations:
+              summary: "a process was killed for memory"
+              description: "The kernel killed a process because memory ran out (a container at its mem_limit, or the host). A container's `docker inspect` (State.OOMKilled) and `dmesg | grep -i oom` say which."
+      - eval_time: 35m
+        alertname: HostOutOfMemoryKills
+        exp_alerts: []
+
+  - name: ExporterDown fires when an exporter is unreachable for 5 minutes, and not for an app target
+    interval: 1m
+    input_series:
+      - series: 'up{job="postgres", instance="postgres-exporter:9187"}'
+        values: '1 1 0x10'
+      - series: 'up{job="node", instance="node-exporter:9100"}'
+        values: '1x12'
+      - series: 'up{job="app", service="svc", instance="svc_api:9091"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ExporterDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ExporterDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: postgres, instance: "postgres-exporter:9187"}
+            exp_annotations:
+              summary: "the postgres exporter is unreachable"
+              description: "Prometheus has not reached postgres-exporter:9187 for 5 minutes, so the host's postgres alerts can't fire. `docker compose ps` in deploy/observability."
+
+  - name: PostgresDown fires after 2 minutes without a sign-in, and not for one failed scrape
+    interval: 1m
+    input_series:
+      - series: 'pg_up{job="postgres", instance="postgres-exporter:9187"}'
+        values: '1 0 1 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PostgresDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: PostgresDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: postgres, instance: "postgres-exporter:9187"}
+            exp_annotations:
+              summary: "the shared Postgres is down or refuses the monitor role"
+              description: "The postgres-exporter has not signed in to Postgres for 2 minutes: every service on the host loses its database. `docker ps -a` (local_postgres), `docker logs` of it; a changed password is ./postgres_monitor.sh."
+
+  - name: PostgresConnectionsNearLimit fires past 80% of the connections a service can take, summed over databases, and not at 70%
+    interval: 1m
+    input_series:
+      - series: 'pg_settings_max_connections{job="postgres", instance="postgres-exporter:9187", server="local_postgres:5432"}'
+        values: '200x20'
+      - series: 'pg_settings_superuser_reserved_connections{job="postgres", instance="postgres-exporter:9187", server="local_postgres:5432"}'
+        values: '3x20'
+      - series: 'pg_stat_activity_count{job="postgres", instance="postgres-exporter:9187", datname="a_db", state="idle"}'
+        values: '100x5 120x15'
+      - series: 'pg_stat_activity_count{job="postgres", instance="postgres-exporter:9187", datname="b_db", state="active"}'
+        values: '38x5 40x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PostgresConnectionsNearLimit
+        exp_alerts: []
+      # Over 80% from 6m on: still pending at 10m, firing once 5 minutes have passed.
+      - eval_time: 10m
+        alertname: PostgresConnectionsNearLimit
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PostgresConnectionsNearLimit
+        exp_alerts:
+          - exp_annotations:
+              summary: "81.22% of Postgres' connections in use"
+              description: "More than 80% of max_connections was taken for 5 minutes: the next service pool or migration may be refused. Per database: SELECT datname, usename, count(*) FROM pg_stat_activity GROUP BY 1, 2; raise max_connections (README of the repo) or lower a role's connection limit."
+            exp_labels: {severity: warning}
+
+  - name: BackupTooOld fires 26 hours after the last good run, and stays quiet while the nights succeed
+    interval: 1m
+    input_series:
+      - series: 'up{job="node", instance="node-exporter:9100"}'
+        values: '1x3200'
+      # A good run at 0h and at 24h, then none: the age passes 26 h at 50h (the time of the 24h run + 26 h).
+      - series: 'postgres_backup_last_success_timestamp_seconds{job="node", instance="node-exporter:9100"}'
+        values: '0x1439 86400x1760'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: BackupTooOld
+        exp_alerts: []
+      - eval_time: 49h
+        alertname: BackupTooOld
+        exp_alerts: []
+      - eval_time: 51h
+        alertname: BackupTooOld
+        exp_alerts:
+          - exp_labels: {severity: critical, job: node}
+            exp_annotations:
+              summary: "no good Postgres backup for more than 26 hours"
+              description: "The nightly backup (deploy/backup) has not finished well since the last night but one, or never ran here: `systemctl status postgres-backup.timer`, `journalctl -u postgres-backup`."
+
+  - name: BackupTooOld fires on a host whose node exporter is up but has no backup metric at all
+    interval: 1m
+    input_series:
+      - series: 'up{job="node", instance="node-exporter:9100"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BackupTooOld
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BackupTooOld
+        exp_alerts:
+          - exp_labels: {severity: critical, job: node}
+            exp_annotations:
+              summary: "no good Postgres backup for more than 26 hours"
+              description: "The nightly backup (deploy/backup) has not finished well since the last night but one, or never ran here: `systemctl status postgres-backup.timer`, `journalctl -u postgres-backup`."
+
+  - name: BackupTooOld stays quiet while the node exporter itself is down (ExporterDown says that)
+    interval: 1m
+    input_series:
+      - series: 'up{job="node", instance="node-exporter:9100"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: BackupTooOld
+        exp_alerts: []
+
+  - name: Watchdog always fires
+    interval: 1m
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: {severity: none}
+            exp_annotations:
+              summary: "the alerting pipeline is alive"
+              description: "Always firing; healthchecks.io alerts when it stops arriving."

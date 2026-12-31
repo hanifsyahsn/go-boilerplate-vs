@@ -5,6 +5,7 @@
 #   - secrets.sh refuses to run a second time and leaves the first files as they were;
 #   - Prometheus answers 401 without a login and with a wrong password, 200 with the right one;
 #   - Prometheus scrapes itself with the password file (up{job="prometheus"} = 1);
+#   - its external label host is HOST_LABEL's value, expanded (decision 0038 item 5: every alert carries it);
 #   - Grafana's Prometheus data source signs in (its health check says OK);
 #   - Grafana starts every plugin on its read-only filesystem (a plugin process starts from /tmp, a tmpfs), and
 #     neither container logged a write to its read-only filesystem.
@@ -68,7 +69,7 @@ docker run -d --name "${run}_prometheus" --network "$run" --network-alias promet
 	--read-only --cap-drop ALL --security-opt no-new-privileges:true -v "${run}_prometheus_data:/prometheus" \
 	-v "$mount_here/prometheus:/etc/prometheus:ro" \
 	-v "$secrets/prometheus_web.yml:/run/secrets/prometheus_web.yml:ro" \
-	-v "$secrets/prometheus_password:/run/secrets/prometheus_password:ro" \
+	-v "$secrets/prometheus_password:/run/secrets/prometheus_password:ro" -e HOST_LABEL=check-host \
 	"$OBS_PROMETHEUS_IMAGE" --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus "$flag" >/dev/null
 prom=http://$(docker port "${run}_prometheus" 9090/tcp | head -1)
 
@@ -87,6 +88,11 @@ self_up() {
 	grep -q '"value":\[[0-9.]*,"1"\]' <<<"$answer"
 }
 wait_for 'up{job="prometheus"} = 1' 60 self_up
+
+echo "-- prometheus: the external label host comes from HOST_LABEL (decision 0038 item 5)"
+# /federate carries the external labels, as an alert sent to Alertmanager does: expanded, not the literal \${HOST_LABEL}.
+federated=$(curl -s -m 5 -u "prometheus:$password" -G --data-urlencode 'match[]=up{job="prometheus"}' "$prom/federate") || true
+grep -q 'host="check-host"' <<<"$federated" || fail "the external label host isn't HOST_LABEL's value: $federated"
 
 echo "-- grafana: the Prometheus data source signs in"
 admin=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24) || true

@@ -115,17 +115,22 @@ func TestObservabilityStack_ShowsEveryMetric_U(t *testing.T) {
 }
 
 func TestObservabilityStack_EveryAlertTested_U(t *testing.T) {
-	testCases := []struct{ name string }{
-		{name: "every alert rule has a promtool test case (prometheus/tests/app_test.yml)"},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(repoRoot, "deploy", "observability", "prometheus", "rules", "*.yml"))
+	require.NoError(t, err)
+	require.Len(t, files, 2, "rules/app.yml and rules/host.yml: a new rule file gets its tests/<name>_test.yml and a place in make obs_check")
+	makefile := readRepoFile(t, "Makefile")
+	for _, file := range files {
+		name := strings.TrimSuffix(filepath.Base(file), ".yml")
+		t.Run("every alert rule in rules/"+name+".yml has a promtool test case in tests/"+name+"_test.yml, which make obs_check runs", func(t *testing.T) {
+			test := readRepoFile(t, "deploy/observability/prometheus/tests/"+name+"_test.yml")
+			require.Contains(t, test, "  - ../rules/"+name+".yml", "the test file loads its rule file")
+			require.Regexp(t, `test rules .*\b`+name+`_test\.yml\b`, makefile, "make obs_check runs it")
 			tested := map[string]bool{}
-			for _, m := range testedAlert.FindAllStringSubmatch(readRepoFile(t, "deploy/observability/prometheus/tests/app_test.yml"), -1) {
+			for _, m := range testedAlert.FindAllStringSubmatch(test, -1) {
 				tested[m[1]] = true
 			}
 			var rules, untested []string
-			for _, m := range alertName.FindAllStringSubmatch(readRepoFile(t, "deploy/observability/prometheus/rules/app.yml"), -1) {
+			for _, m := range alertName.FindAllStringSubmatch(readRepoFile(t, "deploy/observability/prometheus/rules/"+name+".yml"), -1) {
 				rules = append(rules, m[1])
 				if !tested[m[1]] {
 					untested = append(untested, m[1])
@@ -181,7 +186,7 @@ func TestObservabilityStack_ContainersHardened_U(t *testing.T) {
 		{name: "no container runs privileged", line: regexp.MustCompile(`(?m)^\s+privileged:`), present: false},
 	}
 	services := composeServices(t, readRepoFile(t, "deploy/observability/docker-compose.yml"))
-	require.Len(t, services, 6, "the stack's six containers not found: the pattern no longer matches the compose file")
+	require.Len(t, services, 8, "the stack's eight containers not found: the pattern no longer matches the compose file")
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			var wrong []string
@@ -202,7 +207,8 @@ func TestObservabilityStack_ContainersHardened_U(t *testing.T) {
 	})
 	t.Run("Alertmanager keeps its state in a volume and reads the Telegram bot token and chat id as secret files", func(t *testing.T) {
 		require.Regexp(t, `(?m)^      - alertmanager_data:/alertmanager$`, services["alertmanager"])
-		require.Regexp(t, `(?m)^    secrets:\n      - telegram_bot_token\n      - telegram_chat_id$`, services["alertmanager"])
+		require.Regexp(t, `(?m)^    secrets:\n      - telegram_bot_token\n      - telegram_chat_id\n      - healthchecks_ping_url$`, services["alertmanager"])
+		require.NotContains(t, services["alertmanager"], "hc-ping", "the ping URL only in its secret file")
 		require.NotContains(t, services["alertmanager"], "TELEGRAM", "never through the environment")
 	})
 	t.Run("Alertmanager, which has no login, is reached only on 127.0.0.1 and the stack's own network, as one instance", func(t *testing.T) {
@@ -215,6 +221,40 @@ func TestObservabilityStack_ContainersHardened_U(t *testing.T) {
 	})
 	t.Run("Alloy runs as its image's own non-root user, not the image's default root", func(t *testing.T) {
 		require.Regexp(t, `(?m)^    user: "473:473"$`, services["alloy"])
+	})
+	t.Run("the node exporter reads the host read-only, publishes no port and is reached on the stack's own network only", func(t *testing.T) {
+		block := services["node-exporter"]
+		require.Regexp(t, `(?m)^      - /:/host:ro,rslave$`, block)
+		require.Regexp(t, `(?m)^      - --path\.rootfs=/host$`, block)
+		require.Regexp(t, `(?m)^      - --path\.procfs=/host/proc$`, block, "the host's mount table: the container's own shows every disk read-only")
+		require.Regexp(t, `(?m)^      - --path\.sysfs=/host/sys$`, block)
+		require.Regexp(t, `(?m)^      - \$\{NODE_EXPORTER_TEXTFILE_DIR:-/var/lib/node_exporter/textfile\}:/textfile:ro$`, block)
+		require.Regexp(t, `(?m)^      - --collector\.textfile\.directory=/textfile$`, block)
+		require.Regexp(t, `(?m)^      - --collector\.disable-defaults$`, block, "only the collectors listed: no network metrics of its own namespace")
+		require.Regexp(t, `(?m)^    networks:\n      - observability$`, block)
+		require.NotContains(t, block, "ports:")
+		require.NotContains(t, block, "user:", "its image's own nobody, never root")
+		require.NotContains(t, block, "pid: host")
+		require.NotContains(t, block, "network_mode")
+	})
+	t.Run("the postgres-exporter signs in as monitor with the password file, reaches Postgres on internal_network, publishes no port", func(t *testing.T) {
+		block := services["postgres-exporter"]
+		require.Regexp(t, `(?m)^      DATA_SOURCE_USER: monitor$`, block)
+		require.Regexp(t, `(?m)^      DATA_SOURCE_URI: \$\{POSTGRES_EXPORTER_ADDRESS:-local_postgres:5432\}/postgres\?sslmode=disable$`, block)
+		require.Regexp(t, `(?m)^      - --datasource\.pass-file=/run/secrets/postgres_monitor_password$`, block)
+		require.Regexp(t, `(?m)^    secrets:\n      - postgres_monitor_password$`, block)
+		require.NotContains(t, block, "DATA_SOURCE_PASS", "never the password through the environment (docker inspect shows it)")
+		require.NotContains(t, block, "DATA_SOURCE_NAME")
+		require.Regexp(t, `(?m)^    networks:\n      - internal_network$`, block)
+		require.NotContains(t, block, "ports:")
+		require.NotContains(t, block, "user:")
+	})
+	t.Run("every alert says which host it comes from: Prometheus needs HOST_LABEL and sends it as the external label host", func(t *testing.T) {
+		require.Regexp(t, `(?m)^      HOST_LABEL: \$\{HOST_LABEL:\?`, services["prometheus"])
+		require.Regexp(t, `(?m)^  external_labels:\n    host: \$\{HOST_LABEL\}$`,
+			strings.ReplaceAll(readRepoFile(t, "deploy/observability/prometheus/prometheus.yml"), "\r\n", "\n"))
+		require.Regexp(t, `(?m)^HOST_LABEL=$`, strings.ReplaceAll(readRepoFile(t, "deploy/observability/.env.example"), "\r\n", "\n"))
+		require.Contains(t, readRepoFile(t, "deploy/observability/alertmanager/templates/telegram.tmpl"), `{{ with .CommonLabels.host }} @ {{ . }}{{ end }}`)
 	})
 }
 
@@ -236,7 +276,7 @@ func mebibytes(t *testing.T, s string) float64 {
 // ones .env.example writes out.
 func TestObservabilityStack_ResourceLimits_U(t *testing.T) {
 	services := composeServices(t, readRepoFile(t, "deploy/observability/docker-compose.yml"))
-	require.Len(t, services, 6, "the stack's six containers not found: the pattern no longer matches the compose file")
+	require.Len(t, services, 8, "the stack's eight containers not found: the pattern no longer matches the compose file")
 	env := strings.ReplaceAll(readRepoFile(t, "deploy/observability/.env.example"), "\r\n", "\n")
 	memory := regexp.MustCompile(`(?m)^    mem_limit: \$\{(\w+)_MEMORY_LIMIT:-(\S+)\}$`)
 	cpus := regexp.MustCompile(`(?m)^    cpus: \$\{(\w+)_CPUS:-([0-9.]+)\}$`)
@@ -284,7 +324,7 @@ func TestObservabilityStack_ResourceLimits_U(t *testing.T) {
 			require.Regexp(t, `(?m)^`+cpu[1]+`_CPUS=`+regexp.QuoteMeta(cpu[2])+`$`, env)
 		})
 	}
-	t.Run("the defaults add up to the 3.2 GB and 3.5 CPUs the compose file and .env.example tell the host to keep free", func(t *testing.T) {
+	t.Run("the defaults add up to the 3.3 GB and 4 CPUs the compose file and .env.example tell the host to keep free", func(t *testing.T) {
 		totalMemory, totalCPUs := 0.0, 0.0
 		for _, name := range names {
 			mem, cpu := memory.FindStringSubmatch(services[name]), cpus.FindStringSubmatch(services[name])
@@ -295,9 +335,9 @@ func TestObservabilityStack_ResourceLimits_U(t *testing.T) {
 			require.NoError(t, err)
 			totalCPUs += c
 		}
-		require.InDelta(t, 3264, totalMemory, 0, "MiB")
-		require.InDelta(t, 3.5, totalCPUs, 0.001)
-		require.Contains(t, readRepoFile(t, "deploy/observability/docker-compose.yml"), "about 3.2 GB and 3.5 CPUs")
-		require.Contains(t, env, "about 3.2 GB and 3.5 CPUs")
+		require.InDelta(t, 3392, totalMemory, 0, "MiB")
+		require.InDelta(t, 4.0, totalCPUs, 0.001)
+		require.Contains(t, readRepoFile(t, "deploy/observability/docker-compose.yml"), "about 3.3 GB and 4 CPUs")
+		require.Contains(t, env, "about 3.3 GB and 4 CPUs")
 	})
 }
