@@ -6,8 +6,9 @@ cd "$(dirname "$0")"
 # ./deploy.sh rollback   blue-green only: back to the slot that ran before
 #
 # DEPLOY_STRATEGY (.env, or the environment first, decision 0035) picks how:
-# - recreate (default): stop the running container (SIGTERM, TIMEOUT = 55 s, then SIGKILL), then start the new one. A
-#   few seconds with no app behind nginx.
+# - recreate (default): stop the running container (SIGTERM, TIMEOUT = 55 s, then SIGKILL), start the new one, then
+#   wait until its /healthz on 127.0.0.1:LOCAL_ADDRESS (the port nginx uses) reports VERSION; it fails if it never does.
+#   A few seconds with no app behind nginx.
 # - bluegreen: start the idle slot (app_blue / app_green), check its /healthz version on the port nginx will use,
 #   point nginx's upstream file at it (nginx -t, reload), wait DEPLOY_DRAIN_SECONDS for the old slot's last requests,
 #   then SIGTERM it. The old container is stopped, not removed: `./deploy.sh rollback` goes back to it.
@@ -52,6 +53,10 @@ active() { [ -n "$(docker ps -q --filter "name=^$1\$" --filter "status=running" 
 exists() { [ -n "$(docker ps -aq --filter "name=^$1\$")" ]; }
 
 deploy_recreate() {
+    # Checked before anything stops: the health check needs it, and compose would refuse to start the app without it.
+    APP_PORT=$(cfg LOCAL_ADDRESS "")
+    valid_port "$APP_PORT" || fail "LOCAL_ADDRESS must be a port (1-65535), got '$APP_PORT'"
+
     if active "$CONTAINER_NAME"; then
         # A stop, not a kill: Docker records it as stopped on purpose, so the restart policy (unless-stopped) leaves it
         # down. SIGTERM, then SIGKILL after TIMEOUT if it hasn't exited.
@@ -65,7 +70,20 @@ deploy_recreate() {
     echo "🚀 Starting new version $VERSION..."
     docker compose up -d app
 
-    echo "🎉 Deployed go_boilerplate_vs_api:${VERSION} (app version ${APP_VERSION}) successfully!"
+    # The old container is gone, so there is nothing to fall back to: the deploy only says it failed, loudly. The new
+    # container is left as it is (the restart policy may still bring it up, e.g. once the database is back).
+    echo "🩺 Waiting for 127.0.0.1:$APP_PORT/healthz to report $APP_VERSION..."
+    if ! wait_healthy "$APP_PORT" "$APP_VERSION"; then
+        echo "Last log lines of $CONTAINER_NAME:" >&2
+        docker logs --tail 30 "$CONTAINER_NAME" >&2 || true
+        fail "$CONTAINER_NAME did not report version $APP_VERSION on 127.0.0.1:$APP_PORT/healthz (down, or another version):
+  it is left running as it is, behind nginx. Fix it, or roll back: put the previous version in VERSION and ./deploy.sh
+  (docker images go_boilerplate_vs_api shows which tagged versions are still on this host)"
+    fi
+
+    local uid
+    uid=$(docker exec "$CONTAINER_NAME" id -u 2>/dev/null) || uid="unknown: docker exec failed"
+    echo "🎉 Deployed go_boilerplate_vs_api:${VERSION} (app version ${APP_VERSION}), healthy on 127.0.0.1:$APP_PORT (uid $uid)"
 }
 
 # ---- blue-green (decision 0035) ----

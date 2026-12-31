@@ -76,9 +76,10 @@ make sqlc                # regenerate */sqlc after editing query/*.sql or a migr
 docker network create go_boilerplate_vs_network   # once per host: the service's own network
 docker network create internal_network            # once per host: shared with the reverse proxy / other services
 ./build.sh     # docker compose build → go_boilerplate_vs_api:$(cat VERSION), prunes this project's dangling images
-./deploy.sh    # DEPLOY_STRATEGY=recreate (default): stop the running container (SIGTERM, 55 s, then SIGKILL), then
-               # `docker compose up -d app`; bluegreen: see below. The app restarts on its own after a crash or a
-               # reboot, never after a stop (decision 0022 item 11)
+./deploy.sh    # DEPLOY_STRATEGY=recreate (default): stop the running container (SIGTERM, 55 s, then SIGKILL),
+               # `docker compose up -d app`, then wait until 127.0.0.1:$LOCAL_ADDRESS/healthz reports VERSION (exit 1
+               # with its logs if it never does); bluegreen: see below. The app restarts on its own after a crash or
+               # a reboot, never after a stop (decision 0022 items 11, 12)
 ./deploy.sh rollback   # bluegreen only: back to the slot that ran before
 ```
 

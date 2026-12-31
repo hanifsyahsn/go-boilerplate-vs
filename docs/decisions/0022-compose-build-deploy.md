@@ -2,7 +2,7 @@
 
 Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `deploy.sh`, `.dockerignore`;
 amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9), 2026-12-24 (item 3, by 0032) and
-2026-12-31 (items 10 and 11)
+2026-12-31 (items 10, 11 and 12)
 
 ## Decision
 1. **Two version variables.** `APP_VERSION` is the app version baked into the binary (`-ldflags -X main.Version`,
@@ -101,6 +101,16 @@ amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9), 2026-12-2
      stops at once), `TestShutdownBudget_U` (`TIMEOUT` and `stop_grace_period` ≥ drain + background + 5 s),
      `TestCompose_AppRestartsAndStopsGracefully_U` (the policy, the grace period equal to `TIMEOUT`, no slot
      overriding them, recreate stops instead of killing), `TestDeployScript_I` (the stop calls).
+12. **Amended 2026-12-31: the stop-start deploy waits until the new app is healthy.** `./deploy.sh` (recreate) printed
+   "Deployed … successfully" as soon as `docker compose up -d` returned, before the app had read its config or
+   reached the database: a release that never starts looked like a success, and a CI deploy stayed green. Now, after
+   the start, it calls the same `wait_healthy` as blue-green (0035): `/healthz` on `127.0.0.1:${LOCAL_ADDRESS}`, the
+   port nginx proxies to, must report the new `APP_VERSION` within `HEALTH_TRIES` (30 checks, one a second). Not
+   healthy in time → the last 30 log lines, the rollback steps (the previous `VERSION`, if `docker images` still shows
+   it tagged, and `./deploy.sh`) and exit 1. The new container is left as it is: the old one is already gone, and the restart policy
+   (item 11) may still bring it up once what it waited for is back. `LOCAL_ADDRESS` is checked before anything stops.
+   The success line shows the port and the container's uid. Tests: `TestDeployScript_I` (healthy at once, healthy
+   after a slow start, never healthy, another version answering, no valid `LOCAL_ADDRESS`).
 
 ## Why
 Every service deploys the same way on the same hosts; one layout means one runbook. The version split lets a dev
@@ -122,6 +132,11 @@ Item 11 (per-line `sed` on a server's own compose file and `deploy.sh`, then `gr
 its write timeout (`ShutdownTimeout`, exported for `TestShutdownBudget_U`). A service whose background group or write
 timeout differs adds its own numbers. Then `./build.sh` (the Go change goes into the image) and `./deploy.sh`, never a
 `restart`.
+
+Item 12 (`deploy.sh` only): the `LOCAL_ADDRESS` check at the top of the recreate function and the `wait_healthy` block
+after `docker compose up -d app` (`wait_healthy`, `valid_port` and `HEALTH_TRIES` come with 0035; a script without
+them copies them, with `cfg` and `fail` if it has neither, and needs `curl` on the host).
+The app's `/healthz` must report its version (item 1). A port that isn't the one nginx proxies to proves nothing.
 
 Item 9: back up the server's `Dockerfile` (`cp` to `.bak-*`), change the runtime stage's `FROM alpine:latest` to the
 exact tag the boilerplate pins, and add `ARG

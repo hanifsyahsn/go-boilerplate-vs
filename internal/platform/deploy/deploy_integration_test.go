@@ -133,6 +133,7 @@ func TestDeployScript_I(t *testing.T) {
 		upBlue    = "docker compose --profile bluegreen up -d --force-recreate --no-build app_blue"
 		upGreen   = "docker compose --profile bluegreen up -d --force-recreate --no-build app_green"
 		checkBlue = "curl -fsS --max-time 2 http://127.0.0.1:8081/healthz"
+		checkApp  = "curl -fsS --max-time 2 http://127.0.0.1:8080/healthz"
 		drain     = "sleep 35"
 		reload    = "sudo -n nginx -s reload"
 		rmGreen   = "docker compose --profile bluegreen rm -f app_green"
@@ -160,9 +161,64 @@ func TestDeployScript_I(t *testing.T) {
 				"docker image inspect go_boilerplate_vs_api:" + newVersion,
 				"docker compose stop --timeout 55 app",
 				"docker compose up -d app",
+				checkApp,
+				"docker exec " + appContainer + " id -u",
 			},
-			notCalls:     []string{"--profile bluegreen", "sudo", "curl", "docker kill"},
+			notCalls:     []string{"--profile bluegreen", "sudo", "docker kill"},
+			wantOut:      "healthy on 127.0.0.1:8080 (uid 10001)",
 			wantUpstream: "server 127.0.0.1:8080;",
+		},
+		{
+			name:  "recreate waits for the new app to come up: a few failed checks, then healthy, is a success",
+			env:   "DEPLOY_STRATEGY=recreate",
+			setup: `live app ` + appContainer + ` ` + oldVersion + `; echo 2 >"$S"/slow_start_app`,
+			wantCalls: []string{
+				"docker compose up -d app",
+				checkApp,
+				"sleep 1",
+				checkApp,
+			},
+			wantOut:      "healthy on 127.0.0.1:8080",
+			wantUpstream: "server 127.0.0.1:8080;",
+		},
+		{
+			name:     "recreate fails when the new app never gets healthy: its logs and the rollback steps are shown",
+			env:      "DEPLOY_STRATEGY=recreate",
+			setup:    `live app ` + appContainer + ` ` + oldVersion + `; touch "$S"/broken/app`,
+			wantExit: 1,
+			wantCalls: []string{
+				"docker compose up -d app",
+				checkApp,
+				"docker logs --tail 30 " + appContainer,
+			},
+			notCalls:     []string{"docker exec", "docker compose rm"},
+			wantOut:      "put the previous version in VERSION and ./deploy.sh",
+			wantUpstream: "server 127.0.0.1:8080;",
+			wantKept:     []string{appContainer},
+		},
+		{
+			name:     "recreate fails when the new app answers with another version (the old image), not only when it is down",
+			env:      "DEPLOY_STRATEGY=recreate",
+			setup:    `live app ` + appContainer + ` ` + oldVersion + `; echo ` + oldVersion + ` >"$S"/starts_version`,
+			wantExit: 1,
+			wantCalls: []string{
+				"docker compose up -d app",
+				checkApp,
+			},
+			wantOut:      "a log line of " + appContainer,
+			notCalls:     []string{"docker exec", "docker compose rm"},
+			wantUpstream: "server 127.0.0.1:8080;",
+			wantKept:     []string{appContainer},
+		},
+		{
+			name:         "recreate with no valid LOCAL_ADDRESS stops nothing",
+			env:          "DEPLOY_STRATEGY=recreate\nLOCAL_ADDRESS=",
+			setup:        `live app ` + appContainer + ` ` + oldVersion,
+			wantExit:     1,
+			notCalls:     []string{"docker compose"},
+			wantOut:      "LOCAL_ADDRESS must be a port",
+			wantUpstream: "server 127.0.0.1:8080;",
+			wantKept:     []string{appContainer},
 		},
 		{
 			name:  "recreate stops an app that is crash-looping (restarting), or the restart policy would bring it back next to the new one",
