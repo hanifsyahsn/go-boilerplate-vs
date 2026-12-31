@@ -2,7 +2,7 @@
 
 Status: built (2026-11-29) — `docker-compose.yml`, `Dockerfile`, `build.sh`, `deploy.sh`, `.dockerignore`;
 amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9), 2026-12-24 (item 3, by 0032) and
-2026-12-31 (items 10, 11 and 12)
+2026-12-31 (items 10 to 13)
 
 ## Decision
 1. **Two version variables.** `APP_VERSION` is the app version baked into the binary (`-ldflags -X main.Version`,
@@ -111,6 +111,36 @@ amended 2026-11-30 (item 7), 2026-12-19 (item 8), 2026-12-23 (item 9), 2026-12-2
    (item 11) may still bring it up once what it waited for is back. `LOCAL_ADDRESS` is checked before anything stops.
    The success line shows the port and the container's uid. Tests: `TestDeployScript_I` (healthy at once, healthy
    after a slow start, never healthy, another version answering, no valid `LOCAL_ADDRESS`).
+13. **Amended 2026-12-31: every container has resource limits, and every image is pinned by digest.**
+   - **Limits.** The app (`x-app`, so every slot): `mem_limit` `${APP_MEMORY_LIMIT:-512m}` with `memswap_limit` the
+     same (no swap: a swapping API is slower than a restarted one), `cpus` `${APP_CPUS:-1.0}`, `pids_limit` 256.
+     Redis: 256 MiB without swap, 0.5 CPU, 64 pids. Before, one container could take the host's memory from the
+     shared Postgres, nginx and the other services. A blue-green drain runs two app containers: the host needs room
+     for twice `APP_MEMORY_LIMIT`.
+   - **The Go heap's soft limit follows the container's** (`internal/platform/memlimit`, called first in `main`): it
+     reads the cgroup's limit (v2 `memory.max`, else v1 `memory/memory.limit_in_bytes`) and sets the runtime's
+     memory limit to 90% of it, so the collector works harder before the kernel's OOM kill instead of following
+     GOGC alone. One number to change (`APP_MEMORY_LIMIT`), not two. `GOMEMLIMIT` in `.env` overrides it; no limit
+     found → none, logged (`memory limit`, `limit_bytes`, `source`). Checked in real containers (cgroup v1, Docker
+     Desktop): 512 MiB → 483183820, none → none, `GOMEMLIMIT=300MiB` → 300 MiB.
+   - **Redis keeps its data inside its limit**: `--maxmemory 128mb` (half of 256 MiB: the AOF rewrite forks, and its
+     copy-on-write can need a second copy under churn, on top of the allocator's fragmentation) and
+     `--maxmemory-policy volatile-ttl` (it needs every key to have a TTL, as every rate-limit key does). Every `Take` renews a bucket's TTL, so the
+     keys closest to expiry are the buckets idle longest, nearly refilled anyway; a live count (an attacker's, a
+     victim's) is kept. `noeviction` would make every write fail when full, so the general per-IP limit would fail
+     open during the very flood that filled it; `allkeys-lru` could forget an attacker's count.
+   - **Digests.** `FROM golang:<toolchain>-alpine@sha256:…` and `FROM alpine:<release>@sha256:…`, the Makefile's
+     `RACE_IMAGE` and the test Postgres (`testhelper.postgresImage`) carry their digest next to the tag (Redis and
+     the observability images already did). A tag can be pushed again with other bytes — `golang:1.26.12` had been,
+     between this host's cache and the registry — so two hosts building one commit could get different images. A
+     bump changes the tag and the digest together: the top-level multi-arch index digest that `docker buildx
+     imagetools inspect <image:tag>` prints, never one platform's manifest. The shared Postgres the README starts,
+     `TRIVY_IMAGE` and `ACTIONLINT_IMAGE` are pinned the same way.
+   - Tests: `TestCompose_ResourceLimits_U` (both services limited, no swap, no slot overriding, the defaults equal
+     `.env.example`, CPU and pids limits above 0, Redis' `maxmemory` ≤ half its limit and its policy), `TestImages_PinnedByDigest_U` (every
+     `FROM`, `RACE_IMAGE`, `TRIVY_IMAGE`, `ACTIONLINT_IMAGE`, the test and the README's Postgres pinned by digest; the
+     Go images on go.mod's toolchain),
+     `TestLimit_U`, `TestApply_U`.
 
 ## Why
 Every service deploys the same way on the same hosts; one layout means one runbook. The version split lets a dev
@@ -137,6 +167,14 @@ Item 12 (`deploy.sh` only): the `LOCAL_ADDRESS` check at the top of the recreate
 after `docker compose up -d app` (`wait_healthy`, `valid_port` and `HEALTH_TRIES` come with 0035; a script without
 them copies them, with `cfg` and `fail` if it has neither, and needs `curl` on the host).
 The app's `/healthz` must report its version (item 1). A port that isn't the one nginx proxies to proves nothing.
+
+Item 13 (per-line `sed` on the server's own compose file and Dockerfile, then `grep -n`): the four limit keys on the
+app service (or its anchor) and on Redis, Redis' two `--maxmemory` flags, `APP_MEMORY_LIMIT` / `APP_CPUS` in `.env`
+sized for that host (check `free -m` first: the services' limits, the shared Postgres and nginx must fit, twice the
+app's during a blue-green drain); `internal/platform/memlimit` and its call in `main`; the digests in each `FROM` (the
+service's own builder and runtime tags, looked up with `docker buildx imagetools inspect`). Then `docker compose up -d
+redis` (Redis' new limits, outside the app's stop-start), `./build.sh` and `./deploy.sh`; after it, `docker stats --no-stream` shows the limits and the app's start log `memory limit` with
+`source=cgroup`.
 
 Item 9: back up the server's `Dockerfile` (`cp` to `.bak-*`), change the runtime stage's `FROM alpine:latest` to the
 exact tag the boilerplate pins, and add `ARG

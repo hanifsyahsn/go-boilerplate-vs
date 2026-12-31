@@ -29,7 +29,7 @@ every service's files):
 ```sh
 docker run -d --name local_postgres --restart unless-stopped --network internal_network \
   -e POSTGRES_PASSWORD=<password> -p 127.0.0.1:5432:5432 \
-  -v local_postgres_data:/var/lib/postgresql/data postgres:17.9-trixie -c max_connections=200
+  -v local_postgres_data:/var/lib/postgresql/data postgres:17.9-trixie@sha256:2a0d0fe14825b0939f78a8cad5cd4e6aa68bf94d0e5dd96e24b6d23af4315545 -c max_connections=200
 ```
 
 `max_connections` (Postgres' default is 100, 3 of them reserved) must cover every service on the instance: at least

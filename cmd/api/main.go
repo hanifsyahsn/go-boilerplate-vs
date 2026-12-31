@@ -56,6 +56,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/memlimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	middlewaresqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
@@ -123,6 +124,13 @@ func main() {
 	}
 
 	slog.InfoContext(ctx, "starting go_boilerplate_vs", "version", Version, "environment", conf.Environment)
+	// The Go heap's soft limit below the container's (compose's APP_MEMORY_LIMIT), so the collector works harder
+	// before the kernel kills the container (decision 0022 item 13).
+	if limit, source, err := memlimit.Apply(os.Getenv, "/sys/fs/cgroup"); err != nil {
+		slog.WarnContext(ctx, "memory limit: container limit unreadable, none set", "err", err)
+	} else {
+		slog.InfoContext(ctx, "memory limit", "limit_bytes", limit, "source", source)
+	}
 	logAllowedOrigins(ctx, conf.AllowedOrigins)
 
 	conn, err := sql.Open(conf.DBDriver, conf.DBSource)

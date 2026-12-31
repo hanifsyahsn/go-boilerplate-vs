@@ -28,6 +28,16 @@ x-app: &app
   # SIGTERM, then this long before SIGKILL, for every stop (deploy.sh, `docker compose stop / down`, the daemon):
   # the server's drain (30 s) + the background group (20 s) + 5 s to close and exit. deploy.sh's TIMEOUT is the same.
   stop_grace_period: 55s
+  # Resource limits (decision 0022 item 13), so one container can't take the host's memory or CPU from the shared
+  # Postgres, nginx and the other services. No swap (memswap_limit = mem_limit): a swapping API is slower than a
+  # restarted one. The app sets the Go heap's soft limit to 90% of mem_limit itself, read from its cgroup
+  # (internal/platform/memlimit; GOMEMLIMIT in .env overrides it). Two slots run side by side during a blue-green
+  # drain: the host needs room for twice APP_MEMORY_LIMIT. pids_limit bounds OS threads and processes (Go starts a
+  # thread per blocking syscall; a runaway of those, or a fork storm, stops there).
+  mem_limit: ${APP_MEMORY_LIMIT:-512m}
+  memswap_limit: ${APP_MEMORY_LIMIT:-512m}
+  cpus: ${APP_CPUS:-1.0}
+  pids_limit: 256
   env_file:
     - .env
   # The app runs as uid 10001 (Dockerfile USER), so on the host the keys belong to it:
@@ -86,12 +96,23 @@ services:
       - /tmp:size=1m,mode=0700,uid=999,gid=1000
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # Resource limits (decision 0022 item 13): maxmemory (below) is half of mem_limit, the rest for the AOF rewrite's
+    # fork (copy-on-write: up to a second copy under churn) and the allocator's fragmentation; change both together. A
+    # rate-limit bucket is ~150 bytes, so 128 MB holds some 800,000 clients. volatile-ttl: when full, Redis drops the keys closest to expiry first; every Take
+    # renews a bucket's TTL, so those are the buckets idle longest, nearly refilled anyway — an attacker's or a
+    # victim's live count is kept. (noeviction would make every write fail when full: the general per-IP limit fails
+    # open exactly during the flood that filled it.) It needs every key to have a TTL, as every rate-limit key does: a
+    # service that stores keys without one in this Redis picks another policy.
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
     command:
       - sh
       - -c
-      - umask 077 && printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes
+      - umask 077 && printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes --maxmemory 128mb --maxmemory-policy volatile-ttl
     ports:
       - "127.0.0.1:${REDIS_LOCAL_PORT}:${REDIS_PORT}"
     volumes:

@@ -155,7 +155,7 @@ make lint                      # staticcheck (staticcheck.conf) + golangci-lint 
 make fmt                       # apply gofmt + goimports
 
 go test ./... -short           # unit tests only (no Docker)
-go test ./...                  # full suite; TestMain starts a migrated postgres:17.9-trixie container per package
+go test ./...                  # full suite; TestMain starts a migrated postgres:17.9-trixie (pinned by digest) container per package
 go test -run '^TestService_Update_I$' ./internal/features/note/update -count=1
 ```
 
@@ -184,7 +184,8 @@ Windows".
   `RateLimitByIP`, `AccessTokenMiddleware`, `RequireRole`, its own sqlc for `GetAccessStatus` — user active + stored role + session live, decision 0041), `ratelimit`
   (token-bucket `Limiter` interface + in-memory `NewMemory` — see *Rate limits and the client IP*; `Observe` counts
   refusals), `metrics` (Prometheus collectors on their own registry, the `/metrics` listener — decision 0038,
-  logging.md *Metrics*), `mailer`
+  logging.md *Metrics*), `memlimit` (the Go heap's soft limit = 90% of the container's cgroup limit, first thing in
+  `main`; decision 0022 item 13), `mailer`
   (`Mailer` interface: `NewSMTP`, the development `NewLog`, `Fake` for tests), `notifier` (ops alerts: `NewTelegram`
   / `NewNoop`), `netguard` (SSRF guard for a server-side fetch of a user's URL: `Policy`, `Control`, `NewClient`;
   unused until a slice needs it, decision 0028), `jwttoken` (ES256), `db/tx` (generic
@@ -305,7 +306,7 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
 ## Gotchas
 
 - `.env` and `*.pem` are gitignored; never commit keys or secrets.
-- **The test Postgres image is pinned** (`testhelper.postgresImage`, `postgres:17.9-trixie`): the email fold tests
+- **The test Postgres image is pinned** (`testhelper.postgresImage`, `postgres:17.9-trixie@sha256:…`, tag and digest bumped together): the email fold tests
   need `lower()` to know Unicode 16 (glibc ≥ 2.41). Bump it on purpose and re-run `*_FoldedLikeTheLookup_I`.
 - `sqlc.yaml` has one block per slice with queries — a new one needs its entry, then `make sqlc`.
 - `updated_at` is maintained by the `update_updated_at_column()` trigger on every table that has it.
@@ -357,10 +358,10 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
 - **Go files are LF** (`*.go text eol=lf` in `.gitattributes`): with `core.autocrlf=true` a CRLF checkout fails
   gofmt. Writing a file from Python on Windows emits CRLF — use `newline=''` or the editor tools.
 - **Go version = go.mod `toolchain` + the Dockerfile builder image + the Makefile `RACE_IMAGE`, bumped together**
-  (`go1.26.12` / `golang:1.26.12-alpine` / `golang:1.26.12`). `GOTOOLCHAIN=auto` makes the local `go` download and use the `toolchain` version for
+  (`go1.26.12` / `golang:1.26.12-alpine@sha256:…` / `golang:1.26.12@sha256:…`; the digest bumped with the tag, decision 0022 item 13). `GOTOOLCHAIN=auto` makes the local `go` download and use the `toolchain` version for
   this module only; `build.sh` doesn't pull, so the image is pinned rather than a floating `1.26` tag (which
   reuses whatever is cached on the host). Most `govulncheck` hits are stdlib, fixed only by a newer patch release.
-  **The runtime stage is pinned the same way** (`alpine:3.25.1`, decision 0022 item 9), never `latest`; bumped as its
+  **The runtime stage is pinned the same way** (`alpine:3.25.1@sha256:…`, decision 0022 items 9 and 13), never `latest`; bumped as its
   own piece when a new Alpine release is out. It runs `apk upgrade` under an `ARG VERSION`, so each new release
   number takes the packages fixed since the image was cut (a same-`VERSION` rebuild reuses the cached layer).
   trivy itself runs from `TRIVY_IMAGE` (tag + digest), gets the image as a tar, never the Docker socket (0002,
@@ -391,6 +392,10 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   no running release reads) — true for stop-start as well, since migrations run before the rebuild. `deploy.sh` finds
   containers by exact name (`name=^…$`: a plain filter also matches `_blue`). Tests: `internal/platform/deploy`
   (both scripts in a container with stub docker / curl / sudo / sleep).
+- **Every container has resource limits and every image a digest** (decision 0022 item 13): `mem_limit` =
+  `memswap_limit`, `cpus`, `pids_limit` on `x-app` (`APP_MEMORY_LIMIT` / `APP_CPUS`) and Redis (`--maxmemory` half of
+  its limit, `volatile-ttl`), `TestCompose_ResourceLimits_U`; each `FROM`, `RACE_IMAGE` and the test Postgres are
+  `tag@sha256:…`, bumped tag and digest together (`TestImages_PinnedByDigest_U`).
 - **The app and Redis containers are hardened** (decision 0022 item 10): `read_only`, `cap_drop: [ALL]`,
   `no-new-privileges` on `x-app` and Redis, an app healthcheck on `/healthz`, Redis pinned by digest
   (`testhelper.RedisImage` = the same pin, bumped together) and run as its `redis` user, its password never on a

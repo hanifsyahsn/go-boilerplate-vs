@@ -21,7 +21,7 @@ import (
 // fold tests (*_FoldedLikeTheLookup_I) need lower() to know Unicode 16
 // (glibc ≥ 2.41, trixie), which a floating tag rebuilt on another base could
 // drop. Bump it on purpose and re-run those tests.
-const postgresImage = "postgres:17.9-trixie"
+const postgresImage = "postgres:17.9-trixie@sha256:2a0d0fe14825b0939f78a8cad5cd4e6aa68bf94d0e5dd96e24b6d23af4315545"
 
 // SetupTestDB starts a migrated Postgres container; a failed start is retried
 // (startContainer — the packages of one `go test ./...` race for the Ryuk
