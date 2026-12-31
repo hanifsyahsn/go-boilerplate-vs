@@ -30,7 +30,8 @@ func TestService_Refresh_I(t *testing.T) {
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	maker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "client", "issuer")
+	maker, err := jwttoken.NewTokenMakerES256(key, &key.PublicKey, nil, "client", "issuer")
+	require.NoError(t, err)
 
 	minuteAgo := time.Now().Add(-time.Minute)
 	secondAgo := time.Now().Add(-time.Second)
@@ -214,7 +215,8 @@ func TestService_Refresh_RevokeInFlight_I(t *testing.T) {
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	maker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "client", "issuer")
+	maker, err := jwttoken.NewTokenMakerES256(key, &key.PublicKey, nil, "client", "issuer")
+	require.NoError(t, err)
 
 	testCases := []struct {
 		name string

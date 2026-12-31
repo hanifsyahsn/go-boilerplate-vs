@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -212,15 +213,10 @@ func main() {
 		logging.Fatal("register validators failed", "err", err)
 	}
 
-	privateKey, err := jwttoken.LoadECPrivateKey(conf.ECPrivateKeyPath)
+	tokenMaker, err := newTokenMaker(ctx, conf)
 	if err != nil {
-		logging.Fatal("load ec private key failed", "err", err)
+		logging.Fatal("load jwt keys failed", "err", err)
 	}
-	publicKey, err := jwttoken.LoadECPublicKey(conf.ECPublicKeyPath)
-	if err != nil {
-		logging.Fatal("load ec public key failed", "err", err)
-	}
-	tokenMaker := jwttoken.NewTokenMakerES256(privateKey, publicKey, conf.ClientID, conf.TokenIssuer)
 
 	cookies := authshared.CookieConfig{Secure: conf.CookieSecure, Domain: conf.CookieDomain}
 
@@ -357,6 +353,43 @@ func testAccountNotifier(environment string, alerts notifier.Notifier) notifier.
 		return nil
 	}
 	return alerts
+}
+
+// newTokenMaker loads the JWT keys (decision 0044): the signing pair and the
+// public keys of earlier signing keys (EC_PUBLIC_KEY_PATHS_PREVIOUS), and
+// logs at start the key ids it signs and verifies with — never a key. An
+// error names the file it is about.
+func newTokenMaker(ctx context.Context, conf config.Config) (jwttoken.M, error) {
+	privateKey, err := jwttoken.LoadECPrivateKey(conf.ECPrivateKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("EC_PRIVATE_KEY_PATH: %w", err)
+	}
+	publicKey, err := jwttoken.LoadECPublicKey(conf.ECPublicKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("EC_PUBLIC_KEY_PATH: %w", err)
+	}
+	previous := make([]*ecdsa.PublicKey, 0, len(conf.ECPublicKeyPathsPrevious))
+	previousIDs := make([]string, 0, len(conf.ECPublicKeyPathsPrevious))
+	for _, path := range conf.ECPublicKeyPathsPrevious {
+		key, err := jwttoken.LoadECPublicKey(path)
+		if err != nil {
+			return nil, fmt.Errorf("EC_PUBLIC_KEY_PATHS_PREVIOUS %q: %w", path, err)
+		}
+		id, err := jwttoken.KeyID(key)
+		if err != nil {
+			return nil, fmt.Errorf("EC_PUBLIC_KEY_PATHS_PREVIOUS %q: %w", path, err)
+		}
+		previous = append(previous, key)
+		previousIDs = append(previousIDs, id)
+	}
+
+	maker, err := jwttoken.NewTokenMakerES256(privateKey, publicKey, previous, conf.ClientID, conf.TokenIssuer)
+	if err != nil {
+		return nil, err
+	}
+	currentID, _ := jwttoken.KeyID(publicKey) // the maker just derived it without an error
+	slog.InfoContext(ctx, "jwt keys", "signing_kid", currentID, "previous_kids", previousIDs)
+	return maker, nil
 }
 
 // logTestAccounts warns at start how many login-OTP test accounts sign in with

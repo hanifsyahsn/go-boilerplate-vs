@@ -30,7 +30,9 @@ func newTestKey(t *testing.T) *ecdsa.PrivateKey {
 
 func newTestMaker(t *testing.T, key *ecdsa.PrivateKey, clientID, issuer string) *MakerES256 {
 	t.Helper()
-	return NewTokenMakerES256(key, &key.PublicKey, clientID, issuer).(*MakerES256)
+	m, err := NewTokenMakerES256(key, &key.PublicKey, nil, clientID, issuer)
+	require.NoError(t, err)
+	return m.(*MakerES256)
 }
 
 var testUser = internalshareddto.User{ID: 42, Name: "Jane", Email: "jane@example.com", Role: enum.RoleAdmin}
@@ -163,7 +165,7 @@ func TestMakerES256_Verify_Rejections_U(t *testing.T) {
 		{name: "expired", token: sign(expired), wantErrIs: jwt.ErrTokenExpired},
 		{name: "another audience", token: sign(otherAudience), wantErrIs: jwt.ErrTokenInvalidAudience},
 		{name: "another issuer", token: sign(otherIssuer), wantErrIs: jwt.ErrTokenInvalidIssuer},
-		{name: "signed by another key", token: sign(otherKey), wantErrIs: jwt.ErrTokenSignatureInvalid},
+		{name: "signed by another key: its kid names no key here", token: sign(otherKey), wantErrIs: ErrUnknownKeyID},
 		{name: "another algorithm", token: hs256, wantErrIs: jwt.ErrTokenSignatureInvalid},
 		{name: "alg none (no signature) is refused", token: unsigned, wantErrIs: jwt.ErrTokenSignatureInvalid},
 		{
@@ -232,10 +234,11 @@ func TestMakerES256_Verify_Rejections_U(t *testing.T) {
 
 func TestMakerES256_SignErrors_U(t *testing.T) {
 	// ES256 signs only with a P-256 key: a P-384 key (a wrong key file) must
-	// fail cleanly, not issue a token.
+	// fail cleanly, not issue a token. The constructor refuses one, so the
+	// maker is built by hand to reach the defensive branch.
 	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
-	maker := newTestMaker(t, p384, "client", "issuer")
+	maker := &MakerES256{privateKey: p384, publicKey: &p384.PublicKey, clientID: "client", issuer: "issuer", now: time.Now}
 
 	testCases := []struct {
 		name string

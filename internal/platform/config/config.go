@@ -41,6 +41,12 @@ type Config struct {
 	ClientID         string `mapstructure:"CLIENT_ID"`
 	ECPrivateKeyPath string `mapstructure:"EC_PRIVATE_KEY_PATH"`
 	ECPublicKeyPath  string `mapstructure:"EC_PUBLIC_KEY_PATH"`
+	// ECPublicKeyPathsPrevious (EC_PUBLIC_KEY_PATHS_PREVIOUS) are the public
+	// keys of earlier signing keys, comma separated: a token signed with one
+	// still verifies, so a planned rotation signs nobody out (decision 0044).
+	// Optional; empty after a leak, and once every token of an old key has
+	// expired (REFRESH_TOKEN_DURATION after the rotation).
+	ECPublicKeyPathsPrevious []string `mapstructure:"EC_PUBLIC_KEY_PATHS_PREVIOUS"`
 	// CookieSecure marks the auth cookies Secure (HTTPS only). Optional,
 	// defaults to true; set false for plain-HTTP local development.
 	CookieSecure bool `mapstructure:"COOKIE_SECURE"`
@@ -320,6 +326,7 @@ func LoadConfig(path string) (Config, error) {
 		ClientID:                 v.GetString("CLIENT_ID"),
 		ECPrivateKeyPath:         v.GetString("EC_PRIVATE_KEY_PATH"),
 		ECPublicKeyPath:          v.GetString("EC_PUBLIC_KEY_PATH"),
+		ECPublicKeyPathsPrevious: getListEnv(v, "EC_PUBLIC_KEY_PATHS_PREVIOUS"),
 		CookieSecure:             cookieSecure,
 		CookieDomain:             v.GetString("COOKIE_DOMAIN"),
 		LogFormat:                getStringEnv(v, "LOG_FORMAT", DefaultLogFormat),

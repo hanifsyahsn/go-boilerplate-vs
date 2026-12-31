@@ -24,7 +24,8 @@ func TestService_Logout_I(t *testing.T) {
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	maker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "client", "issuer")
+	maker, err := jwttoken.NewTokenMakerES256(key, &key.PublicKey, nil, "client", "issuer")
+	require.NoError(t, err)
 
 	testCases := []struct {
 		name string
@@ -80,7 +81,8 @@ func TestService_Logout_RefreshInFlight_I(t *testing.T) {
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	maker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "client", "issuer")
+	maker, err := jwttoken.NewTokenMakerES256(key, &key.PublicKey, nil, "client", "issuer")
+	require.NoError(t, err)
 
 	testCases := []struct {
 		name string

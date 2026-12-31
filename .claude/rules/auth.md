@@ -139,6 +139,13 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   empty (development only) turns the guard and CORS off with a startup warning. `newOriginSet` returns the set
   **and** whether it's on — never infer "off" from an empty set (`none` is on and empty).
 - Tokens carry `typ` (`access` / `refresh`); each verify rejects the other type.
+- **Every token carries a `kid` header** (decision 0044, `jwttoken.KeyID`: 16 hex characters of the SHA-256 of the
+  public key's DER): the current key signs; verify picks the key the `kid` names — the current one or one of
+  `EC_PUBLIC_KEY_PATHS_PREVIOUS` —, never tries keys in turn; an unknown or non-string `kid` → `jwttoken.ErrUnknownKeyID`
+  (a 401 like any bad token). A token **without** a `kid` (from before 0044) is checked against the current key only,
+  so the first rotation ends it. `NewTokenMakerES256` refuses a public key that isn't the private key's half, a
+  non-P-256 key, and a previous key that is the current one or listed twice. Tests: `TestMakerES256_KeyRotation_U`,
+  `TestNewTokenMakerES256_U`, `TestKeyID_U`, `TestNewTokenMaker_U` (main: the files, the startup log).
 - **Refresh tokens rotate** (migration 000004, table `refresh_tokens`, one row per refresh token keyed on its
   `jti`). Signing in (the verified login code, decision 0023) starts a *family* (one per login / device). `POST /api/auth/refresh` locks the presented token's
   row, issues a **new pair** (both cookies replaced, both tokens in `meta`), inserts the successor in the same

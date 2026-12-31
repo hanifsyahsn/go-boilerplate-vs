@@ -73,7 +73,8 @@ func newIntegrationRouter(t *testing.T, db *sql.DB) (*gin.Engine, *mailer.Fake, 
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	tokenMaker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "test-client", "test-issuer")
+	tokenMaker, err := jwttoken.NewTokenMakerES256(key, &key.PublicKey, nil, "test-client", "test-issuer")
+	require.NoError(t, err)
 
 	const accessTTL, refreshTTL, untrustedTTL = 15 * time.Minute, 24 * time.Hour, 24 * time.Hour
 	// testLimit keeps the rate limits out of the way: these flows log in many

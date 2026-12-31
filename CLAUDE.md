@@ -278,6 +278,9 @@ cap, `middleware.MaxBody`, over it a JSON:API 413 — decision 0031; a route tha
 `METRICS_ADDRESS` (optional, `host:port`, `:9091` in the container; empty = no `/metrics`; never `SERVER_ADDRESS`'s
 port — decision 0038; compose publishes `METRICS_PORT` on `127.0.0.1:${LOCAL_METRICS_ADDRESS}`, the slots on
 `LOCAL_METRICS_ADDRESS_BLUE` / `_GREEN`).
+`EC_PUBLIC_KEY_PATHS_PREVIOUS` (optional, comma-separated paths, default none: the public keys of earlier signing
+keys, whose tokens still verify — decision 0044; the maker refuses a public key that isn't the private key's half,
+a key that isn't P-256 and a key listed twice or equal to the current one; `main` logs the `kid`s at start).
 `REDIS_URL` (optional, `redis://` / `rediss://`, checked with `redis.ParseURL` without echoing it: the rate limits
 in Redis, see *Gotchas*). `LOGIN_OTP_TEST_ACCOUNTS` (optional, `email:code,…`: every email an ASCII address under `.test` — `testaccount.CheckEmail`,
 hardcoded —, codes 6 digits, emails unique; errors never echo a code; decision 0023). `API_KEYS` (optional, `name:key,…`, keys ≥ 32 bytes, names ≤ 100 characters, names and keys unique; errors never

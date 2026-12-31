@@ -51,6 +51,7 @@ func TestLoadConfig_Env_U(t *testing.T) {
 				require.Empty(t, c.TrustedProxies, "no proxy trusted by default")
 				require.Equal(t, []string{"https://app.example.com"}, c.AllowedOrigins)
 				require.Empty(t, c.APIKeys, "no API key by default")
+				require.Empty(t, c.ECPublicKeyPathsPrevious, "no previous JWT key by default")
 				require.Equal(t, 587, c.SMTPPort, "SMTP submission port by default")
 				require.Equal(t, "https://app.example.com", c.AppBaseURL)
 				require.Equal(t, 17520*time.Hour, c.ActivityLogRetention, "the activity log is kept 2 years by default")
@@ -320,6 +321,12 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			override: map[string]string{"ALLOWED_ORIGINS": "https://app.example.com,Capacitor://Localhost,ionic://localhost/"},
 			wantCheck: func(t *testing.T, c Config) {
 				require.Equal(t, []string{"https://app.example.com", "capacitor://localhost", "ionic://localhost"}, c.AllowedOrigins)
+			},
+		},
+		{name: "previous JWT public keys are a trimmed comma-separated list, in order",
+			override: map[string]string{"EC_PUBLIC_KEY_PATHS_PREVIOUS": " keys/2025.pem , ,keys/2024.pem"},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Equal(t, []string{"keys/2025.pem", "keys/2024.pem"}, c.ECPublicKeyPathsPrevious)
 			},
 		},
 		{name: "a browser-internal scheme is refused (file:// pages send Origin null)", override: map[string]string{"ALLOWED_ORIGINS": "file://localhost"},

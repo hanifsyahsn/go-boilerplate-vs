@@ -50,7 +50,8 @@ func TestService_Verify_I(t *testing.T) {
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	maker := jwttoken.NewTokenMakerES256(key, &key.PublicKey, "client", "issuer")
+	maker, err := jwttoken.NewTokenMakerES256(key, &key.PublicKey, nil, "client", "issuer")
+	require.NoError(t, err)
 	const untrustedTTL = 30 * time.Minute
 	newService := func(failures ratelimit.Limiter) S {
 		return NewService(NewStore(testDB), maker, time.Minute, time.Hour, untrustedTTL, failures, testaccount.Accounts{}, nil)

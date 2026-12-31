@@ -2,7 +2,10 @@ package jwttoken
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -17,24 +20,99 @@ import (
 	internalshareddto "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/dto"
 )
 
+// KeyIDHeader is the JWT header naming the key a token was signed with
+// (decision 0044).
+const KeyIDHeader = "kid"
+
+// ErrUnknownKeyID is a token whose kid names none of the keys this maker
+// verifies with: a key dropped after a rotation, or a forged header.
+var ErrUnknownKeyID = errors.New("token signed with an unknown key")
+
 type MakerES256 struct {
 	privateKey *ecdsa.PrivateKey
 	publicKey  *ecdsa.PublicKey
-	clientID   string
-	issuer     string
-	now        func() time.Time
+	keyID      string
+	// keys are the keys a token's kid may name: the current one and the
+	// previous ones (decision 0044).
+	keys     map[string]*ecdsa.PublicKey
+	clientID string
+	issuer   string
+	now      func() time.Time
 }
 
-// NewTokenMakerES256 builds the token maker. clientID becomes the `aud`
-// claim and issuer the `iss` claim; both are checked on verify.
-func NewTokenMakerES256(privateKey *ecdsa.PrivateKey, publicKey *ecdsa.PublicKey, clientID, issuer string) M {
+// NewTokenMakerES256 builds the token maker (decision 0044). privateKey signs
+// every new token and puts its key id in the kid header; publicKey must be
+// its public half. previous are the public keys of earlier signing keys: a
+// token whose kid names one of them still verifies, so a planned rotation
+// signs nobody out; a leak rotates with none. A token without a kid (issued
+// before key ids) is checked against the current key only, so the first
+// rotation ends those. clientID becomes the `aud` claim and issuer the `iss`
+// claim; both are checked on verify. Every key must be P-256 (ES256), and no
+// two may be the same key.
+func NewTokenMakerES256(privateKey *ecdsa.PrivateKey, publicKey *ecdsa.PublicKey, previous []*ecdsa.PublicKey, clientID, issuer string) (M, error) {
+	if privateKey == nil || publicKey == nil {
+		return nil, errors.New("jwt keys: the private and the public key are both required")
+	}
+	if privateKey.Curve != elliptic.P256() {
+		return nil, errors.New("jwt keys: the private key is not a P-256 key (ES256)")
+	}
+	if !publicKey.Equal(&privateKey.PublicKey) {
+		return nil, errors.New("jwt keys: the public key is not the private key's public half")
+	}
+	keyID, err := KeyID(publicKey)
+	if err != nil {
+		// defensive: publicKey is the P-256 private key's public half
+		return nil, fmt.Errorf("jwt keys: current public key: %w", err)
+	}
+
+	keys := map[string]*ecdsa.PublicKey{keyID: publicKey}
+	for i, key := range previous {
+		id, err := KeyID(key)
+		if err != nil {
+			return nil, fmt.Errorf("jwt keys: previous public key %d: %w", i+1, err)
+		}
+		if _, dup := keys[id]; dup {
+			return nil, fmt.Errorf("jwt keys: previous public key %d (%s) is the current key or listed twice", i+1, id)
+		}
+		keys[id] = key
+	}
+
 	return &MakerES256{
 		privateKey: privateKey,
 		publicKey:  publicKey,
+		keyID:      keyID,
+		keys:       keys,
 		clientID:   clientID,
 		issuer:     issuer,
 		now:        time.Now,
+	}, nil
+}
+
+// KeyID is a public key's id in a token's kid header (decision 0044): the
+// first 16 hex characters of the SHA-256 of its DER (PKIX) encoding, so it
+// follows from the key itself and needs no configuration. The key must be
+// P-256.
+func KeyID(key *ecdsa.PublicKey) (string, error) {
+	if key == nil {
+		return "", errors.New("no key")
 	}
+	if key.Curve != elliptic.P256() {
+		return "", errors.New("not a P-256 key (ES256)")
+	}
+	der, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		// defensive: a P-256 public key always marshals
+		return "", err
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:])[:16], nil
+}
+
+// sign signs claims with the current key, its id in the kid header.
+func (maker *MakerES256) sign(claims jwt.MapClaims) (string, error) {
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+	token.Header[KeyIDHeader] = maker.keyID
+	return token.SignedString(maker.privateKey)
 }
 
 func (maker *MakerES256) CreateToken(user internalshareddto.User, sessionID uuid.UUID, accessTokenDuration, refreshTokenDuration time.Duration) (Pair, error) {
@@ -55,10 +133,10 @@ func (maker *MakerES256) CreateToken(user internalshareddto.User, sessionID uuid
 		platformconstant.IssuedAtKey:       now.Unix(),
 		platformconstant.JSONWebTokenIDKey: refreshID.String(),
 	}
-	refreshToken, err := jwt.NewWithClaims(jwt.SigningMethodES256, refreshClaims).SignedString(maker.privateKey)
+	refreshToken, err := maker.sign(refreshClaims)
 	if err != nil {
-		// defensive: the same key just signed the access token, so a key that
-		// isn't P-256 already failed above
+		// defensive: the constructor refuses a key that isn't P-256, and the
+		// same key just signed the access token
 		return Pair{}, fmt.Errorf("sign refresh token: %w", err)
 	}
 
@@ -88,10 +166,10 @@ func (maker *MakerES256) GenerateAccessToken(user internalshareddto.User, sessio
 		platformconstant.SessionIDKey:      sessionID.String(),
 	}
 
-	token, err := jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString(maker.privateKey)
+	token, err := maker.sign(claims)
 	if err != nil {
-		// a key that isn't P-256 (a wrong key file); a nil key would panic in
-		// the library, but main stops when the key doesn't load
+		// defensive: the constructor refuses a nil key or one that isn't
+		// P-256 (a wrong key file)
 		return "", time.Time{}, fmt.Errorf("sign access token: %w", err)
 	}
 	return token, exp, nil
@@ -105,12 +183,13 @@ func (maker *MakerES256) VerifyRefreshToken(tokenString string) (jwt.MapClaims, 
 	return maker.verify(tokenString, platformconstant.TokenTypeRefresh)
 }
 
-// verify checks the signature (ES256 only), exp / iat, iss, aud, and that the
-// token is of the wanted type and carries a sub and a jti.
+// verify checks the signature (ES256 only) with the key the kid names, exp /
+// iat, iss, aud, and that the token is of the wanted type and carries a sub
+// and a jti.
 func (maker *MakerES256) verify(tokenString, wantType string) (jwt.MapClaims, error) {
 	token, err := jwt.Parse(
 		tokenString,
-		func(token *jwt.Token) (any, error) { return maker.publicKey, nil },
+		maker.verifyingKey,
 		jwt.WithValidMethods([]string{jwt.SigningMethodES256.Alg()}),
 		jwt.WithIssuer(maker.issuer),
 		jwt.WithAudience(maker.clientID),
@@ -139,6 +218,24 @@ func (maker *MakerES256) verify(tokenString, wantType string) (jwt.MapClaims, er
 	}
 
 	return claims, nil
+}
+
+// verifyingKey picks the key that checks a token's signature (decision 0044):
+// the one its kid names, never a try of every key. A token without a kid was
+// issued before key ids, with the key that was current then: it is checked
+// against the current key alone, so it verifies only until the first
+// rotation. A kid that isn't a string, or names no key here, is refused.
+func (maker *MakerES256) verifyingKey(token *jwt.Token) (any, error) {
+	raw, ok := token.Header[KeyIDHeader]
+	if !ok {
+		return maker.publicKey, nil
+	}
+	kid, _ := raw.(string)
+	key, found := maker.keys[kid]
+	if !found {
+		return nil, ErrUnknownKeyID
+	}
+	return key, nil
 }
 
 // SubjectID reads the `sub` claim as a user id. JSON numbers decode as

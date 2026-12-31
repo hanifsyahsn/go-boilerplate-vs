@@ -3,9 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -13,19 +18,24 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/features/securityalert"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/config"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/metrics"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/server"
+	internalshareddto "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/dto"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -489,6 +499,114 @@ func TestShutdownBudget_U(t *testing.T) {
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, time.Duration(seconds)*time.Second, need,
 				"server drain %s + background %s + exit %s", server.ShutdownTimeout, backgroundStopTimeout, exitMargin)
+		})
+	}
+}
+
+var testDTOUser = internalshareddto.User{ID: 1, Name: "Jane", Email: "jane@example.com", Role: enum.RoleUser}
+
+// writeKeyPair writes a fresh P-256 pair as PEM files into dir and returns
+// their paths and the public key's id.
+func writeKeyPair(t *testing.T, dir, name string) (privatePath, publicPath, kid string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	privDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	privatePath = filepath.Join(dir, name+"-private.pem")
+	publicPath = filepath.Join(dir, name+"-public.pem")
+	require.NoError(t, os.WriteFile(privatePath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privDER}), 0o600))
+	require.NoError(t, os.WriteFile(publicPath, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}), 0o600))
+	kid, err = jwttoken.KeyID(&key.PublicKey)
+	require.NoError(t, err)
+	return privatePath, publicPath, kid
+}
+
+func TestNewTokenMaker_U(t *testing.T) {
+	dir := t.TempDir()
+	curPriv, curPub, curID := writeKeyPair(t, dir, "current")
+	_, old1Pub, old1ID := writeKeyPair(t, dir, "old1")
+	old2Priv, old2Pub, old2ID := writeKeyPair(t, dir, "old2")
+	missing := filepath.Join(dir, "missing.pem")
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	p384DER, err := x509.MarshalPKIXPublicKey(&p384.PublicKey)
+	require.NoError(t, err)
+	p384Pub := filepath.Join(dir, "p384-public.pem")
+	require.NoError(t, os.WriteFile(p384Pub, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: p384DER}), 0o600))
+
+	testCases := []struct {
+		name         string
+		private      string
+		public       string
+		previous     []string
+		wantErr      string
+		wantPrevious []any
+	}{
+		{name: "the pair alone: the signing kid logged, no previous kid", private: curPriv, public: curPub, wantPrevious: []any{}},
+		{name: "previous keys: their kids logged in the listed order", private: curPriv, public: curPub,
+			previous: []string{old2Pub, old1Pub}, wantPrevious: []any{old2ID, old1ID}},
+		{name: "an unreadable private key names EC_PRIVATE_KEY_PATH", private: missing, public: curPub, wantErr: "EC_PRIVATE_KEY_PATH"},
+		{name: "an unreadable public key names EC_PUBLIC_KEY_PATH", private: curPriv, public: missing, wantErr: "EC_PUBLIC_KEY_PATH"},
+		{name: "an unreadable previous key names its path", private: curPriv, public: curPub,
+			previous: []string{old1Pub, missing}, wantErr: "EC_PUBLIC_KEY_PATHS_PREVIOUS " + strconv.Quote(missing)},
+		{name: "a previous key that isn't P-256 names its path", private: curPriv, public: curPub,
+			previous: []string{p384Pub}, wantErr: "EC_PUBLIC_KEY_PATHS_PREVIOUS " + strconv.Quote(p384Pub) + ": not a P-256 key"},
+		{name: "a previous path holding a private key is refused", private: curPriv, public: curPub,
+			previous: []string{old2Priv}, wantErr: "EC_PUBLIC_KEY_PATHS_PREVIOUS"},
+		{name: "the current public key listed as previous is refused", private: curPriv, public: curPub,
+			previous: []string{curPub}, wantErr: "is the current key or listed twice"},
+		{name: "a public key of another pair is refused", private: curPriv, public: old1Pub, wantErr: "not the private key's public half"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			l, err := logging.New(&buf, logging.FormatJSON, "debug")
+			require.NoError(t, err)
+			prev := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prev)
+
+			conf := config.Config{ECPrivateKeyPath: tc.private, ECPublicKeyPath: tc.public, ECPublicKeyPathsPrevious: tc.previous,
+				ClientID: "client", TokenIssuer: "issuer"}
+			maker, err := newTokenMaker(context.Background(), conf)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Nil(t, maker)
+				require.Empty(t, buf.String(), "nothing logged for keys that didn't load")
+				return
+			}
+			require.NoError(t, err)
+
+			var rec map[string]any
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &rec), "exactly one JSON record: %s", buf.String())
+			require.Equal(t, "INFO", rec["level"])
+			require.Equal(t, "jwt keys", rec["msg"])
+			require.Equal(t, curID, rec["signing_kid"])
+			require.Equal(t, tc.wantPrevious, rec["previous_kids"])
+			require.NotContains(t, buf.String(), "PRIVATE KEY", "never a key in the log")
+
+			// The maker signs with the current key and verifies what it signs.
+			token, _, err := maker.GenerateAccessToken(testDTOUser, uuid.New(), time.Minute)
+			require.NoError(t, err)
+			_, err = maker.VerifyAccessToken(token)
+			require.NoError(t, err)
+
+			// A token signed with a key loaded from EC_PUBLIC_KEY_PATHS_PREVIOUS verifies: the files reach the maker.
+			old2, err := jwttoken.LoadECPrivateKey(old2Priv)
+			require.NoError(t, err)
+			oldMaker, err := jwttoken.NewTokenMakerES256(old2, &old2.PublicKey, nil, "client", "issuer")
+			require.NoError(t, err)
+			oldToken, _, err := oldMaker.GenerateAccessToken(testDTOUser, uuid.New(), time.Minute)
+			require.NoError(t, err)
+			_, err = maker.VerifyAccessToken(oldToken)
+			if slices.Contains(tc.previous, old2Pub) {
+				require.NoError(t, err, "a previous key's token verifies")
+			} else {
+				require.ErrorIs(t, err, jwttoken.ErrUnknownKeyID, "a key that isn't listed doesn't")
+			}
 		})
 	}
 }
