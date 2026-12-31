@@ -126,7 +126,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   challenges **first** (`EndUserLoginChallenges`, before their `users` write), and any new path touching both does too. Tests: `TestService_Verify_U`,
   `TestService_Verify_GiveBack_U`, `TestService_Verify_I` (incl. the right code twice at once → one session),
   `TestHandler_Verify_U`. In cookie mode it sets `app-access-token` (path `/`) and
-  `app-refresh-token` (path `/api/auth`) HttpOnly, SameSite=Lax cookies (`COOKIE_SECURE`, `COOKIE_DOMAIN`). **Both cookies expire
+  `app-refresh-token` (path `/api/auth`) HttpOnly, SameSite=Lax cookies (`COOKIE_SECURE`, `false` refused outside development; `COOKIE_DOMAIN`). **Both cookies expire
   with the refresh token** (`authshared.SetTokenCookies`, decision 0020): the access JWT still expires on its
   own, but an SSR server (no refresh cookie, it's scoped to `/api/auth`) can tell an expired user (cookie, 401
   `unauthorized`) from a guest (no cookie). The refresh handler clears both cookies on `session_expired` /
@@ -287,11 +287,14 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
 Added 2026-11-09 as the boilerplate's base security.
 
 - **Client IP = `c.ClientIP()`, never a header read by hand.** `server.NewRouter` calls
-  `r.SetTrustedProxies(Security.TrustedProxies)` (`TRUSTED_PROXIES`); empty passes `nil` = trust no proxy, so the
+  `r.SetTrustedProxies(Security.TrustedProxies)` (`TRUSTED_PROXIES`); empty or `none` alone
+  (`platformconstant.NoTrustedProxies`) passes `nil` = trust no proxy, so the
   IP is the connection's address and a forged `X-Forwarded-For` changes nothing. gin's default (no call) trusts
   **every** peer — that's what let a client pick its own IP. Behind nginx / a load balancer, list its IP or CIDR,
-  else every client shares the proxy's IP. Each entry is validated in `Config.Validate()` (IP or CIDR) and again
-  by gin; `NewRouter` / `NewServer` return the error and `main` stops.
+  else every client shares the proxy's IP. **Required unless `ENVIRONMENT=development`** (decision 0021, amended
+  2026-12-31): a production that forgot it would put every client in the proxy's bucket with nothing in the log;
+  `none` is the explicit "no proxy". Each entry is validated in `Config.Validate()` (IP or CIDR; `none` alone) and
+  again by gin; `NewRouter` / `NewServer` return the error and `main` stops.
 - **`internal/platform/ratelimit.Limiter`** (decision 0003): a **token bucket** per key behind an interface —
   `Take` (take a token if there is one, **atomically**), `Reset` (refill) and `Return` (give **one** token
   back, never past Burst); each takes a ctx and can return an error (a shared store that's down); `Take` answers

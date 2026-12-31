@@ -124,7 +124,9 @@ Docker image). The runtime image is pinned to an exact Alpine release (decision 
 Every published port (Redis, the app, the shared Postgres) binds `127.0.0.1` only (decision 0022 item 8): only the reverse
 proxy is public, nginx on the host proxies to `127.0.0.1:${LOCAL_ADDRESS}`, and people reach the database through an
 SSH tunnel. Behind it, set `TRUSTED_PROXIES` to the Docker gateway address the proxy's requests arrive from (the
-`client_ip` in the access log; that address only, not its network's subnet), or every client shares one IP.
+`client_ip` in the access log; that address only, not its network's subnet), or every client shares one IP. Outside
+`ENVIRONMENT=development` the API doesn't start without it (`none` when clients connect directly, no proxy in front),
+nor with `COOKIE_SECURE=false` (decision 0021, amended 2026-12-31).
 
 ### Rotating the JWT keys (decision 0044)
 

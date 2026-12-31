@@ -255,10 +255,13 @@ Rules:
 ### Config
 
 `config.LoadConfig(".")` reads `.env` (optional) then OS env; `Validate()` requires every field except the
-optional `REFRESH_TOKEN_DURATION` (default `168h`), `UNTRUSTED_SESSION_DURATION` (default `168h`), `COOKIE_SECURE` (default `true`), `COOKIE_DOMAIN`,
+optional `REFRESH_TOKEN_DURATION` (default `168h`), `UNTRUSTED_SESSION_DURATION` (default `168h`), `COOKIE_SECURE` (default `true`;
+`false` refused unless `ENVIRONMENT=development`, decision 0021 amended 2026-12-31), `COOKIE_DOMAIN`,
 `LOG_FORMAT` (default `text`; `json` in production), `LOG_LEVEL` (default `info`) — those two must still
-be values `logging.Check` accepts — and `TRUSTED_PROXIES` (comma-separated IPs / CIDRs, default none; each entry
-is checked, see *Rate limits and the client IP*) and `ALLOWED_ORIGINS` (comma-separated `scheme://host[:port]`,
+be values `logging.Check` accepts — and `TRUSTED_PROXIES` (comma-separated IPs / CIDRs; each entry
+is checked, see *Rate limits and the client IP*; **required unless `ENVIRONMENT=development`**, `none` alone
+(`platformconstant.NoTrustedProxies`) = clients connect directly, no proxy trusted — decision 0021 amended
+2026-12-31) and `ALLOWED_ORIGINS` (comma-separated `scheme://host[:port]`,
 scheme http / https or a hybrid app's `capacitor` / `ionic` (`config.originSchemes`); checked in `Validate`, stored normalised — lowercase, no trailing `/`; one list for CORS and the
 origin guard). **`ALLOWED_ORIGINS` is required unless `ENVIRONMENT=development`** (decision 0021): `none` alone
 (`platformconstant.NoBrowserOrigins`) = a service without browser callers, both stay on with no origin allowed;

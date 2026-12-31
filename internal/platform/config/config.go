@@ -48,7 +48,8 @@ type Config struct {
 	// expired (REFRESH_TOKEN_DURATION after the rotation).
 	ECPublicKeyPathsPrevious []string `mapstructure:"EC_PUBLIC_KEY_PATHS_PREVIOUS"`
 	// CookieSecure marks the auth cookies Secure (HTTPS only). Optional,
-	// defaults to true; set false for plain-HTTP local development.
+	// defaults to true; false (plain-HTTP local development) is refused
+	// outside development (decision 0021, amended 2026-12-31).
 	CookieSecure bool `mapstructure:"COOKIE_SECURE"`
 	// CookieDomain is the auth cookies' Domain attribute. Optional — empty
 	// means a host-only cookie.
@@ -60,9 +61,12 @@ type Config struct {
 	LogLevel string `mapstructure:"LOG_LEVEL"`
 	// TrustedProxies are the reverse proxies (IPs or CIDRs) whose
 	// X-Forwarded-For / X-Real-IP gin believes when it works out the client's
-	// IP (the per-IP rate limit, the access log). Optional, comma separated;
-	// empty trusts no proxy, so the client IP is the connection's address.
-	// Behind a proxy, list it — otherwise every client shares its IP.
+	// IP (the per-IP rate limit, the access log). Comma separated; required
+	// outside development (decision 0021, amended 2026-12-31): the proxy's
+	// address, or "none" alone (stored as platformconstant.NoTrustedProxies)
+	// when clients connect directly. Empty (development only) and none both
+	// trust no proxy, so the client IP is the connection's address. Behind a
+	// proxy, list it — otherwise every client shares its IP.
 	TrustedProxies []string `mapstructure:"TRUSTED_PROXIES"`
 	// AllowedOrigins (ALLOWED_ORIGINS) are the browser origins allowed to call
 	// the API with credentials: one list for CORS and the origin guard.
@@ -353,6 +357,11 @@ func LoadConfig(path string) (Config, error) {
 	if err = config.Validate(); err != nil {
 		return Config{}, err
 	}
+	for i, proxy := range config.TrustedProxies {
+		if platformconstant.IsNoTrustedProxies(proxy) {
+			config.TrustedProxies[i] = platformconstant.NoTrustedProxies
+		}
+	}
 	for i, origin := range config.AllowedOrigins {
 		if platformconstant.IsNoBrowserOrigins(origin) {
 			config.AllowedOrigins[i] = platformconstant.NoBrowserOrigins
@@ -445,13 +454,15 @@ func getBoolEnv(v *viper.Viper, key string, defaultVal bool) (bool, error) {
 }
 
 // Validate enforces every required field. Optional knobs
-// (REFRESH_TOKEN_DURATION, UNTRUSTED_SESSION_DURATION, COOKIE_*, LOG_*, TRUSTED_PROXIES)
-// get their defaults in LoadConfig, which also normalises ALLOWED_ORIGINS after
-// this check. ALLOWED_ORIGINS is required outside development (decision 0021):
-// the front end's origins, or "none" alone for a service without browser
-// callers;
+// (REFRESH_TOKEN_DURATION, UNTRUSTED_SESSION_DURATION, COOKIE_*, LOG_*)
+// get their defaults in LoadConfig, which also normalises ALLOWED_ORIGINS and
+// TRUSTED_PROXIES after this check. Outside development (decision 0021,
+// amended 2026-12-31) ALLOWED_ORIGINS is required (the front end's origins, or
+// "none" alone for a service without browser callers), TRUSTED_PROXIES too
+// (the reverse proxy's address, or "none" alone when clients connect
+// directly), and COOKIE_SECURE=false is refused;
 // LOG_FORMAT / LOG_LEVEL must still be values logging accepts, and each
-// TRUSTED_PROXIES entry an IP or a CIDR.
+// TRUSTED_PROXIES entry but none an IP or a CIDR.
 func (c Config) Validate() error {
 	required := []struct {
 		key   string
@@ -483,10 +494,10 @@ func (c Config) Validate() error {
 	if err := logging.Check(c.LogFormat, c.LogLevel); err != nil {
 		errs = append(errs, fmt.Errorf("LOG_FORMAT / LOG_LEVEL: %w", err))
 	}
-	for _, proxy := range c.TrustedProxies {
-		if !validProxy(proxy) {
-			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP or a CIDR", proxy))
-		}
+	errs = append(errs, c.checkTrustedProxies()...)
+	if !c.CookieSecure && c.Environment != EnvironmentDevelopment {
+		errs = append(errs, errors.New("config: COOKIE_SECURE=false is refused outside development: the session "+
+			"cookies would also be sent over plain HTTP, where anyone on the network can read them"))
 	}
 	if c.AppBaseURL != "" && !validBaseURL(c.AppBaseURL) {
 		errs = append(errs, fmt.Errorf("config: APP_BASE_URL %q is not an http(s) URL without a trailing / (https://app.example.com)", c.AppBaseURL))
@@ -555,6 +566,40 @@ func (c Config) checkSecurityAlerts() []error {
 			errs = append(errs, fmt.Errorf("config: %s window %s must be between %s and %s", k.key, t.Window,
 				MinSecurityAlertWindow, MaxSecurityAlertWindow))
 		}
+	}
+	return errs
+}
+
+// checkTrustedProxies: required outside development (empty there would let a
+// production behind a proxy forget it, so every client shares the proxy's IP
+// and one bucket of every per-IP limit, with nothing in the log); "none" stands
+// alone; every other entry is an IP or a CIDR.
+func (c Config) checkTrustedProxies() []error {
+	if len(c.TrustedProxies) == 0 {
+		if c.Environment == EnvironmentDevelopment {
+			return nil
+		}
+		return []error{errors.New("config: TRUSTED_PROXIES is required outside development: the reverse proxy's " +
+			"address the requests arrive from (the client_ip of the access log behind it), or none when clients " +
+			"connect directly")}
+	}
+	var errs []error
+	nones, proxies := 0, 0
+	for _, proxy := range c.TrustedProxies {
+		if platformconstant.IsNoTrustedProxies(proxy) {
+			nones++
+			continue
+		}
+		proxies++
+		if !validProxy(proxy) {
+			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP or a CIDR", proxy))
+		}
+	}
+	switch {
+	case nones > 0 && proxies > 0:
+		errs = append(errs, errors.New("config: TRUSTED_PROXIES none can't be combined with proxies"))
+	case nones > 1:
+		errs = append(errs, errors.New("config: TRUSTED_PROXIES none is listed more than once: write it once"))
 	}
 	return errs
 }

@@ -176,7 +176,7 @@ Ids in **responses are strings** (`"id": "42"`) while `sub` is a number — comp
 | Refresh token (ES256 JWT, rotating) | cookie `app-refresh-token` (path `/api/auth`), **or** `meta.refresh_token` in the body | `REFRESH_TOKEN_DURATION` **from its own issue** (default 7 days); on an untrusted device never past the session's end |
 
 Both cookies are **HttpOnly**, `SameSite=Lax`, `Secure` unless `COOKIE_SECURE=false` (plain-HTTP
-dev), scoped to `COOKIE_DOMAIN` when set. A browser client never reads them: it calls the API with
+dev; the API refuses it outside development), scoped to `COOKIE_DOMAIN` when set. A browser client never reads them: it calls the API with
 `credentials: "include"`.
 
 **Cookies or body, never both.** A token pair comes back one way only, so a script in a page can never read a

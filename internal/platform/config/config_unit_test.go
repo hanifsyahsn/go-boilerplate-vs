@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	platformconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/constant"
 )
 
 var validEnv = map[string]string{
@@ -25,6 +27,8 @@ var validEnv = map[string]string{
 	"SMTP_HOST":              "smtp.example.com",
 	"SMTP_FROM":              "App <no-reply@example.com>",
 	"ALLOWED_ORIGINS":        "https://app.example.com",
+	"TRUSTED_PROXIES":        "172.18.0.1",
+	"COOKIE_SECURE":          "",
 }
 
 func TestLoadConfig_Env_U(t *testing.T) {
@@ -48,7 +52,7 @@ func TestLoadConfig_Env_U(t *testing.T) {
 				require.Empty(t, c.CookieDomain)
 				require.Equal(t, "text", c.LogFormat)
 				require.Equal(t, "info", c.LogLevel)
-				require.Empty(t, c.TrustedProxies, "no proxy trusted by default")
+				require.Equal(t, []string{"172.18.0.1"}, c.TrustedProxies)
 				require.Equal(t, []string{"https://app.example.com"}, c.AllowedOrigins)
 				require.Empty(t, c.APIKeys, "no API key by default")
 				require.Empty(t, c.ECPublicKeyPathsPrevious, "no previous JWT key by default")
@@ -350,6 +354,54 @@ func TestLoadConfig_Env_U(t *testing.T) {
 				require.Equal(t, []string{"10.0.0.1", "192.168.0.0/16", "2001:db8::1"}, c.TrustedProxies)
 			},
 		},
+		{name: "outside development TRUSTED_PROXIES is required: empty refuses to start and the error says how to fix it (decision 0021, amended 2026-12-31)",
+			override: map[string]string{"TRUSTED_PROXIES": " , "},
+			wantExactErr: "config: TRUSTED_PROXIES is required outside development: the reverse proxy's address the requests " +
+				"arrive from (the client_ip of the access log behind it), or none when clients connect directly"},
+		{name: "staging counts as outside development for TRUSTED_PROXIES", override: map[string]string{"ENVIRONMENT": "staging", "TRUSTED_PROXIES": ""},
+			wantErr: "TRUSTED_PROXIES is required outside development"},
+		{
+			name:     "in development TRUSTED_PROXIES may stay empty: no proxy trusted",
+			override: map[string]string{"ENVIRONMENT": "development", "TRUSTED_PROXIES": ""},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Empty(t, c.TrustedProxies)
+			},
+		},
+		{
+			name:     "TRUSTED_PROXIES=none (any case, trimmed) is accepted outside development and stored as none",
+			override: map[string]string{"TRUSTED_PROXIES": " None "},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Equal(t, []string{platformconstant.NoTrustedProxies}, c.TrustedProxies)
+			},
+		},
+		{name: "TRUSTED_PROXIES none next to a proxy is refused", override: map[string]string{"TRUSTED_PROXIES": "none,10.0.0.1"},
+			wantExactErr: "config: TRUSTED_PROXIES none can't be combined with proxies"},
+		{name: "TRUSTED_PROXIES none twice is refused", override: map[string]string{"TRUSTED_PROXIES": "none,NONE"},
+			wantExactErr: "config: TRUSTED_PROXIES none is listed more than once: write it once"},
+		{name: "TRUSTED_PROXIES none after a proxy is refused too", override: map[string]string{"TRUSTED_PROXIES": "10.0.0.1,NONE"},
+			wantExactErr: "config: TRUSTED_PROXIES none can't be combined with proxies"},
+		{name: "TRUSTED_PROXIES none twice around a proxy gives one error, the mix", override: map[string]string{"TRUSTED_PROXIES": "none,10.0.0.1,none"},
+			wantExactErr: "config: TRUSTED_PROXIES none can't be combined with proxies"},
+		{
+			name:     "TRUSTED_PROXIES=none is accepted in development too",
+			override: map[string]string{"ENVIRONMENT": "development", "TRUSTED_PROXIES": "none"},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Equal(t, []string{platformconstant.NoTrustedProxies}, c.TrustedProxies)
+			},
+		},
+		{name: "outside development COOKIE_SECURE=false is refused: the session cookies would go over plain HTTP (decision 0021, amended 2026-12-31)",
+			override: map[string]string{"COOKIE_SECURE": "false"},
+			wantExactErr: "config: COOKIE_SECURE=false is refused outside development: the session cookies would also " +
+				"be sent over plain HTTP, where anyone on the network can read them"},
+		{name: "staging counts as outside development for COOKIE_SECURE", override: map[string]string{"ENVIRONMENT": "staging", "COOKIE_SECURE": "0"},
+			wantErr: "COOKIE_SECURE=false is refused outside development"},
+		{
+			name:     "outside development COOKIE_SECURE=true is accepted",
+			override: map[string]string{"COOKIE_SECURE": "true"},
+			wantCheck: func(t *testing.T, c Config) {
+				require.True(t, c.CookieSecure)
+			},
+		},
 		{name: "a trusted proxy that is neither an IP nor a CIDR", override: map[string]string{"TRUSTED_PROXIES": "10.0.0.1,proxy.local"},
 			wantErr: `TRUSTED_PROXIES: "proxy.local" is not an IP or a CIDR`},
 		{name: "a trusted proxy CIDR with a bad mask", override: map[string]string{"TRUSTED_PROXIES": "10.0.0.0/33"},
@@ -386,8 +438,8 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			},
 		},
 		{
-			name:     "optional cookie knobs read",
-			override: map[string]string{"COOKIE_SECURE": "false", "COOKIE_DOMAIN": "example.com"},
+			name:     "optional cookie knobs read (Secure off in development)",
+			override: map[string]string{"ENVIRONMENT": "development", "COOKIE_SECURE": "false", "COOKIE_DOMAIN": "example.com"},
 			wantCheck: func(t *testing.T, c Config) {
 				require.False(t, c.CookieSecure)
 				require.Equal(t, "example.com", c.CookieDomain)
@@ -412,11 +464,9 @@ func TestLoadConfig_Env_U(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			t.Setenv("UNTRUSTED_SESSION_DURATION", "")
-			t.Setenv("COOKIE_SECURE", "")
 			t.Setenv("COOKIE_DOMAIN", "")
 			t.Setenv("LOG_FORMAT", "")
 			t.Setenv("LOG_LEVEL", "")
-			t.Setenv("TRUSTED_PROXIES", "")
 			t.Setenv("SMTP_PORT", "")
 			t.Setenv("ACTIVITY_LOG_RETENTION", "")
 			t.Setenv("MAX_REQUEST_BODY_BYTES", "")

@@ -31,6 +31,7 @@ import (
 	sessionlist "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/list"
 	sessionrevoke "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/revoke"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/config"
+	platformconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/constant"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
@@ -106,8 +107,9 @@ const NotReadyMessage = "The service can't reach its database."
 // Security is the router's base protection, wired in cmd/api/main.go.
 type Security struct {
 	// TrustedProxies (TRUSTED_PROXIES) are the only peers whose
-	// X-Forwarded-For / X-Real-IP set c.ClientIP(); empty trusts none, so a
-	// client can't spoof its IP past the per-IP limit.
+	// X-Forwarded-For / X-Real-IP set c.ClientIP(); empty, or
+	// platformconstant.NoTrustedProxies alone, trusts none, so a client can't
+	// spoof its IP past the per-IP limit.
 	TrustedProxies []string
 	// AuthIPLimit caps register / login per client IP. Required.
 	AuthIPLimit ratelimit.Limiter
@@ -204,10 +206,10 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 	// context.WithoutCancel in the service that owns it.
 	r.ContextWithFallback = true
 	// gin trusts every proxy by default, which lets any client set its own
-	// IP through X-Forwarded-For. nil trusts none.
-	var trusted []string
-	if len(sec.TrustedProxies) > 0 {
-		trusted = sec.TrustedProxies
+	// IP through X-Forwarded-For. nil trusts none: no list, or none alone.
+	trusted := sec.TrustedProxies
+	if len(trusted) == 0 || (len(trusted) == 1 && platformconstant.IsNoTrustedProxies(trusted[0])) {
+		trusted = nil
 	}
 	if err := r.SetTrustedProxies(trusted); err != nil {
 		return nil, fmt.Errorf("server.NewRouter(): trusted proxies: %w", err)
