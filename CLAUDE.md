@@ -280,7 +280,8 @@ port — decision 0038; compose publishes `METRICS_PORT` on `127.0.0.1:${LOCAL_M
 in Redis, see *Gotchas*). `LOGIN_OTP_TEST_ACCOUNTS` (optional, `email:code,…`: every email an ASCII address under `.test` — `testaccount.CheckEmail`,
 hardcoded —, codes 6 digits, emails unique; errors never echo a code; decision 0023). `API_KEYS` (optional, `name:key,…`, keys ≥ 32 bytes, names ≤ 100 characters, names and keys unique; errors never
 echo a key) for `middleware.APIKey`.
-Durations are Go duration strings (`15m`).
+Durations are Go duration strings (`15m`); the three token / session lifetimes are refused when negative
+(`-15m` parses, and would sign tokens born expired).
 See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `.env.db`, the database roles
 (not app config: the app never reads it); `make env` splits it into `.env` and `.env.db`.
 

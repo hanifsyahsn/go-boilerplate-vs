@@ -504,6 +504,21 @@ func (c Config) Validate() error {
 	if (c.TelegramBotToken == "") != (c.TelegramChatID == "") {
 		errs = append(errs, errors.New("config: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID go together"))
 	}
+	// A negative token lifetime parses ("-15m") and would sign tokens that are
+	// born expired: every login would fail one request later. 0 is caught
+	// above (access) or replaced by the default in LoadConfig (the others).
+	for _, d := range []struct {
+		key string
+		val time.Duration
+	}{
+		{"ACCESS_TOKEN_DURATION", c.AccessTokenDuration},
+		{"REFRESH_TOKEN_DURATION", c.RefreshTokenDuration},
+		{"UNTRUSTED_SESSION_DURATION", c.UntrustedSessionDuration},
+	} {
+		if d.val < 0 {
+			errs = append(errs, fmt.Errorf("config: %s %s is negative", d.key, d.val))
+		}
+	}
 	if c.ActivityLogRetention < 0 {
 		errs = append(errs, fmt.Errorf("config: ACTIVITY_LOG_RETENTION %s is negative (0 keeps the log forever)", c.ActivityLogRetention))
 	}

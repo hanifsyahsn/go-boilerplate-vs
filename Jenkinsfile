@@ -60,8 +60,14 @@ pipeline {
                 string(credentialsId: 'telegram-bot-token', variable: 'TG_TOKEN'),
                 string(credentialsId: 'telegram-chat-id', variable: 'TG_CHAT')
             ]) {
+                // The bot token is part of the URL: given to curl on stdin (-K -, printf is a shell builtin), never
+                // on its command line, which any user on the agent can read in ps / /proc. set +x first: Jenkins runs
+                // a script without a shebang as sh -xe, and the trace would write the token, unmasked, into the
+                // step's log file on the agent's disk.
                 sh '''
-                    curl -fsS -m 10 -o /dev/null "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+                    set +x
+                    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\\n' "$TG_TOKEN" |
+                    curl -fsS -m 10 -o /dev/null -K - \
                         --data-urlencode "chat_id=${TG_CHAT}" \
                         --data-urlencode "text=CI failed: ${JOB_NAME} #${BUILD_NUMBER} (${BRANCH_NAME:-?}) ${BUILD_URL}" \
                         || echo "Telegram message not sent"

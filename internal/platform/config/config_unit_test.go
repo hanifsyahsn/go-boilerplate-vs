@@ -390,6 +390,12 @@ func TestLoadConfig_Env_U(t *testing.T) {
 		{name: "an invalid duration", override: map[string]string{"ACCESS_TOKEN_DURATION": "soon"}, wantErr: "ACCESS_TOKEN_DURATION"},
 		{name: "an invalid refresh duration", override: map[string]string{"REFRESH_TOKEN_DURATION": "later"}, wantErr: "REFRESH_TOKEN_DURATION"},
 		{name: "an invalid untrusted session duration", override: map[string]string{"UNTRUSTED_SESSION_DURATION": "never"}, wantErr: "UNTRUSTED_SESSION_DURATION"},
+		{name: "a negative access token lifetime is refused (every token would be born expired)", override: map[string]string{"ACCESS_TOKEN_DURATION": "-15m"},
+			wantErr: "config: ACCESS_TOKEN_DURATION -15m0s is negative"},
+		{name: "a negative refresh token lifetime is refused, not replaced by the default", override: map[string]string{"REFRESH_TOKEN_DURATION": "-1h"},
+			wantErr: "config: REFRESH_TOKEN_DURATION -1h0m0s is negative"},
+		{name: "a negative untrusted session cap is refused, not replaced by the default", override: map[string]string{"UNTRUSTED_SESSION_DURATION": "-24h"},
+			wantErr: "config: UNTRUSTED_SESSION_DURATION -24h0m0s is negative"},
 		{name: "an invalid bool", override: map[string]string{"COOKIE_SECURE": "maybe"}, wantErr: "COOKIE_SECURE"},
 	}
 
