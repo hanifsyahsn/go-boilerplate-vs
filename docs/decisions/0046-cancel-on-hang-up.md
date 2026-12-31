@@ -1,7 +1,7 @@
 # 0046 — A client that hangs up cancels its request's work
 
-Status: **proposed** (2026-12-31) — not built. Reopens the 2026-12-27 choice to keep gin's `ContextWithFallback`
-off (accepted then as a low residual risk). Open points for the owner at the end.
+Status: **accepted** (2026-12-31; proposed the same day) — not built yet. Replaces the 2026-12-27 choice to keep
+gin's `ContextWithFallback` off (accepted then as a low residual risk). The owner's answers are in *Decided* at the end.
 
 ## Context
 A service gets the `*gin.Context` as its ctx. With gin's `ContextWithFallback` off (the default), its `Done()` is
@@ -74,3 +74,12 @@ service's own slices that do security-relevant writes.
    from the alert some other way.
 3. The list in item 3 (refresh's reuse revocation redone detached, the whole login-code verification detached):
    complete, or something to add (e.g. the login-code resend, also short).
+
+## Decided (owner, 2026-12-31)
+The three proposed answers, as written above:
+1. **On**, with items 2 and 3.
+2. A request whose ctx is cancelled is recorded as **`499`** (nginx's "client closed request"); `DeadlineExceeded`
+   stays a 5xx, and a request that finished before the client left keeps its own status.
+3. The detached list is complete as proposed: refresh's reuse revocation, redone through `authshared.EndSession` on
+   `context.WithoutCancel` when its transaction didn't commit; the whole login-code verification transaction on
+   `context.WithoutCancel`. A later security-relevant write follows the same rule.
