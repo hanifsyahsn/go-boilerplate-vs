@@ -89,7 +89,7 @@ roles_main() (
 		*min) number=${value%min} unit_ms=60000 ;;
 		*s) number=${value%s} unit_ms=1000 ;;
 		*h) number=${value%h} unit_ms=3600000 ;;
-		*) number= unit_ms=0 ;;
+		*) number='' unit_ms=0 ;;
 		esac
 		case "$number" in
 		"" | 0* | *[!0-9]* | ?????*) number= ;;

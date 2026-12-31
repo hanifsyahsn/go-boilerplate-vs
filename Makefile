@@ -201,6 +201,7 @@ check_short:
 # the tools. `make ci_tools` installs the pinned tools on a CI machine (semgrep through pipx).
 SEMGREP_VERSION ?= 1.184.0
 ACTIONLINT_IMAGE ?= rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+SHELLCHECK_IMAGE ?= koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
 CI_IMAGE := go_boilerplate_vs_api:ci
 CI_STEPS := check test_race ci_sec ci_image ci_config
 
@@ -235,12 +236,18 @@ ci_image:
 	exit $$status
 
 # actionlint on .github/workflows/ (the Jenkinsfile can only be checked by a Jenkins; a repo without workflows, only
-# a Jenkinsfile, has nothing to lint), then the observability stack's configs (obs_check).
+# a Jenkinsfile, has nothing to lint), shellcheck on every tracked *.sh (decision 0037, amended 2026-12-31), then the
+# observability stack's configs (obs_check).
 ci_config:
 	@status=0; \
 	if [ -d .github/workflows ]; then \
 		MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/repo:ro" -w /repo $(ACTIONLINT_IMAGE) -color || status=1; \
 	else echo "no .github/workflows: nothing to lint"; fi; \
+	echo "== shellcheck"; scripts=$$(git ls-files '*.sh' | wc -l); \
+	if [ "$$scripts" -eq 0 ]; then echo "no *.sh: nothing to check"; \
+	elif git ls-files -z '*.sh' | MSYS_NO_PATHCONV=1 xargs -0 docker run --rm -v "$(CURDIR):/repo:ro" -w /repo $(SHELLCHECK_IMAGE) -x; then \
+		echo "shellcheck: $$scripts scripts clean"; \
+	else echo "shellcheck: fix the finding, or silence it on the line before with # shellcheck disable=SCxxxx # why"; status=1; fi; \
 	"$(MAKE)" --no-print-directory obs_check || status=1; \
 	exit $$status
 

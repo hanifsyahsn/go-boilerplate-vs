@@ -171,7 +171,7 @@ docker logs <app> 2>&1 | grep '"jwt keys"'   # signing_kid = the new key, previo
 Every push runs `make ci`, the same on a laptop, on GitHub Actions (`.github/workflows/ci.yml`) and on Jenkins
 (`Jenkinsfile`): `make check` (gofmt, vet, lint, full tests), `make test_race`, `make ci_sec` (the five scans of
 `make sec`), `make ci_image` (the release image builds and runs as `10001:10001`) and `make ci_config` (actionlint on
-the workflows). Every step runs even when one fails; the run fails at the end if any did. Both pipelines also run
+the workflows, shellcheck on every `*.sh`, the observability checks). Every step runs even when one fails; the run fails at the end if any did. Both pipelines also run
 weekly on `master` (govulncheck and trivy read live databases). A CI machine installs the pinned tools with
 `make ci_tools` (Go, Docker, `pipx`, git, make and curl must be there). Never run `make ci` on a server that runs the
 app: it exports `.env` to the tools.

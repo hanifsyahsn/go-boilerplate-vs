@@ -16,7 +16,8 @@ cd "$(dirname "$0")"
 # VERSION = the image tag to run; it must match the tag build.sh gave (exports don't carry over between scripts).
 # APP_VERSION isn't needed here: `docker compose up` only runs the built image, it doesn't build
 # (compose falls back to "dev" for the unused build arg). It's what /healthz must report.
-export VERSION=$(cat VERSION)
+VERSION=$(cat VERSION)
+export VERSION
 APP_VERSION=$(cat VERSION)
 CONTAINER_NAME="go_boilerplate_vs_api" # the app service's; the slots add _blue / _green
 IMAGE_TAG="go_boilerplate_vs_api:${VERSION}"

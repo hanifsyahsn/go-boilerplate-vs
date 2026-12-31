@@ -49,6 +49,7 @@ alert() {
 keep() {
 	local dir=$1 n=$2 old
 	[ -d "$dir" ] || return 0
+	# shellcheck disable=SC2012 # only names matching YYYY-MM-DD go on: find would add nothing
 	ls -1 "$dir" | { grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' || true; } | sort | head -n "-$n" | while read -r old; do
 		rm -rf -- "${dir:?}/$old"
 		log "pruned ${dir##*/}/$old"
@@ -91,6 +92,7 @@ root_only() {
 # after it). A dump is never kept unencrypted.
 check_recipients() {
 	local f=$BACKUP_AGE_RECIPIENTS_FILE
+	# shellcheck disable=SC2015 # meant: complain when either test fails
 	[ -f "$f" ] && grep -qE '^age1[0-9a-z]+$' "$f" ||
 		{ log "no age key in $f: a dump is never kept unencrypted"; return 1; }
 	root_only "$f" ||
@@ -125,13 +127,16 @@ run() {
 	# The superuser of the container (its POSTGRES_USER) over the local socket: no password in this script or its
 	# settings.
 	local databases
+	# shellcheck disable=SC2016 # expanded by the container's sh (its POSTGRES_USER), not here
 	databases=$(pg sh -c 'psql -U "${POSTGRES_USER:-postgres}" -d postgres -AtX -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname <> '"'postgres'"' ORDER BY datname"')
 	[ -n "$databases" ] || { log "no database found in $PG_CONTAINER"; return 1; }
 
 	# Plain only in the temp folder (root's, removed on any failure), sealed one by one.
+	# shellcheck disable=SC2016 # expanded by the container's sh, not here
 	pg sh -c 'pg_dumpall -U "${POSTGRES_USER:-postgres}" --globals-only --no-role-passwords' >"$tmp/globals.sql"
 	seal "$tmp/globals.sql"
 	for db in $databases; do
+		# shellcheck disable=SC2016 # expanded by the container's sh ($1 = the database, passed as an argument)
 		pg sh -c 'pg_dump -U "${POSTGRES_USER:-postgres}" -Fc -d "$1"' sh "$db" >"$tmp/$db.dump"
 		# A dump pg_restore can't read is no backup: list its contents before it counts (the host can't decrypt it
 		# afterwards).
@@ -178,6 +183,7 @@ esac
 [[ $BACKUP_DATE =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [ "$(date -u -d "$BACKUP_DATE" +%F 2>/dev/null)" = "$BACKUP_DATE" ] ||
 	fail "BACKUP_DATE must be a day, YYYY-MM-DD"
 # One run or prune at a time. Each step is a plain command, so a full or read-only disk fails here with an alert.
+# shellcheck disable=SC2015 # meant: fail when either step does
 mkdir -p "$BACKUP_DIR" && touch "$BACKUP_DIR/.lock" || fail "can't write to $BACKUP_DIR"
 exec 9>>"$BACKUP_DIR/.lock"
 flock -n 9 || fail "another run still holds $BACKUP_DIR/.lock"

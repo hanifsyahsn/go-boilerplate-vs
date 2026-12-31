@@ -46,6 +46,7 @@ dir=$(cd "$(dirname "$dump")" && pwd) name=$(basename "$dump")
 age -d -i "$key" -o /dev/null "$dump" 2>/dev/null || die "$name can't be opened with this key (not one it was encrypted to?)"
 
 pg() { docker exec -i "$PG_CONTAINER" "$@"; }
+# shellcheck disable=SC2016 # expanded by the container's sh ($1 = the statement, passed as an argument)
 psql_super() { pg sh -c 'psql -U "${POSTGRES_USER:-postgres}" -d postgres -AtX -v ON_ERROR_STOP=1 -c "$1"' sh "$1"; }
 
 [ -z "$(psql_super "SELECT 1 FROM pg_database WHERE datname = '$target'")" ] ||
@@ -55,10 +56,12 @@ psql_super "CREATE DATABASE $target"
 # A dump that can't be restored whole leaves nothing half-done: the first error stops it and the new database is
 # dropped. pg_restore can stop reading before the file's end; the rest is read away (cat) so age never dies on a
 # closed pipe (silently: SIGPIPE) and the status is pg_restore's own.
+# shellcheck disable=SC2016 # expanded by the container's sh ($1 = the new database, passed as an argument)
 if ! age -d -i "$key" "$dump" |
 	pg sh -c 'pg_restore -U "${POSTGRES_USER:-postgres}" --exit-on-error -d "$1"; s=$?; cat >/dev/null; exit $s' sh "$target"; then
 	psql_super "DROP DATABASE $target" >/dev/null || true
 	die "pg_restore failed: $target dropped, nothing restored"
 fi
+# shellcheck disable=SC2016 # expanded by the container's sh ($1 = the new database, passed as an argument)
 tables=$(pg sh -c 'psql -U "${POSTGRES_USER:-postgres}" -d "$1" -AtX -c "SELECT count(*) FROM pg_tables WHERE schemaname = '"'public'"'"' sh "$target")
 log "restored $name into $target ($tables tables)"

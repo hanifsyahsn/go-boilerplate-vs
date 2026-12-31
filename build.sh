@@ -6,8 +6,10 @@ set -e
 #   docker-compose.yml passes it as `build.args: VERSION: ${APP_VERSION:-dev}` (ARG VERSION in the Dockerfile).
 #   No --build-arg here: a --build-arg on the command line would override those compose args.
 # - VERSION = the image tag only (here the release number; a dev server can use "latest" to overwrite and save storage).
-export APP_VERSION=$(cat VERSION)
-export VERSION=$(cat VERSION)
+# Assigned, then exported: `export X=$(cat VERSION)` would hide a missing VERSION file from set -e.
+APP_VERSION=$(cat VERSION)
+VERSION=$(cat VERSION)
+export APP_VERSION VERSION
 echo "📦 Building go_boilerplate_vs_api:${VERSION} (app version ${APP_VERSION})..."
 
 docker compose build app

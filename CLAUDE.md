@@ -143,7 +143,7 @@ make sec                       # gosec (medium+, no generated code), semgrep (p/
 
 make ci                        # what CI runs (decision 0037): check, test_race, ci_sec (make sec, unlocked on its
                                # own command line), ci_image (builds, runs as 10001, starts read-only), ci_config (actionlint +
-                               # obs_check); every
+                               # shellcheck on every *.sh + obs_check); every
                                # step runs, fails at the end if any did. GitHub Actions + Jenkinsfile call these targets
 make obs_check                 # deploy/observability: promtool config + alert rule tests, loki / alloy config,
                                # compose file, image pins, Prometheus' login end to end (login_test.sh),

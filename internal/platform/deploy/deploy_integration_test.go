@@ -652,3 +652,21 @@ func TestBuildScript_I(t *testing.T) {
 		})
 	}
 }
+
+// TestScripts_MissingVersion_I: with no VERSION file, build.sh and deploy.sh stop at once, before any docker call —
+// an `export X=$(cat VERSION)` would hide the failed read from set -e and go on with an empty version (the
+// shellcheck SC2155 fix).
+func TestScripts_MissingVersion_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test (Docker): skipped with -short")
+	}
+	sh := startScripts(t)
+	for _, script := range []string{"./build.sh", "./deploy.sh"} {
+		t.Run(script+" without a VERSION file fails before building or starting anything", func(t *testing.T) {
+			exit, out, calls, _, _ := run(t, sh, "", `rm "$W"/VERSION`, script, false)
+			require.NotEqual(t, 0, exit, "output:\n%s", out)
+			require.Contains(t, out, "VERSION")
+			require.Empty(t, strings.TrimSpace(calls), "no docker / curl call")
+		})
+	}
+}

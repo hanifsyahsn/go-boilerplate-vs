@@ -103,6 +103,7 @@ func TestImages_PinnedByDigest_U(t *testing.T) {
 		{name: "the shared Postgres the README starts", file: "README.md", re: `(postgres:\S+?` + digest + `) -c max_connections`},
 		{name: "the scanner image (trivy)", file: "Makefile", re: `(?m)^TRIVY_IMAGE \?= (\S+:\S+?` + digest + `)$`},
 		{name: "the workflow linter image (actionlint)", file: "Makefile", re: `(?m)^ACTIONLINT_IMAGE \?= (\S+:\S+?` + digest + `)$`},
+		{name: "the shell script linter image (shellcheck)", file: "Makefile", re: `(?m)^SHELLCHECK_IMAGE \?= (\S+:\S+?` + digest + `)$`},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name+" is pinned by digest", func(t *testing.T) {
