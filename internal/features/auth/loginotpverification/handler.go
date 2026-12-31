@@ -22,9 +22,10 @@ func NewHandler(service S, cookies authshared.CookieConfig) H {
 }
 
 // Verify takes a "login-otp-verifications" document. The right code ends the
-// login exactly as a password-only login used to: both tokens as HttpOnly
-// cookies (browser clients), the account as the primary data and the tokens
-// under meta (other clients).
+// login with the account as the primary data and the token pair delivered
+// as the document's token_delivery asks (decision 0045): both HttpOnly
+// cookies and only the expiry times under meta (the default), or no cookie
+// and both tokens under meta ("body").
 func (h *handler) Verify(c *gin.Context) {
 	q, ok := handlerutil.ParseQuery(c, authshared.UsersRT, authshared.UserQuery)
 	if !ok {
@@ -41,6 +42,6 @@ func (h *handler) Verify(c *gin.Context) {
 		return
 	}
 
-	authshared.SetTokenCookies(c, h.cookies, res.Tokens)
-	handlerutil.WriteData(c, http.StatusOK, authshared.UsersRT, res.User, q, authshared.NewTokenMeta(res.Tokens))
+	meta := authshared.DeliverTokens(c, h.cookies, req.TokenDelivery, res.Tokens)
+	handlerutil.WriteData(c, http.StatusOK, authshared.UsersRT, res.User, q, meta)
 }

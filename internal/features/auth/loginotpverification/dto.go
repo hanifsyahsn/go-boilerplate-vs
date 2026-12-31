@@ -9,11 +9,14 @@ import (
 const ResourceType = "login-otp-verifications"
 
 // Request is the attributes of the POST /api/auth/login-otp-verifications
-// document: the challenge token login answered with, and the code from the
-// email.
+// document: the challenge token login answered with, the code from the
+// email, and how the tokens come back (decision 0045): "cookie" (absent: the
+// default, a browser) or "body" (a native app, a script, another service).
+// The service doesn't read TokenDelivery; the handler does.
 type Request struct {
-	ChallengeToken string `json:"challenge_token" binding:"required,max=64" label:"Challenge token"`
-	Code           string `json:"code" binding:"required,len=6,number" label:"Code"`
+	ChallengeToken string                   `json:"challenge_token" binding:"required,max=64" label:"Challenge token"`
+	Code           string                   `json:"code" binding:"required,len=6,number" label:"Code"`
+	TokenDelivery  authshared.TokenDelivery `json:"token_delivery" binding:"omitempty,oneof=cookie body" label:"Token delivery"`
 }
 
 // Client is who is signing in, from the request (not the document): kept on

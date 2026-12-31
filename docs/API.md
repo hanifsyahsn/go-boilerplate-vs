@@ -24,7 +24,7 @@ tokens), a personal **notes** CRUD, and a small admin user directory. The whole 
 | `GET` | `/readyz` | — | Readiness probe: the database answers |
 | `POST` | `/api/auth/register` | — | [Create an account](#post-apiauthregister) (role `user`); the same `202` for a taken email |
 | `POST` | `/api/auth/login` | — | [Log in, step 1](#post-apiauthlogin): the password; emails a 6-digit code |
-| `POST` | `/api/auth/login-otp-verifications` | — | [Log in, step 2](#post-apiauthlogin-otp-verifications): the code; sets the auth cookies, returns the tokens |
+| `POST` | `/api/auth/login-otp-verifications` | — | [Log in, step 2](#post-apiauthlogin-otp-verifications): the code; sets the auth cookies, or returns the tokens when asked |
 | `POST` | `/api/auth/login-otp-resends` | — | [Send the login code again](#post-apiauthlogin-otp-resends) |
 | `POST` | `/api/auth/refresh` | refresh token | [Rotate the token pair](#post-apiauthrefresh) |
 | `POST` | `/api/auth/logout` | refresh token | [Log out](#post-apiauthlogout): revoke the session, clear the cookies |
@@ -53,7 +53,7 @@ Every endpoint below has a copy-pasteable `curl`. They use three shell variables
 ```bash
 export BASE="http://localhost:8080"          # or your SERVER_ADDRESS
 export CT="Content-Type: application/vnd.api+json"
-export TOKEN="<meta.access_token from POST /api/auth/login-otp-verifications>"   # no "Bearer " prefix
+export TOKEN="<meta.access_token from POST /api/auth/login-otp-verifications with token_delivery body>"   # no "Bearer " prefix
 ```
 
 Instead of `-H "Authorization: Bearer $TOKEN"` a browser-like client may keep the cookies:
@@ -98,9 +98,11 @@ header is refused (requests without one — servers, curl, native apps — pass)
 be empty: CORS and the cross-origin write check below are then off.
 
 **Mobile apps:** a native app (Kotlin, Swift, Flutter, React Native) sends no `Origin` and needs no entry; it
-uses `Authorization: Bearer` and the tokens in `meta`. A hybrid app (Capacitor / Ionic) runs in a WebView that
-does send one: on Android usually `http://localhost`, on iOS `capacitor://localhost` or `ionic://localhost`.
-List the one your app sends.
+asks for the tokens in the body (`"token_delivery": "body"` at the [login-code
+verification](#post-apiauthlogin-otp-verifications)) and uses `Authorization: Bearer`. A hybrid app (Capacitor /
+Ionic) runs in a WebView that does send one: on Android usually `http://localhost`, on iOS `capacitor://localhost`
+or `ionic://localhost`. List the one your app sends; it picks `body` too when its cookies don't reach the API's
+domain.
 
 | Request | Answer |
 | --- | --- |
@@ -170,20 +172,31 @@ Ids in **responses are strings** (`"id": "42"`) while `sub` is a number — comp
 
 | Piece | Where it lives | Lifetime |
 | --- | --- | --- |
-| Access token (ES256 JWT) | cookie `app-access-token` (path `/`), also `meta.access_token` in the login / refresh body | the token: `ACCESS_TOKEN_DURATION` (e.g. 15 min). The **cookie** lives as long as the refresh token (below) — see the note under this table |
-| Refresh token (ES256 JWT, rotating) | cookie `app-refresh-token` (path `/api/auth`), also `meta.refresh_token` in the login / refresh body | `REFRESH_TOKEN_DURATION` **from its own issue** (default 7 days); on an untrusted device never past the session's end |
+| Access token (ES256 JWT) | cookie `app-access-token` (path `/`), **or** `meta.access_token` in the body (see *Cookies or body* below) | the token: `ACCESS_TOKEN_DURATION` (e.g. 15 min). The **cookie** lives as long as the refresh token (below) — see the note under this table |
+| Refresh token (ES256 JWT, rotating) | cookie `app-refresh-token` (path `/api/auth`), **or** `meta.refresh_token` in the body | `REFRESH_TOKEN_DURATION` **from its own issue** (default 7 days); on an untrusted device never past the session's end |
 
 Both cookies are **HttpOnly**, `SameSite=Lax`, `Secure` unless `COOKIE_SECURE=false` (plain-HTTP
 dev), scoped to `COOKIE_DOMAIN` when set. A browser client never reads them: it calls the API with
 `credentials: "include"`.
+
+**Cookies or body, never both.** A token pair comes back one way only, so a script in a page can never read a
+token its HttpOnly cookie hides:
+
+| Who | Login-code verification | Refresh | Answer |
+| --- | --- | --- | --- |
+| A browser (and an SSR server forwarding its `Cookie`) | no `token_delivery` (or `"cookie"`) | the cookie, no body | both cookies set; `meta` has only `access_token_expires_at` and `refresh_token_expires_at` |
+| A native app, a script, another service | `"token_delivery": "body"` | the token in a `sessions` document, no cookie | **no** `Set-Cookie`; `meta` has both tokens and their expiry times |
+
+Refresh answers the way its token came in: the cookie wins when both are sent (the cookie answer). Logout is the
+same for both.
 
 **Both cookies expire together, with the refresh token** — the access token *inside* still expires after
 `ACCESS_TOKEN_DURATION` and is then a `401` `unauthorized`. So a server-side renderer (which sees the
 HttpOnly `app-access-token` but never `app-refresh-token`, scoped to `/api/auth`) can tell the two apart:
 no `app-access-token` cookie → a guest; the cookie but `GET /api/me` → `401` `unauthorized` → a signed-in
 user whose access token ran out (render "checking", let the browser refresh). A refresh that can never
-succeed again (`session_expired`, `session_ended`, `account_inactive`) **clears both cookies**; logout
-does too. A session revoked from **another** device can't clear this one's cookies: its next page load
+succeed again (`session_expired`, `session_ended`, `account_inactive`) **clears both cookies** (unless its token
+came in a body: that client has no cookies, and gets no `Set-Cookie`); logout does too. A session revoked from **another** device can't clear this one's cookies: its next page load
 looks signed in once, the refresh fails and clears them.
 
 - **Every login starts a session** (a refresh-token *family*): one per device / browser — when its emailed
@@ -369,23 +382,52 @@ marks the account's email as **verified** (it proved the inbox).
 | --- | --- | --- | --- |
 | `challenge_token` | string | yes | from step 1, ≤ 64 characters |
 | `code` | string | yes | exactly 6 digits (`"042917"` — a string, leading zeros count) |
+| `token_delivery` | string | no | `"cookie"` (the default; `null` and `""` count as absent) or `"body"`; any other value is a `422` on `/data/attributes/token_delivery` |
 
 ```bash
+# a browser (cookies, the default)
 curl -X POST "$BASE/api/auth/login-otp-verifications" -H "$CT" -c jar.txt -d '{
   "data": {
     "type": "login-otp-verifications",
     "attributes": { "challenge_token": "q0bX1n…", "code": "042917" }
   }
 }'
+
+# a native app / a script (the tokens in the body)
+curl -X POST "$BASE/api/auth/login-otp-verifications" -H "$CT" -d '{
+  "data": {
+    "type": "login-otp-verifications",
+    "attributes": { "challenge_token": "q0bX1n…", "code": "042917", "token_delivery": "body" }
+  }
+}'
 ```
 
-**Response — `200 OK`** — sets both cookies, answers with the **account** as `data` and the
-**tokens** under `meta` (for clients that don't use cookies: mobile, server-to-server):
+**Response — `200 OK`** — the **account** as `data`; the token pair as `token_delivery` asks (see
+[Cookies or body](#how-a-session-works)).
+
+Cookie mode (no `token_delivery`, or `"cookie"`) — both cookies, and only the expiry times under `meta`:
 
 ```
 Set-Cookie: app-access-token=eyJhbGciOi…; Path=/; Max-Age=604799; HttpOnly; SameSite=Lax
 Set-Cookie: app-refresh-token=eyJhbGciOi…; Path=/api/auth; Max-Age=604799; HttpOnly; SameSite=Lax
 ```
+
+```json
+{
+  "jsonapi": { "version": "1.1" },
+  "data": {
+    "type": "users", "id": "1",
+    "attributes": { "email": "jane@example.com", "name": "Jane Doe", "role": "user" }
+  },
+  "meta": {
+    "access_token_expires_at": "2026-10-09T17:27:59.2966735+07:00",
+    "refresh_token_expires_at": "2026-10-16T17:12:59.2976996+07:00"
+  },
+  "links": { "self": "/api/auth/login-otp-verifications" }
+}
+```
+
+Body mode (`"token_delivery": "body"`) — **no** `Set-Cookie`; both tokens under `meta`:
 
 ```json
 {
@@ -404,6 +446,10 @@ Set-Cookie: app-refresh-token=eyJhbGciOi…; Path=/api/auth; Max-Age=604799; Htt
 }
 ```
 
+> **Changed by decision 0045** (breaking for non-browser clients): this used to set the cookies **and** return the
+> tokens under `meta` for every caller. A client that reads `meta.access_token` / `meta.refresh_token` now sends
+> `"token_delivery": "body"`.
+
 Supports `fields[users]`. A code works **once**.
 
 **Errors** — branch on `code`:
@@ -413,7 +459,7 @@ Supports `fields[users]`. A code works **once**.
 | 422 | `wrong_code` | `That code is incorrect.` — `source.pointer` `/data/attributes/code`; the challenge is still alive → let the user type again |
 | 422 | `invalid_challenge` | `This sign-in has expired. Please sign in again.` (unknown, expired, already used, or ended by a newer login or a password reset / change) or `Too many wrong codes. Please sign in again.` (the **5th** wrong code of this challenge) — `source.pointer` `/data/attributes/challenge_token` → back to the password step |
 | 401 | `account_inactive` | the account was deactivated meanwhile → back to the login screen |
-| 422 | `unprocessable_entity` | a field failed validation (`code` not 6 digits, a missing token) |
+| 422 | `unprocessable_entity` | a field failed validation (`code` not 6 digits, a missing token, a `token_delivery` other than `cookie` / `body`) |
 | 429 | `too_many_requests` | 10 wrong codes / 1 h for the account across logins (see *Rate limits* above); with a `Retry-After` header (seconds) |
 | 500 | `internal_error` | token signing / DB failure |
 
@@ -452,11 +498,12 @@ the fixed one). Supports `fields[login-challenges]`.
 
 ### `POST /api/auth/refresh`
 
-Rotates the pair: spends the presented refresh token, issues a **new access + refresh token**
-(both cookies replaced, both tokens in `meta`). The user is re-read, so the new access token carries
-the **current** role and a deactivated user gets none. A `401` `session_expired`, `session_ended` or
-`account_inactive` also **clears both cookies** (`Max-Age=0`); `refresh_superseded` and a `500` leave them
-as they are.
+Rotates the pair: spends the presented refresh token, issues a **new access + refresh token**, delivered
+the way the old one came in: from the cookie → both cookies replaced, only the expiry times in `meta`; from a
+`sessions` document → no `Set-Cookie`, both tokens in `meta` (see [Cookies or body](#how-a-session-works)). The
+user is re-read, so the new access token carries the **current** role and a deactivated user gets none. A `401`
+`session_expired`, `session_ended` or `account_inactive` also **clears both cookies** (`Max-Age=0`) — unless the
+token came in a document (no `Set-Cookie` at all); `refresh_superseded` and a `500` leave them as they are.
 
 The refresh token is taken from the `app-refresh-token` cookie; **without the cookie**, send it in
 an optional `sessions` document:
@@ -475,8 +522,22 @@ curl -X POST "$BASE/api/auth/refresh" -H "$CT" -d '{
 }'
 ```
 
-**Response — `200 OK`** — a **meta-only** document; store **both** new tokens, the old refresh
-token is spent:
+**Response — `200 OK`** — a **meta-only** document.
+
+From the cookie — the new cookies are set; `meta` has only the expiry times:
+
+```json
+{
+  "jsonapi": { "version": "1.1" },
+  "meta": {
+    "access_token_expires_at": "2026-10-09T17:27:59.4334119+07:00",
+    "refresh_token_expires_at": "2026-10-16T17:12:59.4339876+07:00"
+  },
+  "links": { "self": "/api/auth/refresh" }
+}
+```
+
+From a `sessions` document — no `Set-Cookie`; store **both** new tokens, the old refresh token is spent:
 
 ```json
 {
@@ -853,7 +914,7 @@ being checked (login, change's current one) is never refused for it.
 
 The `detail` names the field by its **label**, not its JSON name: `title` → "Title", `body` →
 "Content", `name` → "Name", `email` → "Email", `password` → "Password" (password change: "New password"),
-`current_password` → "Current password", `token` → "Token", `refresh_token` → "Refresh token", `trust_device` → "Trust device",
+`current_password` → "Current password", `token` → "Token", `refresh_token` → "Refresh token", `trust_device` → "Trust device", `token_delivery` → "Token delivery",
 `is_active` → "Active flag".
 
 ### Request documents
@@ -1403,8 +1464,10 @@ curl "$BASE/readyz"
 
 ### A non-browser client (mobile, service)
 
-Same flow, but store `meta.access_token` / `meta.refresh_token` from the login-code verification (step 2), send
-`Authorization: Bearer <access_token>`, and refresh with the token in a `sessions` document. After
+Same flow, but send `"token_delivery": "body"` with the login-code verification (step 2) and store
+`meta.access_token` / `meta.refresh_token` from its answer (no cookie is set), send
+`Authorization: Bearer <access_token>`, and refresh with the token in a `sessions` document (the answer carries
+the new pair in `meta`, again without a cookie). After
 every refresh **replace both** stored tokens — the old refresh token is spent, and presenting it
 again later logs the session out.
 

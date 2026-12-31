@@ -31,24 +31,90 @@ func TestHandler_Verify_U(t *testing.T) {
 	}
 
 	testCases := []struct {
-		name        string
-		query       string
-		body        string
-		stub        func(s *MockS)
-		wantCode    int
-		wantInBody  []string
-		wantCookies bool
+		name       string
+		query      string
+		body       string
+		stub       func(s *MockS)
+		wantCode   int
+		wantInBody []string
+		// wantNotInBody: strings the body must not hold (a token in cookie mode).
+		wantNotInBody []string
+		wantCookies   bool
 	}{
 		{
-			name: "the right code: both cookies set, the account as data, the tokens in meta; the service gets the client's IP and user agent",
+			name: "the right code, no token_delivery: both cookies set, the account as data, meta has only the expiry times (decision 0045); the service gets the client's IP and user agent",
 			body: doc(`{"challenge_token":"tok","code":"012345"}`),
 			stub: func(s *MockS) {
 				s.EXPECT().Verify(gomock.Any(), Request{ChallengeToken: "tok", Code: "012345"},
 					Client{IP: "192.0.2.1", UserAgent: "test-agent/1.0"}).Return(ok, nil)
 			},
-			wantCode:    http.StatusOK,
-			wantInBody:  []string{`"data":{"type":"users","id":"1"`, `"access_token":"acc"`, `"refresh_token":"ref"`},
-			wantCookies: true,
+			wantCode:      http.StatusOK,
+			wantInBody:    []string{`"data":{"type":"users","id":"1"`, `"meta":{"access_token_expires_at":`, `"refresh_token_expires_at":`},
+			wantNotInBody: []string{`"access_token":`, `"refresh_token":`, `"acc"`, `"ref"`},
+			wantCookies:   true,
+		},
+		{
+			name: "token_delivery cookie is the default said out loud: the same cookie answer",
+			body: doc(`{"challenge_token":"tok","code":"012345","token_delivery":"cookie"}`),
+			stub: func(s *MockS) {
+				s.EXPECT().Verify(gomock.Any(), Request{ChallengeToken: "tok", Code: "012345", TokenDelivery: authshared.TokenDeliveryCookie},
+					gomock.Any()).Return(ok, nil)
+			},
+			wantCode:      http.StatusOK,
+			wantNotInBody: []string{`"access_token":`, `"refresh_token":`},
+			wantCookies:   true,
+		},
+		{
+			name: "token_delivery body: no Set-Cookie at all, the account as data, both tokens and their expiry times in meta",
+			body: doc(`{"challenge_token":"tok","code":"012345","token_delivery":"body"}`),
+			stub: func(s *MockS) {
+				s.EXPECT().Verify(gomock.Any(), Request{ChallengeToken: "tok", Code: "012345", TokenDelivery: authshared.TokenDeliveryBody},
+					gomock.Any()).Return(ok, nil)
+			},
+			wantCode: http.StatusOK,
+			wantInBody: []string{`"data":{"type":"users","id":"1"`, `"access_token":"acc"`, `"refresh_token":"ref"`,
+				`"access_token_expires_at":`, `"refresh_token_expires_at":`},
+		},
+		{
+			name: "an empty token_delivery counts as absent: the cookie answer, never the body",
+			body: doc(`{"challenge_token":"tok","code":"012345","token_delivery":""}`),
+			stub: func(s *MockS) {
+				s.EXPECT().Verify(gomock.Any(), Request{ChallengeToken: "tok", Code: "012345"}, gomock.Any()).Return(ok, nil)
+			},
+			wantCode:      http.StatusOK,
+			wantNotInBody: []string{`"access_token":`, `"refresh_token":`},
+			wantCookies:   true,
+		},
+		{
+			name:       "any other token_delivery: 422 on it, the service never runs",
+			body:       doc(`{"challenge_token":"tok","code":"012345","token_delivery":"both"}`),
+			stub:       func(s *MockS) {},
+			wantCode:   http.StatusUnprocessableEntity,
+			wantInBody: []string{"Token delivery must be one of: cookie, body.", `"pointer":"/data/attributes/token_delivery"`},
+		},
+		{
+			name:       "token_delivery is case-sensitive: BODY is a 422",
+			body:       doc(`{"challenge_token":"tok","code":"012345","token_delivery":"BODY"}`),
+			stub:       func(s *MockS) {},
+			wantCode:   http.StatusUnprocessableEntity,
+			wantInBody: []string{`"pointer":"/data/attributes/token_delivery"`},
+		},
+		{
+			name:       "a token_delivery that isn't a string: 422 on it",
+			body:       doc(`{"challenge_token":"tok","code":"012345","token_delivery":true}`),
+			stub:       func(s *MockS) {},
+			wantCode:   http.StatusUnprocessableEntity,
+			wantInBody: []string{`"pointer":"/data/attributes/token_delivery"`},
+		},
+		{
+			name: "a wrong code with token_delivery body: the service's 422, no cookie",
+			body: doc(`{"challenge_token":"tok","code":"123456","token_delivery":"body"}`),
+			stub: func(s *MockS) {
+				s.EXPECT().Verify(gomock.Any(), gomock.Any(), gomock.Any()).Return(Result{},
+					apperror.New(authshared.CodeWrongCode, authshared.WrongCodeMessage, nil).WithPointer("/data/attributes/code"))
+			},
+			wantCode:      http.StatusUnprocessableEntity,
+			wantNotInBody: []string{`"access_token"`},
 		},
 		{
 			name:       "a missing code: 422 on the code",
@@ -143,6 +209,9 @@ func TestHandler_Verify_U(t *testing.T) {
 			require.Equal(t, tc.wantCode, w.Code, w.Body.String())
 			for _, s := range tc.wantInBody {
 				require.Contains(t, w.Body.String(), s)
+			}
+			for _, s := range tc.wantNotInBody {
+				require.NotContains(t, w.Body.String(), s)
 			}
 			cookies := map[string]string{}
 			for _, ck := range w.Result().Cookies() {

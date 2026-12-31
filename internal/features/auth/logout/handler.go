@@ -28,13 +28,13 @@ func NewHandler(service S, cookies authshared.CookieConfig) H {
 
 // Logout takes the refresh token from the cookie (browser) or an optional
 // "sessions" document (other clients), and answers 204. The cookies are
-// cleared whatever the outcome.
+// cleared whatever the outcome (decision 0045 leaves logout as it was).
 func (h *handler) Logout(c *gin.Context) {
 	if _, ok := handlerutil.ParseQuery(c, authshared.SessionsRT, jsonapi.QuerySpec{}); !ok {
 		return
 	}
 
-	token, ok := authshared.RefreshTokenFromRequest(c)
+	token, _, ok := authshared.RefreshTokenFromRequest(c)
 	if !ok {
 		return
 	}

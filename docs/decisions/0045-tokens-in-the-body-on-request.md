@@ -1,6 +1,6 @@
 # 0045 — Tokens in a response body only for a client that asks for them
 
-Status: **accepted** (2026-12-31; proposed the same day) — not built yet. Breaking for non-browser clients (they add
+Status: **built** (2026-12-31; proposed and accepted the same day) — `authshared.DeliverTokens`, the handlers of `auth/loginotpverification` and `auth/refresh`. Breaking for non-browser clients (they add
 one attribute); the browser front end is not affected. The owner's answers are in *Decided* at the end.
 
 ## Context
@@ -75,3 +75,13 @@ Web, mobile and hybrid clients on one backend: a browser (and the SSR server for
 new; a native app sends `token_delivery: "body"` once, at the code verification, keeps the tokens in its secure
 storage, calls with `Authorization: Bearer` and refreshes with the token in a body; a hybrid app (WebView) picks
 `body` too when its cookies don't reach the API's domain.
+
+## Built
+- One helper hands a pair out: `authshared.DeliverTokens` (cookie → both cookies + `ExpiryMeta`; body → `TokenMeta`, no
+  `Set-Cookie`; any other value → the cookie side). `RefreshTokenFromRequest` also says where the token came from: only a
+  non-empty token from the `sessions` document is the body side; no token at all is the cookie side, so a browser
+  whose refresh cookie is gone still gets its cookies cleared on a 401.
+- Follows from item 3 of *Decided*: a refresh whose token came in a body that ends in `session_expired` /
+  `session_ended` / `account_inactive` clears no cookie either (that client has none).
+- An unknown `token_delivery` is a 422 (`oneof`, detail `Token delivery must be one of: cookie, body.`); `null` and `""`
+  count as absent (the cookie side, never the body).

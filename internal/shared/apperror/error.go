@@ -277,6 +277,8 @@ func ValidatorError(err validator.ValidationErrors, obj interface{}) []Validatio
 			detail = fmt.Sprintf("%s must be exactly %s characters long.", label, e.Param())
 		case "number":
 			detail = fmt.Sprintf("%s must contain only digits.", label)
+		case "oneof":
+			detail = fmt.Sprintf("%s must be one of: %s.", label, strings.Join(strings.Fields(e.Param()), ", "))
 		case "strongpassword":
 			detail = fmt.Sprintf("%s must contain at least one uppercase letter, one lowercase letter, one number, and one symbol.", label)
 		case "url":

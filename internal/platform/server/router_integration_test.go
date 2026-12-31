@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -205,11 +206,13 @@ var codeIn = regexp.MustCompile(`code is (\d{6})\.`)
 
 // loginWith signs in the way every client does (decision 0023): the password
 // opens a challenge (202), the code from the email closes it (200, tokens).
+// This client is a non-browser one (bearer tokens, no cookie jar), so it asks
+// for the tokens in the body (decision 0045).
 func (c apiClient) loginWith(email, password string) (access, refresh string) {
 	c.t.Helper()
 
 	challengeToken, code := c.startLoginWith(email, password)
-	res := c.do(http.MethodPost, "/api/auth/login-otp-verifications", verifyBody(challengeToken, code), "")
+	res := c.do(http.MethodPost, "/api/auth/login-otp-verifications", verifyBodyDelivery(challengeToken, code, "body"), "")
 	require.Equal(c.t, http.StatusOK, res.Code, "verify: %v", res.Body)
 	meta := res.Body["meta"].(map[string]any)
 	return meta["access_token"].(string), meta["refresh_token"].(string)
@@ -244,6 +247,55 @@ func (c apiClient) lastCode() string {
 
 func verifyBody(challengeToken, code string) string {
 	return `{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"` + challengeToken + `","code":"` + code + `"}}}`
+}
+
+// verifyBodyDelivery is verifyBody with a token_delivery attribute (decision 0045).
+func verifyBodyDelivery(challengeToken, code, delivery string) string {
+	return `{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"` + challengeToken + `","code":"` + code +
+		`","token_delivery":"` + delivery + `"}}}`
+}
+
+// browser sends one request the way a browser does: no bearer token, the
+// cookies it holds, a body only when given. It returns the raw recorder, so a
+// case can read the Set-Cookie headers.
+func (c apiClient) browser(method, path, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	c.t.Helper()
+
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Accept", "application/vnd.api+json")
+	if body != "" {
+		req.Header.Set("Content-Type", "application/vnd.api+json")
+	}
+	for _, ck := range cookies {
+		req.AddCookie(ck)
+	}
+	rec := httptest.NewRecorder()
+	c.router.ServeHTTP(rec, req)
+	return rec
+}
+
+// setCookies maps the response's Set-Cookie headers by name.
+func setCookies(rec *httptest.ResponseRecorder) map[string]*http.Cookie {
+	out := map[string]*http.Cookie{}
+	for _, ck := range rec.Result().Cookies() {
+		out[ck.Name] = ck
+	}
+	return out
+}
+
+// metaKeys is the sorted list of the response's meta members.
+func metaKeys(t *testing.T, body []byte) []string {
+	t.Helper()
+	var doc struct {
+		Meta map[string]any `json:"meta"`
+	}
+	require.NoError(t, json.Unmarshal(body, &doc), "body: %s", body)
+	keys := make([]string, 0, len(doc.Meta))
+	for k := range doc.Meta {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func resendBody(challengeToken string) string {
@@ -702,8 +754,7 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 					wrongCode = "111111"
 				}
 				verify := func(code string) apiResponse {
-					return c.do(http.MethodPost, "/api/auth/login-otp-verifications",
-						`{"data":{"type":"login-otp-verifications","attributes":{"challenge_token":"`+challengeToken+`","code":"`+code+`"}}}`, "")
+					return c.do(http.MethodPost, "/api/auth/login-otp-verifications", verifyBodyDelivery(challengeToken, code, "body"), "")
 				}
 				res := verify(wrongCode)
 				require.Equal(t, http.StatusUnprocessableEntity, res.Code)
@@ -720,6 +771,77 @@ func TestRouter_EndToEnd_I(t *testing.T) {
 				res = verify(code)
 				require.Equal(t, http.StatusUnprocessableEntity, res.Code, "a code works once")
 				require.Equal(t, "invalid_challenge", res.Body["errors"].([]any)[0].(map[string]any)["code"])
+			},
+		},
+		{
+			name: "a browser signs in by cookie (decision 0045): no token in any body, refresh by cookie rotates the cookies, logout clears them and ends the session",
+			run: func(t *testing.T, c apiClient) {
+				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
+				challengeToken, code := c.startLogin("jane@example.com")
+				expiries := []string{"access_token_expires_at", "refresh_token_expires_at"}
+
+				rec := c.browser(http.MethodPost, "/api/auth/login-otp-verifications", verifyBody(challengeToken, code))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Equal(t, expiries, metaKeys(t, rec.Body.Bytes()), "only the expiry times, never a token")
+				cookies := setCookies(rec)
+				access, refresh := cookies["app-access-token"], cookies["app-refresh-token"]
+				require.NotNil(t, access)
+				require.NotNil(t, refresh)
+				require.NotContains(t, rec.Body.String(), refresh.Value)
+				require.NotContains(t, rec.Body.String(), access.Value)
+
+				require.Equal(t, http.StatusOK, c.browser(http.MethodGet, "/api/me", "", access).Code, "the access cookie signs in")
+
+				rec = c.browser(http.MethodPost, "/api/auth/refresh", "", refresh)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Equal(t, expiries, metaKeys(t, rec.Body.Bytes()), "refresh by cookie answers no token either")
+				rotated := setCookies(rec)
+				newAccess, newRefresh := rotated["app-access-token"], rotated["app-refresh-token"]
+				require.NotNil(t, newAccess)
+				require.NotNil(t, newRefresh)
+				require.NotEqual(t, refresh.Value, newRefresh.Value, "the refresh cookie rotated")
+				require.NotContains(t, rec.Body.String(), newRefresh.Value)
+				require.Equal(t, http.StatusOK, c.browser(http.MethodGet, "/api/me", "", newAccess).Code)
+
+				rec = c.browser(http.MethodPost, "/api/auth/logout", "", newRefresh)
+				require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+				cleared := setCookies(rec)
+				require.Empty(t, cleared["app-access-token"].Value)
+				require.Empty(t, cleared["app-refresh-token"].Value)
+				require.Equal(t, http.StatusUnauthorized, c.browser(http.MethodGet, "/api/me", "", newAccess).Code, "the session ended")
+			},
+		},
+		{
+			name: "a native app signs in with token_delivery body (decision 0045): tokens in the body and never a Set-Cookie, a bearer token, refresh by body, logout by body",
+			run: func(t *testing.T, c apiClient) {
+				testhelper.SeedUser(t, testDB, testhelper.SeedUserParams{Email: "jane@example.com"})
+				challengeToken, code := c.startLogin("jane@example.com")
+				tokens := []string{"access_token", "access_token_expires_at", "refresh_token", "refresh_token_expires_at"}
+
+				rec := c.browser(http.MethodPost, "/api/auth/login-otp-verifications", verifyBodyDelivery(challengeToken, code, "body"))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Empty(t, rec.Header().Values("Set-Cookie"), "body mode sets no cookie")
+				require.Equal(t, tokens, metaKeys(t, rec.Body.Bytes()))
+				var doc struct {
+					Meta map[string]any `json:"meta"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
+				access, refresh := doc.Meta["access_token"].(string), doc.Meta["refresh_token"].(string)
+				require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/api/me", "", access).Code, "the bearer token signs in")
+
+				rec = c.browser(http.MethodPost, "/api/auth/refresh", `{"data":{"type":"sessions","attributes":{"refresh_token":"`+refresh+`"}}}`)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Empty(t, rec.Header().Values("Set-Cookie"), "refresh by body sets no cookie")
+				require.Equal(t, tokens, metaKeys(t, rec.Body.Bytes()))
+				doc.Meta = nil
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
+				newAccess, newRefresh := doc.Meta["access_token"].(string), doc.Meta["refresh_token"].(string)
+				require.NotEqual(t, refresh, newRefresh, "the refresh token rotated")
+				require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/api/me", "", newAccess).Code)
+
+				res := c.do(http.MethodPost, "/api/auth/logout", `{"data":{"type":"sessions","attributes":{"refresh_token":"`+newRefresh+`"}}}`, "")
+				require.Equal(t, http.StatusNoContent, res.Code, "logout: %v", res.Body)
+				require.Equal(t, http.StatusUnauthorized, c.do(http.MethodGet, "/api/me", "", newAccess).Code, "the session ended")
 			},
 		},
 		{

@@ -117,20 +117,29 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   `account_inactive`, nothing changes), `EndLoginChallenge(verified)`, `MarkEmailVerifiedIfUnverified` (updates
   and locks only a row not yet verified; the email link's `MarkEmailVerified` keeps the first time with
   `COALESCE` instead), then the session exactly as login used to (token pair, `StartSession` with the
-  challenge's `trust_device`, untrusted capped) → 200 with both cookies, the account as `data`, the tokens
-  under `meta`. Limiter give-backs (on `context.WithoutCancel`): the right code `Reset`s (even if the rest
+  challenge's `trust_device`, untrusted capped) → 200 with the account as `data` and the pair delivered as the
+  document's optional `token_delivery` asks (*Cookies or body* below). Limiter give-backs (on `context.WithoutCancel`): the right code `Reset`s (even if the rest
   failed — not a guess); no code judged or a judgement that didn't commit `Return`s; a counted wrong code keeps
   it. Lock order: the challenge row, then `users` (`MarkEmailVerifiedIfUnverified`) — password reset / change end the
   challenges **first** (`EndUserLoginChallenges`, before their `users` write), and any new path touching both does too. Tests: `TestService_Verify_U`,
   `TestService_Verify_GiveBack_U`, `TestService_Verify_I` (incl. the right code twice at once → one session),
-  `TestHandler_Verify_U`. Sets `app-access-token` (path `/`) and
-  `app-refresh-token` (path `/api/auth`) HttpOnly, SameSite=Lax cookies (`COOKIE_SECURE`, `COOKIE_DOMAIN`), and
-  answers with the account as `data` and the tokens under `meta` for non-browser clients. **Both cookies expire
+  `TestHandler_Verify_U`. In cookie mode it sets `app-access-token` (path `/`) and
+  `app-refresh-token` (path `/api/auth`) HttpOnly, SameSite=Lax cookies (`COOKIE_SECURE`, `COOKIE_DOMAIN`). **Both cookies expire
   with the refresh token** (`authshared.SetTokenCookies`, decision 0020): the access JWT still expires on its
   own, but an SSR server (no refresh cookie, it's scoped to `/api/auth`) can tell an expired user (cookie, 401
   `unauthorized`) from a guest (no cookie). The refresh handler clears both cookies on `session_expired` /
   `session_ended` / `account_inactive` (`endsSession`), never on `refresh_superseded` or a 500
-  (`TestSetTokenCookies_U`, `TestHandler_Refresh_U`).
+  (`TestSetTokenCookies_U`, `TestHandler_Refresh_U`) — unless the token came in a body: no `Set-Cookie` then.
+- **Cookies or body, never both** (decision 0045): a pair is handed out only through `authshared.DeliverTokens`
+  (`TokenDeliveryCookie` → both cookies, `meta` = `ExpiryMeta`, the two expiry times; `TokenDeliveryBody` → no
+  `Set-Cookie`, `meta` = `TokenMeta`, both tokens; any other value → the cookie side). The login-code verification
+  takes `token_delivery` (`cookie` default / `body`, `oneof` → 422 on `/data/attributes/token_delivery`; the
+  service never reads it); refresh mirrors its input (`RefreshTokenFromRequest` returns `from`: the cookie, or no
+  token at all → cookie side; a non-empty token from the `sessions` document → body side; the cookie wins when both
+  come). A token readable in a body while its HttpOnly cookie hides it is the bug this closes: an XSS could refresh
+  by cookie and read `meta.refresh_token`. A new endpoint that issues tokens goes through `DeliverTokens` with the
+  caller's explicit choice. Logout is unchanged. Tests: `TestDeliverTokens_U`, `TestRefreshTokenFromRequest_U`,
+  `TestHandler_Verify_U`, `TestHandler_Refresh_U`, `TestRouter_EndToEnd_I` (a browser flow and a native-app flow).
 - **CSRF**: the cookies are SameSite=Lax **and** `/api` runs `middleware.OriginGuard` (decision 0004): a write
   whose `Origin` isn't in `ALLOWED_ORIGINS` is a 403 before anything else runs. Lax alone leaves a same-site
   sibling (another subdomain) and old browsers; a request without `Origin` passes (no page sent it).
@@ -148,7 +157,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   `TestNewTokenMakerES256_U`, `TestKeyID_U`, `TestNewTokenMaker_U` (main: the files, the startup log).
 - **Refresh tokens rotate** (migration 000004, table `refresh_tokens`, one row per refresh token keyed on its
   `jti`). Signing in (the verified login code, decision 0023) starts a *family* (one per login / device). `POST /api/auth/refresh` locks the presented token's
-  row, issues a **new pair** (both cookies replaced, both tokens in `meta`), inserts the successor in the same
+  row, issues a **new pair** (delivered the way the old token came in: cookies or `meta`, decision 0045), inserts the successor in the same
   family and marks the old one `revoked_at` + `replaced_by`. The new refresh token lives
   `REFRESH_TOKEN_DURATION` (optional, default 7 days) from now, so it's an idle timeout: a user who keeps
   coming back is never logged out; one who's away longer logs in again.
@@ -173,7 +182,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   none. The `role` claim is for clients only: authorization reads the stored role (`GetAccessStatus`). An unknown jti (no row) is a 401.
 - Refresh / logout take the token from the cookie, else an optional `sessions` document
   (`{"data":{"type":"sessions","attributes":{"refresh_token":"..."}}}`). Refresh answers with a meta-only
-  document.
+  document (the expiry times, or the tokens for a token sent in the document).
 - **Sessions** (decision 0006, migration 000006, table `auth_sessions`): one row per refresh-token family =
   one login on one device (`trusted`, `user_agent` cut to 512 runes, `client_ip`, `created_at`,
   `last_used_at`, `revoked_at` + `revoke_reason`). The login-code verification starts it together with the first refresh token in

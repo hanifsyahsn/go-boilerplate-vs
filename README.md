@@ -256,9 +256,9 @@ drill; `internal/platform/backup` tests both scripts on real dumps.
 | GET | `/readyz` | – | router (readiness: the database answers, decision 0042) |
 | POST | `/api/auth/register` | – | `auth/register` — always 202, a new and a taken email alike; the work and the email happen afterwards (decision 0033) |
 | POST | `/api/auth/login` | – | `auth/login` — step 1: the password; answers 202 `login-challenges` and emails a 6-digit code |
-| POST | `/api/auth/login-otp-verifications` | – | `auth/loginotpverification` — step 2: the code; sets the cookies, tokens also in `meta` |
+| POST | `/api/auth/login-otp-verifications` | – | `auth/loginotpverification` — step 2: the code; sets the cookies, or the tokens in `meta` with `token_delivery: "body"` (never both) |
 | POST | `/api/auth/login-otp-resends` | – | `auth/loginotpresend` — a new code for a pending login (60 s apart, 3 at most) |
-| POST | `/api/auth/refresh` | refresh token (cookie or body) | `auth/refresh` — rotates: a new access **and** refresh token |
+| POST | `/api/auth/refresh` | refresh token (cookie or body) | `auth/refresh` — rotates: a new access **and** refresh token, back the way the old one came (cookie or body) |
 | POST | `/api/auth/logout` | – | `auth/logout` — revokes the login's refresh tokens, clears the cookies |
 | POST | `/api/auth/password-reset-requests` | – | `auth/passwordresetrequest` — "forgot password": always 202, emails a link valid 1 h |
 | POST | `/api/auth/password-resets` | – | `auth/passwordreset` — the link's `token` + a new password: 204, every session and pending login ends |
@@ -297,8 +297,11 @@ leads straight to the logs.
 
 Refresh tokens rotate on every refresh and live `REFRESH_TOKEN_DURATION` (default 7 days) from the last refresh,
 so an active user stays logged in — on a device logged in with `"trust_device": true`. Without it the login
-ends `UNTRUSTED_SESSION_DURATION` (default 7 days) after it, refresh or not. A client that doesn't use the cookies must store the new `refresh_token`
-from `meta` each time: a spent one presented again revokes the whole login.
+ends `UNTRUSTED_SESSION_DURATION` (default 7 days) after it, refresh or not. Tokens come back in the HttpOnly cookies
+**or** in the body, never both (decision 0045): a browser asks for nothing and gets cookies (the answer's `meta`
+has only the expiry times); a client that doesn't use the cookies sends `"token_delivery": "body"` with the login
+code and refreshes with the token in a `sessions` document, and must store the new `refresh_token` from `meta`
+each time: a spent one presented again revokes the whole login.
 
 A new account is always a `user`;
 promote the first admin by hand: `UPDATE users SET role = 'admin' WHERE email = '...';`

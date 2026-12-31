@@ -14,16 +14,22 @@ type RefreshTokenRequest struct {
 }
 
 // RefreshTokenFromRequest returns the caller's refresh token: the cookie when
-// present, else the document's refresh_token ("" when neither). ok is false
+// present, else the document's refresh_token ("" when neither). from says how
+// it came (decision 0045): TokenDeliveryBody only for a token taken from the
+// document; the cookie, and no token at all, are TokenDeliveryCookie (a
+// browser whose cookie is gone still gets its cookies cleared). ok is false
 // when the body isn't a valid document; the error is already written.
-func RefreshTokenFromRequest(c *gin.Context) (token string, ok bool) {
+func RefreshTokenFromRequest(c *gin.Context) (token string, from TokenDelivery, ok bool) {
 	var req RefreshTokenRequest
 	if !handlerutil.BindResource(c, handlerutil.ResourceSpec{Type: SessionsRT, Optional: true}, &req) {
-		return "", false
+		return "", "", false
 	}
 
 	if cookie, err := c.Cookie(internalsharedconstant.RefreshTokenCookieKey); err == nil && cookie != "" {
-		return cookie, true
+		return cookie, TokenDeliveryCookie, true
 	}
-	return req.RefreshToken, true
+	if req.RefreshToken != "" {
+		return req.RefreshToken, TokenDeliveryBody, true
+	}
+	return "", TokenDeliveryCookie, true
 }

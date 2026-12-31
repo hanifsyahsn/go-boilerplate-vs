@@ -323,6 +323,7 @@ type testPayload struct {
 	Pass     string   `validate:"nfcmaxbytes=4"`
 	Current  string   `validate:"checkmaxbytes=4"`
 	NewPass  string   `validate:"assignedchars"`
+	Delivery string   `validate:"oneof=cookie body"`
 }
 
 func registerCustomValidators(v *validator.Validate) {
@@ -368,6 +369,7 @@ func TestValidatorError_U(t *testing.T) {
 		Pass:     "ééé",              // nfcmaxbytes=4 -> fails
 		Current:  "ééé",              // checkmaxbytes=4 -> fails
 		NewPass:  "a\u0378",          // assignedchars -> fails
+		Delivery: "pigeon",           // oneof -> fails, lists the values
 	}
 
 	err := v.Struct(payload)
@@ -405,6 +407,7 @@ func TestValidatorError_U(t *testing.T) {
 	assert.Equal(t, "Current must be at most 4 bytes (accented letters, non-Latin scripts and emoji take more than one byte each).",
 		byField["Current"].Detail, "checkmaxbytes too")
 	assert.Equal(t, "NewPass contains a character that isn't in Unicode yet; remove it.", byField["NewPass"].Detail)
+	assert.Equal(t, "Delivery must be one of: cookie, body.", byField["Delivery"].Detail)
 	assert.Equal(t, "/Name", byField["Name"].Pointer)
 }
 

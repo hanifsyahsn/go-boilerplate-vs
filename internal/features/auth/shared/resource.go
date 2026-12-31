@@ -34,10 +34,11 @@ func NewUserResource(id int64, name, email, role string) UserResource {
 	return UserResource{ID: strconv.FormatInt(id, 10), Name: name, Email: email, Role: role}
 }
 
-// TokenMeta is written under the response "meta" of login / refresh, for
-// clients that don't use the cookies (mobile, server-to-server). A refresh
-// rotates the refresh token, so both carry a new one: the client must store
-// it, the old one is spent.
+// TokenMeta is the response "meta" of a pair delivered in the body (decision
+// 0045: token_delivery "body" at the login-code verification, a refresh token
+// sent in a body), for clients that don't use the cookies (mobile,
+// server-to-server). A refresh rotates the refresh token, so both carry a new
+// one: the client must store it, the old one is spent.
 type TokenMeta struct {
 	AccessToken           string    `json:"access_token"`
 	AccessTokenExpiresAt  time.Time `json:"access_token_expires_at"`
