@@ -180,7 +180,7 @@ func TestObservabilityStack_ContainersHardened_U(t *testing.T) {
 		{name: "no container runs privileged", line: regexp.MustCompile(`(?m)^\s+privileged:`), present: false},
 	}
 	services := composeServices(t, readRepoFile(t, "deploy/observability/docker-compose.yml"))
-	require.Len(t, services, 5, "the stack's five containers not found: the pattern no longer matches the compose file")
+	require.Len(t, services, 6, "the stack's six containers not found: the pattern no longer matches the compose file")
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			var wrong []string
@@ -198,6 +198,19 @@ func TestObservabilityStack_ContainersHardened_U(t *testing.T) {
 	})
 	t.Run("the socket proxy keeps a writable /run and /tmp (its pid file and the config its entrypoint renders)", func(t *testing.T) {
 		require.Regexp(t, `(?m)^    tmpfs:\n      - /run\n      - /tmp$`, services["docker-socket-proxy"])
+	})
+	t.Run("Alertmanager keeps its state in a volume and reads the Telegram bot token and chat id as secret files", func(t *testing.T) {
+		require.Regexp(t, `(?m)^      - alertmanager_data:/alertmanager$`, services["alertmanager"])
+		require.Regexp(t, `(?m)^    secrets:\n      - telegram_bot_token\n      - telegram_chat_id$`, services["alertmanager"])
+		require.NotContains(t, services["alertmanager"], "TELEGRAM", "never through the environment")
+	})
+	t.Run("Alertmanager, which has no login, is reached only on 127.0.0.1 and the stack's own network, as one instance", func(t *testing.T) {
+		block := services["alertmanager"]
+		require.Regexp(t, `(?m)^    ports:\n      - "127\.0\.0\.1:\$\{ALERTMANAGER_LOCAL_PORT:-9094\}:9093"$`, block)
+		require.Regexp(t, `(?m)^    networks:\n      - observability$`, block)
+		require.NotContains(t, block, "internal_network", "a service container could silence or fake an alert")
+		require.Regexp(t, `(?m)^      - --cluster\.listen-address=$`, block)
+		require.Regexp(t, `(?m)^      - \./alertmanager:/etc/alertmanager:ro$`, block)
 	})
 	t.Run("Alloy runs as its image's own non-root user, not the image's default root", func(t *testing.T) {
 		require.Regexp(t, `(?m)^    user: "473:473"$`, services["alloy"])

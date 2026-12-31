@@ -1,4 +1,4 @@
-# The observability stack (decision 0038 item 3): one per host, shared by every service on it.
+# The observability stack (decision 0038 items 3 and 4): one per host, shared by every service on it.
 #
 #   Prometheus  scrapes each service's GET /metrics every 15 s over internal_network (the services' containers are
 #               there already), keeps 90 days, evaluates the alert rules in prometheus/rules/.
@@ -7,15 +7,18 @@
 #   docker-socket-proxy
 #               the only container with the Docker socket, read-only, and only the five reads Alloy makes
 #               (socket-proxy/haproxy.cfg.template): Alloy never holds the socket (it would be root on the host).
+#   Alertmanager
+#               sends the alerts Prometheus fires to Telegram (alertmanager/; the bot token and chat id in secrets/).
 #   Grafana     the dashboard (grafana/dashboards/) over both, with the alert rules shown under Alerting.
 #
-# Every published port binds 127.0.0.1 (decision 0022 item 8): Grafana and Prometheus are reached through an SSH
-# tunnel, never through nginx or a public port. Loki and Alloy publish nothing. Prometheus asks for a login (user
+# Every published port binds 127.0.0.1 (decision 0022 item 8): Grafana, Prometheus and Alertmanager are reached
+# through an SSH tunnel, never through nginx or a public port. Loki and Alloy publish nothing. Prometheus asks for a login (user
 # `prometheus`, the password in secrets/): every container on internal_network can reach its port.
 #
 # Before the first `docker compose up -d`: internal_network exists (the services create it), .env is filled from
-# .env.example, ./secrets.sh has made secrets/, and each service has its targets file in prometheus/targets/ (see
-# README.md). Started without secrets/, Docker puts empty folders where the two files belong and Prometheus refuses to
+# .env.example, ./secrets.sh has made secrets/, the Telegram bot token and chat id are in secrets/ (README.md
+# *Alerts*; without them Alertmanager starts but every send fails), and each service has its targets file in
+# prometheus/targets/ (see README.md). Started without secrets/, Docker puts empty folders where the two files belong and Prometheus refuses to
 # start ("Unable to validate web configuration file"): it never runs without its login.
 #
 # Images are pinned by tag and digest; bump them on purpose (README.md *Upgrading*), then `make obs_check`.
@@ -55,6 +58,33 @@ services:
     networks:
       - observability
       - internal_network
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    container_name: observability_alertmanager
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      # One instance per host: no cluster gossip port.
+      - --cluster.listen-address=
+    # Its UI (silences, what is firing) through the SSH tunnel only: it has no login, and anyone reaching it can
+    # silence an alert. Prometheus reaches it on the observability network; the services' network can't.
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_LOCAL_PORT:-9094}:9093"
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+      # Silences and which notifications went out, so a restart doesn't send every firing alert again.
+      - alertmanager_data:/alertmanager
+    secrets:
+      - telegram_bot_token
+      - telegram_chat_id
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    logging: *logging
+    networks:
+      - observability
 
   loki:
     image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
@@ -162,6 +192,11 @@ secrets:
     file: ./secrets/prometheus_web.yml
   prometheus_password:
     file: ./secrets/prometheus_password
+  # Written by hand (README.md *Alerts*): the bot's token from @BotFather and the chat's numeric id.
+  telegram_bot_token:
+    file: ./secrets/telegram_bot_token
+  telegram_chat_id:
+    file: ./secrets/telegram_chat_id
 
 networks:
   observability:
@@ -177,6 +212,7 @@ networks:
 
 volumes:
   prometheus_data:
+  alertmanager_data:
   loki_data:
   alloy_data:
   grafana_data:

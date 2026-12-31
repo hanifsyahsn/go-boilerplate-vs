@@ -8,6 +8,12 @@ global:
 rule_files:
   - /etc/prometheus/rules/*.yml
 
+# Firing alerts go to the stack's Alertmanager (decision 0038 item 4), which sends them to Telegram.
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 scrape_configs:
   # Every service's GET /metrics: one file per service in targets/ (container name : METRICS_PORT on
   # internal_network, with its `service` label). Prometheus re-reads the folder every minute: adding a service
@@ -33,3 +39,6 @@ scrape_configs:
   - job_name: alloy
     static_configs:
       - targets: ["alloy:12345"]
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]

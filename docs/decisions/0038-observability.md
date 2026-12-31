@@ -2,7 +2,8 @@
 
 Status: built (2026-12-29) — items 1 (the app's metrics), 2 (auth counters) and 3 (the host stack); amended
 2026-12-30: Prometheus asks for a login (item 3); amended 2026-12-31: the socket proxy allows only Alloy's
-requests, and every container drops all capabilities with a read-only root filesystem (item 3)
+requests, and every container drops all capabilities with a read-only root filesystem (item 3); amended 2026-12-31:
+the alerts are delivered, an Alertmanager sends them to Telegram (item 4)
 
 A service told us what happened only through its logs (`log/slog`, JSON in production) and the ops alerts (0011):
 nothing showed a trend (requests per route, latency, the DB pool filling up, a rate limit refusing more and more), and
@@ -78,12 +79,11 @@ metrics, one place to read its logs, and one dashboard.
      `compose_service`, and `level` from a JSON line; `request_id` / `user_id` stay in the line.
    - **Grafana** with the two data sources and the *Service overview* dashboard provisioned read-only (sign-up and
      anonymous access off, no update checks); admin password from the stack's `.env`, first start only.
-   - **Example alert rules** (`prometheus/rules/app.yml`), each with a firing and a quiet `promtool` test; evaluated,
-     not delivered (a host adds an Alertmanager or contact point; the services' urgent events already reach Telegram,
-     0011).
-   - Every published port on `127.0.0.1` (Grafana, Prometheus), reached through an SSH tunnel; images pinned by tag
+   - **Example alert rules** (`prometheus/rules/app.yml`), each with a firing and a quiet `promtool` test; evaluated
+     by Prometheus and delivered through the stack's Alertmanager (item 4).
+   - Every published port on `127.0.0.1` (Grafana, Prometheus, and Alertmanager since item 4), reached through an SSH tunnel; images pinned by tag
      + digest. **Every container runs with no Linux capability, a read-only root filesystem and `no-new-privileges`**
-     (amended 2026-12-31: `cap_drop: [ALL]` on all five, Grafana read-only too with a tmpfs `/tmp`); data only in the
+     (amended 2026-12-31: `cap_drop: [ALL]` on all five, and Alertmanager since item 4, Grafana read-only too with a tmpfs `/tmp`); data only in the
      named volumes. A unit test holds the compose file to it; `login_test.sh` and `socket_proxy_test.sh` run the five
      images with the same flags. `make obs_check` (in `make ci` through `ci_config`) checks the configs with the images' own binaries;
      a unit test in `internal/platform/metrics` holds the dashboard and the rules to the metric names the code
@@ -92,6 +92,33 @@ metrics, one place to read its logs, and one dashboard.
      cleanup results, the revoke reasons, the security alert rules, each observed limiter): a series that first
      appears at 1 is no increase to `increase()`, so the first dropped row or failed run would never alert.
 
+4. **The alerts are delivered** (amended 2026-12-31). Before, the rules were evaluated and shown, and nobody was told:
+   an alert nobody receives is a dashboard nobody watches. The stack gets a sixth container, **Alertmanager**
+   (`prom/alertmanager`, pinned by digest, hardened like the others: no capability, read-only, `no-new-privileges`,
+   its state in the `alertmanager_data` volume), and Prometheus sends its firing alerts to it (`alerting:` in
+   `prometheus.yml`).
+   - **Telegram**, the channel the services' own alerts already use (0011): the bot token and the chat id are files
+     in `secrets/` mounted as compose secrets (`bot_token_file`, `chat_id_file`), never in `.env`, the compose file or
+     a tracked file.
+   - One message per rule and service (`group_by: [alertname, service]`, 30 s wait, 5 min between updates, a repeat
+     every 4 h), `RESOLVED` when it clears, plain text (an annotation can't break markup). The text is the labels and
+     annotations only, so no user data (labels never carry one, logging.md *Metrics*).
+   - Not Grafana's contact points: Grafana sends only its own alert rules, and these are Prometheus' rules, tested
+     with `promtool`; one rule engine, one delivery.
+   - Alertmanager has no login: published on `127.0.0.1` (silences through the SSH tunnel), host port
+     `ALERTMANAGER_LOCAL_PORT` 9094 (9093 is a service's green slot by default, 0035), and on the `observability`
+     network only, which no service container joins.
+   - A partly cleared group (several instances, reasons or rules) says which part cleared (`Resolved (n):`).
+   - A failed send never logs the bot token (Alertmanager redacts the URL; `alert_delivery_test.sh` holds the pinned
+     image to it).
+   - **Checked:** `amtool check-config` and `alert_delivery_test.sh` in `make obs_check` (a firing and a resolved
+     alert, a partly cleared group and an unreachable Telegram, through the real config to a stub of Telegram's Bot
+     API, the token and chat id read from the files);
+     `TestObservabilityStack_ContainersHardened_U` holds the compose file to the volume, the two secrets and no
+     Telegram value in the environment.
+   - The delivery's own failure (a revoked token) shows in Alertmanager's log and its
+     `alertmanager_notifications_failed_total` (scraped); it can't alert through the channel that broke.
+
 ## Consequences
 
 - A derived service gets the metrics by updating; it adds its own counters in `internal/platform/metrics` with the
@@ -99,5 +126,5 @@ metrics, one place to read its logs, and one dashboard.
 - `.env` gains `METRICS_ADDRESS`, `METRICS_PORT`, `LOCAL_METRICS_ADDRESS`, `LOCAL_METRICS_ADDRESS_BLUE`,
   `LOCAL_METRICS_ADDRESS_GREEN` (compose needs the last four; three different host ports).
 - `prometheus/client_golang` and `client_model` are direct dependencies (scanned by `make sec`, 0002).
-- A host runs one more stack (five containers, roughly 0.5–1 GB of memory and the disk for 90 days); a derived
+- A host runs one more stack (six containers since item 4, roughly 0.5–1 GB of memory and the disk for 90 days); a derived
   service adds its targets file there, its new metrics to the dashboard, and an alert with its test if it needs one.

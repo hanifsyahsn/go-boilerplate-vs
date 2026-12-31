@@ -248,8 +248,9 @@ ci_config:
 # runs (the same pins as its compose file): Prometheus' config and alert rules (promtool check), the rules' behaviour
 # tests (promtool test rules), Loki's config (-verify-config), Alloy's config (validate + fmt --test), the compose
 # file itself, Prometheus' login end to end (login_test.sh: Prometheus and Grafana run on a throwaway network,
-# removed after) and the socket proxy's allow list end to end (socket_proxy_test.sh: the proxy over the real Docker
-# socket, read-only, then Loki + Alloy through it; removed after). Every check runs; fails at the end if any did. The Go side (dashboard and rules read only metrics the
+# removed after), the socket proxy's allow list end to end (socket_proxy_test.sh: the proxy over the real Docker
+# socket, read-only, then Loki + Alloy through it; removed after), Alertmanager's config (amtool check-config) and
+# the alert delivery end to end (alert_delivery_test.sh: Alertmanager next to a stub of Telegram; removed after). Every check runs; fails at the end if any did. The Go side (dashboard and rules read only metrics the
 # service serves) is a unit test in internal/platform/metrics.
 OBS_DIR := deploy/observability
 OBS_PROMETHEUS_IMAGE ?= prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
@@ -257,6 +258,7 @@ OBS_LOKI_IMAGE ?= grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb
 OBS_ALLOY_IMAGE ?= grafana/alloy:v1.23.0@sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
 OBS_GRAFANA_IMAGE ?= grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
 OBS_SOCKET_PROXY_IMAGE ?= tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
+OBS_ALERTMANAGER_IMAGE ?= prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
 
 obs_check:
 	@status=0; obs="$(CURDIR)/$(OBS_DIR)"; \
@@ -267,6 +269,9 @@ obs_check:
 	echo "== obs: alert rule tests"; \
 	run -v "$$obs/prometheus:/etc/prometheus:ro" -w /etc/prometheus/tests --entrypoint promtool $(OBS_PROMETHEUS_IMAGE) \
 		test rules app_test.yml || status=1; \
+	echo "== obs: alertmanager config"; \
+	run -v "$$obs/alertmanager:/etc/alertmanager:ro" --entrypoint amtool $(OBS_ALERTMANAGER_IMAGE) \
+		check-config /etc/alertmanager/alertmanager.yml || status=1; \
 	echo "== obs: loki config"; \
 	run -v "$$obs/loki:/etc/loki:ro" $(OBS_LOKI_IMAGE) -config.file=/etc/loki/loki.yml -verify-config || status=1; \
 	echo "== obs: alloy config"; \
@@ -278,7 +283,8 @@ obs_check:
 		--env-file $(OBS_DIR)/.env.example config -q || status=1; \
 	pins=$$(grep -h "image: " $(OBS_DIR)/docker-compose.yml | grep -v "@sha256:"); \
 	if [ -n "$$pins" ]; then echo "images not pinned by digest:"; echo "$$pins"; status=1; fi; \
-	for img in $(OBS_PROMETHEUS_IMAGE) $(OBS_LOKI_IMAGE) $(OBS_ALLOY_IMAGE) $(OBS_GRAFANA_IMAGE) $(OBS_SOCKET_PROXY_IMAGE); do \
+	for img in $(OBS_PROMETHEUS_IMAGE) $(OBS_LOKI_IMAGE) $(OBS_ALLOY_IMAGE) $(OBS_GRAFANA_IMAGE) $(OBS_SOCKET_PROXY_IMAGE) \
+		$(OBS_ALERTMANAGER_IMAGE); do \
 		grep -q "image: $$img$$" $(OBS_DIR)/docker-compose.yml || { echo "$$img differs from the compose file's pin"; status=1; }; \
 	done; \
 	echo "== obs: prometheus login"; \
@@ -287,6 +293,8 @@ obs_check:
 	echo "== obs: socket proxy allow list"; \
 	OBS_SOCKET_PROXY_IMAGE=$(OBS_SOCKET_PROXY_IMAGE) OBS_LOKI_IMAGE=$(OBS_LOKI_IMAGE) OBS_ALLOY_IMAGE=$(OBS_ALLOY_IMAGE) \
 		bash $(OBS_DIR)/socket_proxy_test.sh || status=1; \
+	echo "== obs: alert delivery"; \
+	OBS_ALERTMANAGER_IMAGE=$(OBS_ALERTMANAGER_IMAGE) bash $(OBS_DIR)/alert_delivery_test.sh || status=1; \
 	if [ $$status -ne 0 ]; then echo "== obs_check: FAILED (see above)"; else echo "== obs_check: all clean"; fi; \
 	exit $$status
 

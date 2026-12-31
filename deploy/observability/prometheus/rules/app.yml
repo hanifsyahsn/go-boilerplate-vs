@@ -1,6 +1,7 @@
 # Example alert rules over the services' metrics (decision 0038 item 3). Every rule groups by `service` (the label of
-# its targets file), never by anything a client controls. Prometheus evaluates them; Grafana shows them under
-# Alerting (data source rules). Sending them anywhere (Alertmanager, a Grafana contact point) is a host's choice.
+# its targets file), never by anything a client controls. Prometheus evaluates them and sends the firing ones to the
+# stack's Alertmanager, which sends them to Telegram (decision 0038 item 4: its `summary` and `description` are the
+# message); Grafana shows them under Alerting (data source rules).
 # Each rule has its behaviour tests in the tests folder next to this one (`make obs_check`). The thresholds are a starting
 # point: tune them per service from what its dashboard shows.
 groups:

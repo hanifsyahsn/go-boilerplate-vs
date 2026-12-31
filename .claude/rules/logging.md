@@ -152,6 +152,8 @@ one); `GET /metrics` is served only on `METRICS_ADDRESS` (a listener of its own,
 - **The host stack reads the metrics by name** (`deploy/observability`, its `README.md`): a renamed metric is changed
   in the dashboard and the alert rules in the same change; `TestObservabilityStack_*_U` fails otherwise, and also
   when a declared metric has no panel or an alert rule no `promtool` test. A new alert rule gets a firing and a
-  quiet case in `prometheus/tests/app_test.yml`; `make obs_check` runs them.
+  quiet case in `prometheus/tests/app_test.yml`; `make obs_check` runs them. **A firing rule reaches Telegram**
+  through the stack's Alertmanager (decision 0038 item 4; one message per rule and service): its `summary` and
+  `description` are the message, so they say what is wrong and where to look, with labels only, never user data.
 - **Tests read the delta**, not the value: the registry is the package's and other tests add to it —
   `before := testutil.ToFloat64(c)`, act, `require.InDelta(t, before+n, testutil.ToFloat64(c), 0)`.
