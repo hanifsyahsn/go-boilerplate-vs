@@ -93,7 +93,8 @@ back. `make check_short` (unit tests only) is for iterating; it doesn't replace 
 
 ### A piece: done checklist, size, review stop (decision 0016)
 
-- **Done, in this order:** `make check` green → `docs/API.md` updated if the API changed → every agreed
+- **Done, in this order:** `make check` green → `docs/API.md` updated if the API changed (a new / removed
+  route also its row in the README's *Endpoints* table: `TestNewRouter_READMEListsEveryEndpoint_U` fails otherwise) → every agreed
   behaviour has an outcome-asserting test, reported as a behaviour → test mapping (a new resource-by-id route:
   its no-access test, listed in the router guard — decision 0024) → 100% coverage of new,
   non-generated code (`make test_coverage`; coverage supports, the mapping answers "is it safe?"). Only then

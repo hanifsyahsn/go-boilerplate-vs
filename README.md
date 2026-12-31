@@ -5,8 +5,10 @@ A Go 1.26 HTTP API boilerplate organised as **vertical slices**: every endpoint 
 auth, a **JSON:API 1.1** API (request and response documents, content negotiation, include / sparse
 fieldsets / sort / pagination / filter), gomock + testcontainers tests.
 
-It ships with a working example: auth (register / login / refresh / logout), `GET /api/me`, a `notes` CRUD
-domain and an admin user directory — copy a slice to start a new one.
+It ships with a working example: auth (register, a two-step login with an emailed code, refresh, logout, forgot /
+change password, email verification, signed-in devices), `GET /api/me`, a `notes` CRUD domain and an admin user
+directory — copy a slice to start a new one. Every endpoint is listed under [Endpoints](#endpoints); the full
+contract is [`docs/API.md`](docs/API.md).
 
 ## Quick start
 
@@ -214,13 +216,20 @@ drill; `internal/platform/backup` tests both scripts on real dumps.
 |---|---|---|---|
 | GET | `/healthz` | – | router (liveness) |
 | GET | `/readyz` | – | router (readiness: the database answers, decision 0042) |
-| POST | `/api/auth/register` | – | `auth/register` |
+| POST | `/api/auth/register` | – | `auth/register` — always 202, a new and a taken email alike; the work and the email happen afterwards (decision 0033) |
 | POST | `/api/auth/login` | – | `auth/login` — step 1: the password; answers 202 `login-challenges` and emails a 6-digit code |
 | POST | `/api/auth/login-otp-verifications` | – | `auth/loginotpverification` — step 2: the code; sets the cookies, tokens also in `meta` |
 | POST | `/api/auth/login-otp-resends` | – | `auth/loginotpresend` — a new code for a pending login (60 s apart, 3 at most) |
 | POST | `/api/auth/refresh` | refresh token (cookie or body) | `auth/refresh` — rotates: a new access **and** refresh token |
 | POST | `/api/auth/logout` | – | `auth/logout` — revokes the login's refresh tokens, clears the cookies |
-| GET | `/api/me` | user | `me` |
+| POST | `/api/auth/password-reset-requests` | – | `auth/passwordresetrequest` — "forgot password": always 202, emails a link valid 1 h |
+| POST | `/api/auth/password-resets` | – | `auth/passwordreset` — the link's `token` + a new password: 204, every session and pending login ends |
+| POST | `/api/auth/password-changes` | user | `auth/passwordchange` — `current_password` + `password`: 204, every **other** device is signed out |
+| POST | `/api/auth/email-verifications` | – | `auth/emailverification` — the verification link's `token`: 204, the email counts as verified |
+| GET | `/api/me` | user | `me` — the caller's account, `email_verified` included |
+| POST | `/api/me/email-verification-requests` | user | `auth/emailverificationrequest` — a new verification link (202); 409 if already verified |
+| GET | `/api/me/sessions` | user | `session/list` — the caller's signed-in devices (`current` marks this one), `sort` (`last_used_at`, `created_at`) |
+| DELETE | `/api/me/sessions/:id` | user (owner) | `session/revoke` — signs that device out (204); the current one = a logout |
 | POST | `/api/notes` | user | `note/create` |
 | GET | `/api/notes` | user | `note/list` — `filter[q]`, `sort` (`title`, `created_at`, `updated_at`, `-` = desc), `page[number]`, `page[size]` |
 | GET | `/api/notes/:id` | user (owner) | `note/detail` |
