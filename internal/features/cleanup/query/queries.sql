@@ -4,12 +4,13 @@
 -- name: DeleteExpiredRefreshTokens :execrows
 -- Refresh tokens past their own expiry or their session's cap. A revoked
 -- token that hasn't expired is kept: reuse detection needs its row (a spent
--- token presented again must still be found).
+-- token presented again must still be found). LEAST skips a NULL session cap
+-- (a trusted session), and is the expression of refresh_tokens_expiry_idx
+-- (migration 000013): written any other way, the delete scans the table.
 DELETE FROM refresh_tokens
 WHERE jti IN (SELECT rt.jti
               FROM refresh_tokens rt
-              WHERE rt.expires_at < now()
-                 OR rt.session_expires_at < now()
+              WHERE LEAST(rt.expires_at, rt.session_expires_at) < now()
               LIMIT sqlc.arg(batch_size)::int);
 
 -- name: DeleteOrphanSessions :execrows

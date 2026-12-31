@@ -50,8 +50,7 @@ const deleteExpiredRefreshTokens = `-- name: DeleteExpiredRefreshTokens :execrow
 DELETE FROM refresh_tokens
 WHERE jti IN (SELECT rt.jti
               FROM refresh_tokens rt
-              WHERE rt.expires_at < now()
-                 OR rt.session_expires_at < now()
+              WHERE LEAST(rt.expires_at, rt.session_expires_at) < now()
               LIMIT $1::int)
 `
 
@@ -59,7 +58,9 @@ WHERE jti IN (SELECT rt.jti
 // lock; the worker repeats a delete until a batch comes back short.
 // Refresh tokens past their own expiry or their session's cap. A revoked
 // token that hasn't expired is kept: reuse detection needs its row (a spent
-// token presented again must still be found).
+// token presented again must still be found). LEAST skips a NULL session cap
+// (a trusted session), and is the expression of refresh_tokens_expiry_idx
+// (migration 000013): written any other way, the delete scans the table.
 func (q *Queries) DeleteExpiredRefreshTokens(ctx context.Context, batchSize int32) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteExpiredRefreshTokens, batchSize)
 	if err != nil {

@@ -2,6 +2,9 @@ package cleanup
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,19 +44,25 @@ func TestWorker_RunOnce_I(t *testing.T) {
 		{name: "refresh tokens: expired and past-cap ones deleted, a live one and a revoked-but-unexpired one kept",
 			retention: 0, batchSize: 10_000, run: func(t *testing.T, w *Worker, userID int64) {
 				expired, capped, live, revoked := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+				expiredUnderCap, liveUnderCap := uuid.New(), uuid.New()
 				testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: expired, UserID: userID, ExpiresAt: hourAgo})
 				testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: capped, UserID: userID, SessionExpiresAt: &hourAgo})
 				testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: live, UserID: userID})
 				testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: revoked, UserID: userID, RevokedAt: &hourAgo})
+				// An untrusted session's tokens: the earlier of the token's expiry and the session's cap decides.
+				testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: expiredUnderCap, UserID: userID, ExpiresAt: hourAgo, SessionExpiresAt: &inAnHour})
+				testhelper.SeedRefreshToken(t, testDB, testhelper.SeedRefreshTokenParams{Jti: liveUnderCap, UserID: userID, SessionExpiresAt: &inAnHour})
 
 				res := w.RunOnce(context.Background())
-				require.Equal(t, int64(2), res.RefreshTokens)
+				require.Equal(t, int64(3), res.RefreshTokens)
 				const q = `SELECT 1 FROM refresh_tokens WHERE jti = $1`
 				require.False(t, exists(t, q, expired))
 				require.False(t, exists(t, q, capped))
+				require.False(t, exists(t, q, expiredUnderCap), "an expired token goes even while its session's cap is ahead")
 				require.True(t, exists(t, q, live))
+				require.True(t, exists(t, q, liveUnderCap), "a live token under a cap still ahead is kept")
 				require.True(t, exists(t, q, revoked), "reuse detection still needs a spent token's row")
-				require.Equal(t, int64(2), res.AuthSessions, "the two sessions left without a token go too")
+				require.Equal(t, int64(3), res.AuthSessions, "the three sessions left without a token go too")
 			}},
 		{name: "sessions: one whose family has no token left is deleted, one with a token kept",
 			retention: 0, batchSize: 10_000, run: func(t *testing.T, w *Worker, userID int64) {
@@ -204,6 +213,80 @@ func TestWorker_SecurityAlertClaimRace_I(t *testing.T) {
 			require.NoError(t, claim.Commit())
 			require.Zero(t, <-deleted, "the renewed claim was deleted")
 			require.True(t, exists(t, `SELECT 1 FROM security_alerts WHERE subject = $1`, "203.0.113.7"))
+		})
+	}
+}
+
+// cleanupDeletes cuts query/queries.sql into its named statements, with each sqlc.arg replaced by a value Postgres
+// can plan (EXPLAIN takes no parameters).
+func cleanupDeletes(t *testing.T) map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("query", "queries.sql"))
+	require.NoError(t, err)
+	args := strings.NewReplacer("sqlc.arg(batch_size)::int", "10000", "sqlc.arg(before)::timestamptz", "now()")
+	out := map[string]string{}
+	for _, part := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "-- name: ")[1:] {
+		name, body, _ := strings.Cut(part, " ")
+		_, sql, _ := strings.Cut(body, "\n")
+		out[name] = args.Replace(sql)
+	}
+	return out
+}
+
+// TestCleanup_DeletesUseAnIndex_I (migrations 000013, 000014): each time-bounded cleanup delete can find its rows
+// through an index, so a run's batches — and its last, short one — don't read the whole table. With sequential scans
+// priced out, a plan that still reads the table means no index matches the query's condition (an index on
+// expires_at alone can't serve an OR with session_expires_at; refresh_tokens_expiry_idx is on LEAST(...)).
+func TestCleanup_DeletesUseAnIndex_I(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	deletes := cleanupDeletes(t)
+	testCases := []struct {
+		name  string
+		query string
+		table string
+		index string // the index the condition is served by
+	}{
+		{name: "refresh tokens past their expiry or their session's cap", query: "DeleteExpiredRefreshTokens", table: "refresh_tokens", index: "refresh_tokens_expiry_idx"},
+		{name: "one-time email tokens past their expiry", query: "DeleteExpiredAuthTokens", table: "auth_tokens", index: "auth_tokens_expires_at_idx"},
+		{name: "login challenges past their expiry", query: "DeleteExpiredLoginChallenges", table: "login_otps", index: "login_otps_expires_at_idx"},
+		{name: "activity rows older than the retention", query: "DeleteOldActivityLogs", table: "api_activity_logs", index: "api_activity_logs_occurred_at_idx"},
+		{name: "security alert claims older than the longest window", query: "DeleteOldSecurityAlerts", table: "security_alerts", index: "security_alerts_alerted_at_idx"},
+	}
+	// Every delete of the file is listed here but the orphan sessions' (it has no time bound: NOT EXISTS over
+	// refresh_tokens' family index), so a new one fails this test until it says which index serves it.
+	t.Run("every time-bounded delete of query/queries.sql is checked", func(t *testing.T) {
+		listed := map[string]bool{"DeleteOrphanSessions": true}
+		for _, tc := range testCases {
+			listed[tc.query] = true
+		}
+		for name := range deletes {
+			require.True(t, listed[name], "%s has no case here: add it with the index that serves its condition", name)
+		}
+	})
+	for _, tc := range testCases {
+		t.Run(tc.name+" are found through an index", func(t *testing.T) {
+			sql, ok := deletes[tc.query]
+			require.True(t, ok, "%s not in query/queries.sql", tc.query)
+			tx, err := testDB.Begin()
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback() }()
+			_, err = tx.Exec(`SET LOCAL enable_seqscan = off`)
+			require.NoError(t, err)
+			rows, err := tx.Query(`EXPLAIN ` + sql) // #nosec G202 -- the repository's own query file
+			require.NoError(t, err)
+			defer func() { _ = rows.Close() }()
+			var plan []string
+			for rows.Next() {
+				var line string
+				require.NoError(t, rows.Scan(&line))
+				plan = append(plan, line)
+			}
+			require.NoError(t, rows.Err())
+			text := strings.Join(plan, "\n")
+			require.NotRegexp(t, `Seq Scan on `+tc.table+`\b`, text, "no index serves the delete's condition:\n%s", text)
+			require.Regexp(t, `Index (Only )?Scan (using|on) `+tc.index+`\b`, text, "the condition isn't served by %s:\n%s", tc.index, text)
 		})
 	}
 }

@@ -1,0 +1,11 @@
+-- The cleanup worker (decision 0005) deletes refresh tokens past their own expiry or their session's cap, 10,000 a
+-- batch, by LEAST(expires_at, session_expires_at) (LEAST skips a NULL cap: a trusted session has none). Without an
+-- index every batch was a sequential scan of the whole table, dead rows of the batches before included, and the
+-- last, short batch of every run read every row. Measured on 1M rows with 100k expired: 3.1 s → 1.3 s per run, and
+-- the last batch reads only the index.
+-- CONCURRENTLY, alone in its file: refresh_tokens is written on every login and refresh, and a plain CREATE INDEX
+-- would hold their inserts for the whole build (seconds on a big table). It can't run in a transaction, so this
+-- file has no BEGIN / lock_timeout (it takes no lock that blocks a write). If it fails half way it leaves an
+-- INVALID index and the version dirty: DROP INDEX CONCURRENTLY IF EXISTS refresh_tokens_expiry_idx;, then
+-- make migrate_dirty SEQ=12 and run it again.
+CREATE INDEX CONCURRENTLY refresh_tokens_expiry_idx ON refresh_tokens ((LEAST(expires_at, session_expires_at)));

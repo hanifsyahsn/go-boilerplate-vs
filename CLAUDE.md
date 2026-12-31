@@ -338,7 +338,9 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   '5s'; …; COMMIT;` (000009): it gives up instead of waiting behind a running write while those writes queue
   behind it. `SET LOCAL`, never a plain `SET`: migrate runs a whole run on one connection, so a session setting
   would reach the later migrations. A timed-out run leaves the version dirty →
-  `make migrate_dirty SEQ=<previous>`, then run it again (`TestMigration_LockTimeout_I`).
+  `make migrate_dirty SEQ=<previous>`, then run it again (`TestMigration_LockTimeout_I`). **An index on such a
+  table** is the exception: `CREATE INDEX CONCURRENTLY`, alone in its file, no transaction (000013; a plain one holds
+  the table's writes for the whole build), with the runbook for an `INVALID` leftover in its comment.
 - **`make sec` runs only on a developer's machine or in CI**, unlocked by `SEC_PASSWORD=imsureitislocal` typed on the
   command line (`$(origin SEC_PASSWORD)` must be `command line`, so a `.env` copied to a server can't carry it;
   `make sec_guard`), or by `make ci` / `make ci_sec`, which pass it on their own command line (decision 0037).
@@ -466,6 +468,7 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   start, then every 24 h, on every replica (idempotent deletes, 10,000 rows per batch): refresh tokens past
   their expiry or session cap (a revoked but unexpired one is **kept** — reuse detection needs it), sessions
   with no token left, expired one-time tokens, expired login challenges (`login_otps`), activity rows past
-  `ACTIVITY_LOG_RETENTION`, security alert claims (`security_alerts`, decision 0029) older than 24 h. One table's error is
+  `ACTIVITY_LOG_RETENTION`, security alert claims (`security_alerts`, decision 0029) older than 24 h — each time-bounded
+  delete through an index matching its condition (`TestCleanup_DeletesUseAnIndex_I`, 0005 part 3). One table's error is
   logged (`cleanup failed`, `table`) and the others still run; a run ends with `cleanup done` and the counts. A
   new table that grows → one more step there (one log field).

@@ -18,7 +18,9 @@ type Querier interface {
 	// lock; the worker repeats a delete until a batch comes back short.
 	// Refresh tokens past their own expiry or their session's cap. A revoked
 	// token that hasn't expired is kept: reuse detection needs its row (a spent
-	// token presented again must still be found).
+	// token presented again must still be found). LEAST skips a NULL session cap
+	// (a trusted session), and is the expression of refresh_tokens_expiry_idx
+	// (migration 000013): written any other way, the delete scans the table.
 	DeleteExpiredRefreshTokens(ctx context.Context, batchSize int32) (int64, error)
 	// Activity rows older than the retention.
 	DeleteOldActivityLogs(ctx context.Context, arg DeleteOldActivityLogsParams) (int64, error)

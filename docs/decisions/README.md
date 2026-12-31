@@ -13,7 +13,7 @@ discussion, open points marked in the file.
 | [0002](0002-baseline.md) | Baseline: what every derivative follows from the boilerplate today; amended: `make sec` before every production release, after a bump, and (2026-12-29) on every push and weekly on `master` in CI, unlocked by `make ci_sec`; trivy scans the image's OS packages; amended 2026-12-27: `tx.Exec` rolls back on a panic | built |
 | [0003](0003-rate-limit.md) | Rate limit: `Limiter` interface, token bucket, optional Redis | built |
 | [0004](0004-csrf-origin-guard.md) | CSRF `OriginGuard` | built |
-| [0005](0005-cleanup-worker.md) | Worker that deletes expired rows | built |
+| [0005](0005-cleanup-worker.md) | Worker that deletes expired rows; amended 2026-12-31: every time-bounded delete through an index (`refresh_tokens` by `LEAST(expires_at, session_expires_at)`, built `CONCURRENTLY`) | built |
 | [0006](0006-sessions-devices.md) | Signed-in devices list + remote sign-out | built |
 | [0007](0007-password-and-email-flows.md) | Forgot / change password, email verification, `Mailer` | built |
 | [0008](0008-api-activity-log.md) | API activity log | built |
