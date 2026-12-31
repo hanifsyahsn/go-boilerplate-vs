@@ -1,7 +1,7 @@
 # 0045 — Tokens in a response body only for a client that asks for them
 
-Status: **proposed** (2026-12-31) — not built. Breaking for non-browser clients (they add one attribute); the
-browser front end is not affected. Open points for the owner at the end.
+Status: **accepted** (2026-12-31; proposed the same day) — not built yet. Breaking for non-browser clients (they add
+one attribute); the browser front end is not affected. The owner's answers are in *Decided* at the end.
 
 ## Context
 The login-code verification (`POST /api/auth/login-otp-verifications`) and the refresh (`POST /api/auth/refresh`)
@@ -63,3 +63,15 @@ path, which works on every page and at any time, is the one that matters, and th
 2. In cookie mode, `meta` carries the two expiry times (proposed: the front end can schedule a refresh without
    decoding a token) — or nothing but a message.
 3. Body mode sets no cookie at all (proposed) — or cookies too, as today.
+
+## Decided (owner, 2026-12-31)
+The three proposed answers, as written above:
+1. The attribute is `token_delivery: "cookie" | "body"` (default `cookie`; any other value a 422).
+2. In cookie mode `meta` carries the two expiry times (`access_token_expires_at`, `refresh_token_expires_at`), never a
+   token.
+3. Body mode sets no cookie at all (verification and refresh alike).
+
+Web, mobile and hybrid clients on one backend: a browser (and the SSR server forwarding its `Cookie`) sends nothing
+new; a native app sends `token_delivery: "body"` once, at the code verification, keeps the tokens in its secure
+storage, calls with `Authorization: Bearer` and refreshes with the token in a body; a hybrid app (WebView) picks
+`body` too when its cookies don't reach the API's domain.
