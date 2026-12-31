@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/handlerutil"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
 )
 
@@ -20,13 +21,14 @@ import (
 //     parameters other than profile (or q) can't be satisfied: 406. One that
 //     doesn't list it at all (e.g. */*) is fine.
 //
-// Every response varies on Accept.
+// Every response varies on Accept. Its errors are logged with the request's
+// context (request_id, and the caller once one is known).
 func JSONAPIMediaType() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Writer.Header().Add("Vary", "Accept") // added: CORS adds Origin
 
 		if !acceptsJSONAPI(c.GetHeader("Accept")) {
-			jsonapi.WriteAppError(c.Writer, apperror.New(apperror.CodeNotAcceptable,
+			jsonapi.WriteErrorsContext(handlerutil.RequestContext(c), c.Writer, apperror.New(apperror.CodeNotAcceptable,
 				"Accept must allow "+jsonapi.MediaType+" without media type parameters other than profile.",
 				errors.New("JSONAPIMediaType: no acceptable JSON:API media type in Accept")).WithHeader("Accept"))
 			c.Abort()
@@ -34,7 +36,7 @@ func JSONAPIMediaType() gin.HandlerFunc {
 		}
 
 		if hasBody(c.Request) && !isJSONAPIContentType(c.GetHeader("Content-Type")) {
-			jsonapi.WriteAppError(c.Writer, apperror.New(apperror.CodeUnsupportedMedia,
+			jsonapi.WriteErrorsContext(handlerutil.RequestContext(c), c.Writer, apperror.New(apperror.CodeUnsupportedMedia,
 				"Send the request body as "+jsonapi.MediaType+".",
 				errors.New("JSONAPIMediaType: request body with a non JSON:API Content-Type")).WithHeader("Content-Type"))
 			c.Abort()

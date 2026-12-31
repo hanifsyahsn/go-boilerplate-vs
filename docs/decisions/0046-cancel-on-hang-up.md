@@ -1,7 +1,9 @@
 # 0046 — A client that hangs up cancels its request's work
 
 Status: **built** (2026-12-31; proposed and accepted the same day). Replaces the 2026-12-27 choice to keep
-gin's `ContextWithFallback` off (accepted then as a low residual risk). The owner's answers are in *Decided* at the end.
+gin's `ContextWithFallback` off (accepted then as a low residual risk). The owner's answers are in *Decided* at the end. Amended 2026-12-31 (built): the last
+error writers on `context.Background()` — `RequireRole`, `JSONAPIMediaType`, the router's 404 / 405 — write on the
+request's context too (*Built*, last item).
 
 ## Context
 A service gets the `*gin.Context` as its ctx. With gin's `ContextWithFallback` off (the default), its `Done()` is
@@ -111,3 +113,13 @@ The three proposed answers, as written above:
   existing `…OutlivesRequest_U` give-back tests already ran on a cancelled ctx.
 - Changed with it: `TestWriteError_LogContext_U` and `TestAccessTokenMiddleware_LogContext_U` (their cancelled case
   now expects `499`), `TestTx_Exec_Panic_I` (its `*gin.Context` has the fallback on, as the router sets it).
+- Amended 2026-12-31 (raised by the tier grade): `middleware.RequireRole` (403), `middleware.JSONAPIMediaType` (406 /
+  415) and the router's `NoRoute` / `NoMethod` (404 / 405) still wrote with `jsonapi.WriteError` /
+  `WriteAppError` on `context.Background()`: a refused `/api/admin` call logged `request rejected` without the
+  caller's `user_id`, so the log didn't say who was refused. All four now use
+  `jsonapi.WriteErrorsContext(handlerutil.RequestContext(c), …)`, like every other writer; no status changes (each is
+  a 4xx, which keeps its own status when the client is gone). `TestMiddleware_ErrorLogContext_U`: each refusal's
+  record carries the request id and the caller from the request's context (no response header to fall back to);
+  both middlewares mutation-checked back to `context.Background()`. No error writer outside tests calls
+  `WriteError` / `WriteAppError` / `WriteErrors` any more but `WriteValidationErrors` (a 422 with no cause: it logs
+  nothing and never becomes `499`).

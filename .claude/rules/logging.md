@@ -38,7 +38,8 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   `worker stopped` with a `worker` attribute, and (no request ctx) may log `user_id` for the user they process.
 - Writing an error from a handler / middleware: pass the **request's** context —
   `jsonapi.WriteErrorsContext(handlerutil.RequestContext(c), c.Writer, ...)` (`handlerutil.WriteError`,
-  `ParseQuery`, `ParamID` and `AccessTokenMiddleware` do): that ctx says whether the client left, which decides
+  `ParseQuery`, `ParamID`, `AccessTokenMiddleware`, `RequireRole`, `JSONAPIMediaType` and the router's 404 / 405 do;
+  `TestMiddleware_ErrorLogContext_U`): that ctx says whether the client left, which decides
   `request cancelled` + `499` against `request failed` + 5xx (decision 0046; jsonapi.md *Request flow* step 4). `RequestContext` falls back to `context.Background()` when
   `c.Request` is nil (`gin.CreateTestContext`).
 - Startup failures: `logging.Fatal("load config failed", "err", err)`. A `TestMain` may use `log.Fatalf`.

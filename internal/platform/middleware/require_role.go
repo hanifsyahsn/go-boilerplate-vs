@@ -7,6 +7,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	internalsharedconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/constant"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/handlerutil"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
 )
 
@@ -23,12 +24,13 @@ func RequireRole(allowed ...enum.Role) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		role := enum.Role(c.GetString(internalsharedconstant.UserRoleKey))
 		if _, ok := set[role]; role == "" || !ok {
-			jsonapi.WriteError(
-				c.Writer,
+			// The request's context: AccessTokenMiddleware put the caller there,
+			// so the 403's "request rejected" record names who was refused.
+			jsonapi.WriteErrorsContext(handlerutil.RequestContext(c), c.Writer, apperror.New(
 				apperror.CodeForbidden,
 				"You don't have access to this.",
 				fmt.Errorf("RequireRole: caller role %q not in %v", role, allowed),
-			)
+			))
 			c.Abort()
 			return
 		}

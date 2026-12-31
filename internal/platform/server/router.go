@@ -230,11 +230,11 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 	// 0027).
 	r.RedirectTrailingSlash = false
 	r.NoRoute(func(c *gin.Context) {
-		jsonapi.WriteError(c.Writer, apperror.CodeNotFound, "That resource doesn't exist.", nil)
+		jsonapi.WriteErrorsContext(handlerutil.RequestContext(c), c.Writer, apperror.New(apperror.CodeNotFound, "That resource doesn't exist.", nil))
 	})
 	r.NoMethod(func(c *gin.Context) {
-		jsonapi.WriteError(c.Writer, apperror.CodeMethodNotAllowed,
-			fmt.Sprintf("%s isn't allowed on this resource.", c.Request.Method), nil)
+		jsonapi.WriteErrorsContext(handlerutil.RequestContext(c), c.Writer, apperror.New(apperror.CodeMethodNotAllowed,
+			fmt.Sprintf("%s isn't allowed on this resource.", c.Request.Method), nil))
 	})
 
 	r.GET("/healthz", func(c *gin.Context) {
