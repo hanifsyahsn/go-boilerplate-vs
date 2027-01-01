@@ -1,7 +1,7 @@
 // Package backup holds the tests of deploy/backup/backup.sh and restore.sh (decision 0039). The scripts run inside
 // a Postgres container shared by two services (testhelper.SetupRolesDB), with a stub docker on PATH that runs
 // `docker exec -i <container> …` right there, and stub curl / rsync that only log: every case makes real dumps and
-// restores them.
+// restores them. The copy to S3-compatible storage runs the real rclone against versitygw (s3_integration_test.go).
 package backup
 
 import (
@@ -27,7 +27,12 @@ const (
 // is not.
 func scripts(t *testing.T) *testhelper.RolesDB {
 	t.Helper()
-	r := testhelper.SetupRolesDBWithPackages(t, "age")
+	return scriptsOn(t, testhelper.SetupRolesDBWithPackages(t, "age"))
+}
+
+// scriptsOn sets up what scripts describes on r, a RolesDB with age installed.
+func scriptsOn(t *testing.T, r *testhelper.RolesDB) *testhelper.RolesDB {
+	t.Helper()
 	r.CopyFile(t, "deploy/backup/backup.sh", "/src/backup.sh", 0o755)
 	r.CopyFile(t, "deploy/backup/restore.sh", "/src/restore.sh", 0o755)
 	for _, stub := range []string{"docker", "curl", "rsync"} {

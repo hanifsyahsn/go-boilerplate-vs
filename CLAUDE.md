@@ -452,10 +452,13 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   timer runs `backup.sh` every night (`pg_dump -Fc` per database, the roles **without** passwords, every file
   **encrypted with age** to `BACKUP_AGE_RECIPIENTS_FILE` — no private key on the host, no unencrypted dump kept —,
   `SHA256SUMS` over the encrypted files, 7 / 4 / 3 kept, root-only; a good run's time as a textfile metric, so the
-  stack's `BackupTooOld` fires after 26 h without one), mirrored to `BACKUP_REMOTE` (none = on the same
-  disk, not safe: warned each run). `restore.sh <dump>.age <new db> <key file>` only restores into a **new** database; putting it in place is rename + `make db_roles` (a `pg_dump` carries no
+  stack's `BackupTooOld` fires after 26 h without one), mirrored to `BACKUP_REMOTE` (rsync) and / or copied with rclone to a bucket of
+  S3-compatible storage (`BACKUP_S3_BUCKET`: object lock COMPLIANCE 7 days, a user that may only put and list, expiry
+  by the bucket's lifecycle per `daily/` / `weekly/` / `monthly/` — the script never deletes there; amended
+  2027-01-01) (neither = on the same disk, not safe: warned each run). `restore.sh <dump>.age <new db> <key file>` only restores into a **new** database; putting it in place is rename + `make db_roles` (a `pg_dump` carries no
   database settings, `CONNECT` or role timeouts) + `make migrate_up`. A new table needs nothing; a new database on the
-  instance is picked up by itself. Tests: `internal/platform/backup` (real dumps in a shared Postgres, stub docker).
+  instance is picked up by itself. Tests: `internal/platform/backup` (real dumps in a shared Postgres, stub docker; the bucket copy with the
+  real rclone against versitygw, `versitygwImage` pinned by digest).
 - **gin runs in release mode except when `ENVIRONMENT=development`** (`server.GinMode`, set in `main`): no route
   dump or gin debug output on a deployed server.
 - **Rate limits are in memory unless `REDIS_URL` is set** (`internal/platform/ratelimit`): in memory they hold for

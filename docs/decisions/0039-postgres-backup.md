@@ -1,7 +1,8 @@
 # 0039 — Postgres backup and restore: nightly dumps per host, a tested restore, a monthly drill
 
 Status: built (2026-12-29); amended and built the same day — item 8, the dumps are encrypted (age); amended
-2027-01-01: a good run writes its time for the node exporter, and a missed night alerts (item 5, with 0038 item 5)
+2027-01-01: a good run writes its time for the node exporter, and a missed night alerts (item 5, with 0038 item 5);
+amended 2027-01-01 again: a copy to S3-compatible storage with object lock, which the host can't delete (item 4)
 
 Every service keeps its data in one Postgres per host, shared by the services (0032). Nothing backed it up: a lost
 disk, a wrong `DELETE` or a bad migration lost the data for good, and nobody had ever restored a database. Tier S:
@@ -30,6 +31,38 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
    optional, but **a backup on the same host is not safe**: every run without it logs a warning, and the runbook says
    so. The remote keeps what the host keeps (`-H` keeps the hard links, `--delete-delay` deletes after the new day
    arrived).
+   **Or / and a bucket of S3-compatible storage the host can't delete from** (amended 2027-01-01, user: the backups go
+   to S3-compatible storage with a new user of their own, put and list only, the bucket with versioning and object
+   lock, the retention by the bucket's lifecycle): root on a taken host can wipe an rsync remote; a bucket whose copies
+   are locked can't be wiped by anyone for 7 days.
+   - `BACKUP_S3_BUCKET` (+ `_ENDPOINT`, `_REGION`, `_PREFIX` = the host's folder, default `HOST_LABEL`, and the
+     storage user's `_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` in `backup.env`), next to `BACKUP_REMOTE` or instead of it;
+     either one stops the "no copy off the host" warning. Checked before any dump (an endpoint `http(s)://host[:port]`,
+     a bucket name S3 allows, a prefix of plain folder names with no `.` / `..`, both keys, rclone installed): a night
+     must not end with its copy refused for a typo. A plain `http` endpoint is warned (the files are encrypted, their
+     names and sizes are not).
+   - **rclone** (Debian / Ubuntu package, ≥ 1.60), its settings in the one command's environment: the keys never on a
+     command line, no config file. Layout `daily/<host>/<day>/`, `weekly/<host>/<day>/`, `monthly/<host>/<day>/`: one
+     lifecycle rule per folder serves every host. Every day written or replaced on the host is listed in
+     `.s3-pending` before it changes and uploaded whole (`--ignore-times`: a second run of a day replaces it as new
+     versions — comparing times would read the objects' metadata, which the user may not); a copy that failed leaves
+     the list, so the next run uploads those days whole again: a day in the bucket never mixes two runs' files (each
+     run encrypts anew: same sizes, other bytes, which a size compare can't tell). Then per folder what the bucket
+     lacks (`--size-only`: the days from before the bucket), then `rclone check --size-only --one-way` (every local
+     file there by name and size); only then is the list emptied (found in review round 1). `copy`, never `sync`; no
+     bucket check and no read after a write (`--s3-no-check-bucket`, `--s3-no-head`): **the storage user may only put
+     and list.** A refused copy fails the night like a refused rsync (the alert, no metric).
+   - **The bucket, the owner's step** (README *S3-compatible storage*): object lock on at creation, default retention
+     **COMPLIANCE 7 days**, lifecycle expiring `daily/` after 8 days, `weekly/` after 35, `monthly/` after 100 (a little
+     longer than the host keeps them, so the run's check holds) and older versions a day later, the user's policy
+     `s3:PutObject` + `s3:ListBucket` on that bucket only; a key that reads, for restores and drills, kept off the hosts.
+     Each host checks the real bucket once at set-up (a run, the files and their COMPLIANCE retention, a delete by the
+     owner and by the user refused).
+   - **Tested against versitygw** (an S3 gateway, pinned by digest; user decision 2027-01-01 — the plan said MinIO,
+     which no longer publishes images): it enforces object lock (a put needs a checksum, COMPLIANCE refuses every
+     delete) and bucket policies as S3 does, so a put-and-list user and a locked bucket are what the tests run
+     against. Not the real provider in CI: the repo is public (no storage key in CI), and a COMPLIANCE test copy can't
+     be deleted.
 5. **A failed run is seen:** the unit fails (`systemctl --failed`, the journal), and when `TELEGRAM_BOT_TOKEN` +
    `TELEGRAM_CHAT_ID` are set (the ops chat, 0011) a Telegram alert is sent — for every failure: a dump, a full or
    read-only disk, a run still holding the lock, a refused rsync. The token reaches `curl` on its standard input,
@@ -51,7 +84,8 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
    separate step of the runbook.
 7. **Restore is proven twice:**
    - in CI: `internal/platform/backup` runs both scripts on a Postgres shared by two services with every run's real
-     dumps — what is dumped, the files' modes, the retention, a failed night, the alert, the lock, the remote, each
+     dumps — what is dumped, the files' modes, the retention, a failed night, the alert, the lock, the remote (rsync; the bucket on versitygw: `TestBackup_S3_I`,
+     `TestBackup_S3Settings_I`), each
      refusal of restore — and the whole drill (the database dropped, restored, renamed, the roles script run, the
      service reading its rows and writing new ones);
    - on each host: **a monthly drill** (README *Monthly drill*): last night's dump restored into a scratch database,
@@ -88,9 +122,13 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
   a file of keys and nothing else. age is a Debian / Ubuntu package (`apt-get install age`).
 - **A key on the host that decrypts** (symmetric encryption, a passphrase in the settings): whoever takes the host
   takes the key with the backups — only the remote copy would be protected.
-- **A remote the host can't delete from** (object lock, an append-only pull from the backup host): the push with
-  `--delete` lets root on a taken host wipe the remote too. Encryption keeps the data private, not there. A service
-  whose data must outlive a taken host needs this as well — a decision of its own.
+- **A remote the host can't delete from** (object lock, an append-only pull from the backup host): not chosen at
+  first — the rsync push with `--delete` lets root on a taken host wipe the remote too. Chosen since 2027-01-01 for the
+  bucket (item 4); an rsync remote still can be wiped.
+- **rclone `sync` (mirror deletes to the bucket), or the script expiring old copies:** needs a delete right, the one
+  thing a taken host must not have. The bucket's lifecycle expires them.
+- **A bucket per host:** one lifecycle per bucket and more keys to keep; the host's folder under `daily/` etc. does the
+  same with three rules.
 - **A backup per service in its own compose:** the instance is shared (0032); one job sees every database.
 - **Dumping from inside the app container or CI:** the backup must run while the app is down, and CI has no data.
 
@@ -107,4 +145,5 @@ a backup that runs by itself, says when it failed, leaves the host, and is prove
 
 Nothing in the service's code. On each of its hosts: the timer installed once per host (skip it where another service
 already installed it — one per instance), `age` installed, the recipients file with the team key (or more),
-`BACKUP_REMOTE` set, the first drill done (with one of those keys) and written down.
+`BACKUP_REMOTE` and / or the bucket set (rclone installed; the bucket and its user the storage owner's step, the
+check against the real bucket done), the first drill done (with one of those keys) and written down.

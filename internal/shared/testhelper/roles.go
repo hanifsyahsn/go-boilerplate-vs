@@ -56,26 +56,40 @@ type RolesDB struct {
 // container is terminated by t.Cleanup; a failure stops the test.
 func SetupRolesDB(t *testing.T) *RolesDB {
 	t.Helper()
-	return setupRolesDB(t, nil)
+	return setupRolesDB(t, nil, "")
 }
 
 // SetupRolesDBWithPackages is SetupRolesDB on the pinned Postgres image with Debian packages added (a tool a
 // script next to the server needs, like age for deploy/backup). The image is built once per package list and kept.
 func SetupRolesDBWithPackages(t *testing.T, packages ...string) *RolesDB {
 	t.Helper()
+	return setupRolesDB(t, packagesImage(t, packages), "")
+}
+
+// SetupRolesDBOnNetwork is SetupRolesDBWithPackages on the Docker network networkName (the test's, from
+// testcontainers' network.New): a script in it reaches another container of that network by its alias, like
+// deploy/backup's copy to S3-compatible storage.
+func SetupRolesDBOnNetwork(t *testing.T, networkName string, packages ...string) *RolesDB {
+	t.Helper()
+	return setupRolesDB(t, packagesImage(t, packages), networkName)
+}
+
+// packagesImage is the pinned Postgres image with Debian packages added, built once per package list and kept.
+func packagesImage(t *testing.T, packages []string) *testcontainers.FromDockerfile {
+	t.Helper()
 	dockerfile := "FROM " + postgresImage + "\nRUN apt-get update && apt-get install -y --no-install-recommends " +
 		strings.Join(packages, " ") + " && rm -rf /var/lib/apt/lists/*\n"
-	return setupRolesDB(t, &testcontainers.FromDockerfile{
+	return &testcontainers.FromDockerfile{
 		ContextArchive: dockerfileArchive(t, dockerfile),
 		Repo:           "go_boilerplate_vs-test-postgres",
 		Tag:            strings.Join(packages, "-"),
 		KeepImage:      true,
-	})
+	}
 }
 
-func setupRolesDB(t *testing.T, image *testcontainers.FromDockerfile) *RolesDB {
+func setupRolesDB(t *testing.T, image *testcontainers.FromDockerfile, networkName string) *RolesDB {
 	t.Helper()
-	r := startRolesContainer(t, image)
+	r := startRolesContainer(t, image, networkName)
 	code, out := r.RunRolesScript(t, nil)
 	require.Equal(t, 0, code, out)
 	r.migrate(t, RolesMigrator, rolesMigratorSecret)
@@ -88,7 +102,7 @@ func setupRolesDB(t *testing.T, image *testcontainers.FromDockerfile) *RolesDB {
 // has not run yet.
 func SetupSharedPostgres(t *testing.T) *RolesDB {
 	t.Helper()
-	r := startRolesContainer(t, nil)
+	r := startRolesContainer(t, nil, "")
 	r.migrate(t, rolesSuperuser, rolesSuperuser)
 	return r
 }
@@ -108,13 +122,17 @@ func rolesEnv() map[string]string {
 // startRolesContainer starts a Postgres shared between services: made for
 // another one (its POSTGRES_DB is RolesOtherDatabase, it knows none of the
 // script's settings), with an empty RolesDatabase next to it. image nil = the
-// pinned image as it is.
-func startRolesContainer(t *testing.T, image *testcontainers.FromDockerfile) *RolesDB {
+// pinned image as it is; networkName "" = Docker's default network only.
+func startRolesContainer(t *testing.T, image *testcontainers.FromDockerfile, networkName string) *RolesDB {
 	t.Helper()
 	ctx := context.Background()
 	req := testcontainers.ContainerRequest{Image: postgresImage}
 	if image != nil {
 		req = testcontainers.ContainerRequest{FromDockerfile: *image}
+	}
+	var networks []string
+	if networkName != "" {
+		networks = []string{networkName}
 	}
 	container, err := startContainer("postgres (roles)", func() (testcontainers.Container, error) {
 		// A retry builds again from the archive's start: the attempt before read it to its end, and testcontainers
@@ -129,6 +147,7 @@ func startRolesContainer(t *testing.T, image *testcontainers.FromDockerfile) *Ro
 				Image:          req.Image,
 				FromDockerfile: req.FromDockerfile,
 				ExposedPorts:   []string{"5432/tcp"},
+				Networks:       networks,
 				Env: map[string]string{
 					"POSTGRES_USER":     rolesSuperuser,
 					"POSTGRES_PASSWORD": rolesSuperuser,

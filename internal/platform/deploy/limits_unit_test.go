@@ -105,6 +105,7 @@ func TestImages_PinnedByDigest_U(t *testing.T) {
 		{name: "the workflow linter image (actionlint)", file: "Makefile", re: `(?m)^ACTIONLINT_IMAGE \?= (\S+:\S+?` + digest + `)$`},
 		{name: "the shell script linter image (shellcheck)", file: "Makefile", re: `(?m)^SHELLCHECK_IMAGE \?= (\S+:\S+?` + digest + `)$`},
 		{name: "the Postgres of the exporters check", file: "Makefile", re: `(?m)^OBS_POSTGRES_IMAGE \?= (postgres:\S+?` + digest + `)$`},
+		{name: "the S3-compatible storage of the backup's tests", file: "internal/platform/backup/s3_integration_test.go", re: `const versitygwImage = "(versity/versitygw:\S+?` + digest + `)"`},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name+" is pinned by digest", func(t *testing.T) {

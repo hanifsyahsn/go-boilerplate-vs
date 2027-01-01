@@ -1,7 +1,8 @@
 #!/bin/bash
 # Daily backup of the host's shared Postgres (decision 0039): every database as its own pg_dump custom-format file,
 # the roles without their passwords, each encrypted with age to the people who can restore, kept 7 daily / 4 weekly
-# / 3 monthly, copied to BACKUP_REMOTE when it is set. A good run also writes its time for the host's node exporter
+# / 3 monthly, copied off the host: to BACKUP_REMOTE (rsync over ssh) and / or to a bucket of S3-compatible storage
+# with object lock (BACKUP_S3_BUCKET, put and list only). A good run also writes its time for the host's node exporter
 # (BACKUP_METRICS_DIR, decision 0038 item 5): the alert BackupTooOld fires when none came for 26 h.
 #
 #   backup.sh          one run (the systemd timer starts it every night)
@@ -32,6 +33,16 @@ KEEP_MONTHLY=${KEEP_MONTHLY:-3}
 # The day of the run (YYYY-MM-DD); only a test or a drill sets it.
 BACKUP_DATE=${BACKUP_DATE:-$(date +%F)}
 HOST_LABEL=${HOST_LABEL:-$(uname -n)}
+# S3-compatible storage (decision 0039 item 4, amended 2027-01-01); an empty bucket = none. The prefix is this host's
+# folder under each of the bucket's daily/, weekly/ and monthly/ (one lifecycle rule each, for every host).
+BACKUP_S3_BUCKET=${BACKUP_S3_BUCKET:-}
+BACKUP_S3_ENDPOINT=${BACKUP_S3_ENDPOINT:-}
+BACKUP_S3_REGION=${BACKUP_S3_REGION:-us-east-1}
+BACKUP_S3_PREFIX=${BACKUP_S3_PREFIX:-$HOST_LABEL}
+BACKUP_S3_ACCESS_KEY_ID=${BACKUP_S3_ACCESS_KEY_ID:-}
+BACKUP_S3_SECRET_ACCESS_KEY=${BACKUP_S3_SECRET_ACCESS_KEY:-}
+# The days (<kind>/<day>) written or replaced here that the bucket doesn't hold whole yet (to_s3).
+S3_PENDING=$BACKUP_DIR/.s3-pending
 # The node exporter's textfile folder (deploy/observability); empty = no metric written.
 BACKUP_METRICS_DIR=${BACKUP_METRICS_DIR-/var/lib/node_exporter/textfile}
 
@@ -102,6 +113,66 @@ check_recipients() {
 		{ log "$f must be root's and writable by root only, as every folder above it, with no symlink on the way"; return 1; }
 }
 
+# check_s3: with a bucket, settings rclone can use, checked before any dump (a night must not end with its copy
+# refused for a typo).
+check_s3() {
+	if [ -z "$BACKUP_S3_BUCKET" ]; then
+		[ -z "$BACKUP_S3_ENDPOINT$BACKUP_S3_ACCESS_KEY_ID$BACKUP_S3_SECRET_ACCESS_KEY" ] ||
+			log "WARNING: BACKUP_S3_* keys are set but BACKUP_S3_BUCKET is empty: nothing is copied to a bucket"
+		return 0
+	fi
+	[[ $BACKUP_S3_BUCKET =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ && $BACKUP_S3_BUCKET != *..* ]] ||
+		{ log "BACKUP_S3_BUCKET is not a bucket name"; return 1; }
+	[[ $BACKUP_S3_ENDPOINT =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]] ||
+		{ log "BACKUP_S3_ENDPOINT must be https://host[:port]"; return 1; }
+	[[ $BACKUP_S3_PREFIX =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] && [[ /$BACKUP_S3_PREFIX/ != */./* && /$BACKUP_S3_PREFIX/ != */../* ]] ||
+		{ log "BACKUP_S3_PREFIX must be folder names (letters, digits, . _ -) joined by /"; return 1; }
+	# shellcheck disable=SC2015 # meant: complain when either is empty
+	[ -n "$BACKUP_S3_ACCESS_KEY_ID" ] && [ -n "$BACKUP_S3_SECRET_ACCESS_KEY" ] ||
+		{ log "BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY are needed with BACKUP_S3_BUCKET"; return 1; }
+	command -v rclone >/dev/null || { log "rclone is not installed (apt-get install rclone)"; return 1; }
+}
+
+# s3 ARGS…: rclone on the bucket, its settings in this one command's environment (root's only): the keys are never
+# on a command line. No config file, no bucket check (no right to create or list buckets), no read after a write
+# (--s3-no-head): the storage user may only put and list.
+s3() {
+	RCLONE_CONFIG=/dev/null RCLONE_S3_PROVIDER=Other RCLONE_S3_ENDPOINT=$BACKUP_S3_ENDPOINT \
+		RCLONE_S3_REGION=$BACKUP_S3_REGION RCLONE_S3_ACCESS_KEY_ID=$BACKUP_S3_ACCESS_KEY_ID \
+		RCLONE_S3_SECRET_ACCESS_KEY=$BACKUP_S3_SECRET_ACCESS_KEY RCLONE_S3_NO_CHECK_BUCKET=true RCLONE_S3_NO_HEAD=true \
+		rclone "$@"
+}
+
+# to_s3: the bucket gets <kind>/<prefix>/<day>/ for each local day of daily, weekly and monthly. Every day listed in
+# S3_PENDING (written or replaced here since the last good copy) is uploaded whole: a second run of a day replaces the
+# bucket's files as new versions, and a run whose copy failed halfway leaves its days listed, so the next run uploads
+# them whole again — never a day mixing two runs' files (they are encrypted anew each run: same sizes, other bytes).
+# --ignore-times: rclone would otherwise read each object's metadata to compare times, which put-and-list can't. Then
+# every local file the bucket lacks or holds at another size (the days from before the bucket was set), then every
+# local file checked there by name and size; only then is the list emptied. Never a delete: the bucket's lifecycle
+# expires the copies (daily 8 days, weekly 35, monthly 100: longer than this host keeps them), its object lock keeps
+# each one 7 days against anyone.
+to_s3() {
+	local kind remote entry
+	[[ $BACKUP_S3_ENDPOINT == http://* ]] &&
+		log "WARNING: BACKUP_S3_ENDPOINT is plain http: the files are encrypted, their names and sizes are not"
+	if [ -f "$S3_PENDING" ]; then
+		while read -r entry; do
+			# A day pruned here since is gone from the bucket's concern too.
+			[[ $entry =~ ^(daily|weekly|monthly)/[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [ -d "$BACKUP_DIR/$entry" ] || continue
+			s3 copy --ignore-times --no-update-modtime -- "$BACKUP_DIR/$entry" \
+				":s3:$BACKUP_S3_BUCKET/${entry%%/*}/$BACKUP_S3_PREFIX/${entry#*/}"
+		done < <(sort -u -- "$S3_PENDING")
+	fi
+	for kind in daily weekly monthly; do
+		remote=":s3:$BACKUP_S3_BUCKET/$kind/$BACKUP_S3_PREFIX"
+		s3 copy --size-only --no-update-modtime -- "$BACKUP_DIR/$kind" "$remote"
+		s3 check --size-only --one-way -- "$BACKUP_DIR/$kind" "$remote"
+	done
+	rm -f -- "$S3_PENDING"
+	log "copied to s3 $BACKUP_S3_BUCKET/{daily,weekly,monthly}/$BACKUP_S3_PREFIX and checked"
+}
+
 # seal FILE: encrypts it to every recipient as FILE.age and removes the plain file.
 seal() {
 	age -R "$BACKUP_AGE_RECIPIENTS_FILE" -o "$1.age" "$1"
@@ -141,6 +212,7 @@ run() {
 	[ -n "$PG_CONTAINER" ] || { log "PG_CONTAINER is not set"; return 1; }
 	check_keep
 	check_recipients
+	check_s3
 	mkdir -p "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly" "$BACKUP_DIR/monthly"
 	chmod 700 "$BACKUP_DIR"
 
@@ -172,6 +244,12 @@ run() {
 	# Over the encrypted files: checked on the host or the remote without a key.
 	(cd "$tmp" && sha256sum -- *.dump.age globals.sql.age >SHA256SUMS)
 
+	# The bucket must get these days whole: listed before they change here, emptied only after a good copy (to_s3).
+	if [ -n "$BACKUP_S3_BUCKET" ]; then
+		echo "daily/$BACKUP_DATE" >>"$S3_PENDING"
+		if [ "$(date -u -d "$BACKUP_DATE" +%u)" = 7 ]; then echo "weekly/$BACKUP_DATE" >>"$S3_PENDING"; fi
+		if [ "$(date -u -d "$BACKUP_DATE" +%d)" = 01 ]; then echo "monthly/$BACKUP_DATE" >>"$S3_PENDING"; fi
+	fi
 	rm -rf -- "$day"
 	mv "$tmp" "$day"
 	# A Sunday's backup is also the week's, the 1st's also the month's: hard links, no second copy on the disk.
@@ -190,8 +268,12 @@ run() {
 		# copy there either), --delete-delay deletes only after the new day arrived.
 		rsync -aH --delete-delay --exclude '.*' -- "$BACKUP_DIR/" "$BACKUP_REMOTE/"
 		log "copied to $BACKUP_REMOTE"
-	else
-		log "WARNING: no BACKUP_REMOTE: the backups are on this host only, a lost disk loses them too"
+	fi
+	if [ -n "$BACKUP_S3_BUCKET" ]; then
+		to_s3
+	fi
+	if [ -z "$BACKUP_REMOTE" ] && [ -z "$BACKUP_S3_BUCKET" ]; then
+		log "WARNING: no BACKUP_REMOTE or BACKUP_S3_BUCKET: the backups are on this host only, a lost disk loses them too"
 	fi
 	local count
 	count=$(echo "$databases" | wc -w)
