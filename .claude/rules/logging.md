@@ -7,6 +7,8 @@ paths:
   - "internal/features/securityalert/**"
   - "internal/platform/notifier/**"
   - "internal/platform/metrics/**"
+  - "internal/platform/tracing/**"
+  - "internal/platform/db/pgdriver/**"
   - "internal/platform/workpool/**"
   - "internal/platform/ratelimit/observe*"
   - "internal/features/auth/shared/metrics*"
@@ -51,7 +53,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (*Request
   (its own ctx and group, `stopBackground` in `main.go`: a job finishing late can still alert), then the DB pool
   closes — so the last requests' work is flushed, not lost (`TestStopBackground_U`, `TestGroup_U`).
   **One deadline over both** (`backgroundStopTimeout` = 20 s: deploy.sh's 55 s (and compose's `stop_grace_period`) −
-  the 30 s server drain (`server.ShutdownTimeout` = the write timeout) − 5 s to close and exit; decision 0022 item 11,
+  the 30 s server drain (`server.ShutdownTimeout` = the write timeout) − 5 s: the span flush (`tracing.FlushTimeout`, 2 s, decision 0049) and 3 s to close and exit; decision 0022 item 11,
   `TestShutdownBudget_U`): a job that ignores its cancel is given up at it (warn `background: jobs not finished before
   shutdown`), the alerts get what's left, at most `alertDrainTimeout` = 10 s (warn `notifier: alerts not sent
   before shutdown`); nothing is waited for past it but `minWait` (50 ms) (`TestStopBackground_Deadline_U`). A new
@@ -168,3 +170,24 @@ one); `GET /metrics` is served only on `METRICS_ADDRESS` (a listener of its own,
   `description` are the message, so they say what is wrong and where to look, with labels only, never user data.
 - **Tests read the delta**, not the value: the registry is the package's and other tests add to it —
   `before := testutil.ToFloat64(c)`, act, `require.InDelta(t, before+n, testutil.ToFloat64(c), 0)`.
+
+### Tracing
+
+Decision 0049. `internal/platform/tracing`; off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set (then OTLP over HTTP,
+the stack's Tempo).
+
+- **A span never carries what a log line wouldn't**: no query string, header, body, query argument, Redis key or
+  argument, error text from Postgres or Redis (a failure is its SQLSTATE or a kind: `canceled`,
+  `deadline_exceeded`, `network`, `other`). A new attribute comes from a bounded, non-personal value, like a metric's
+  label (route template, method, status, a name from a constant), or an id the access log already has.
+- The three instrumentations are ours, not contrib's: `middleware.Tracing` (server span per request, mounted only
+  when tracing is on), `pgdriver`'s `queryTracer` (a span per query, named after sqlc's `-- name:`), `tracing.RedisHook`
+  (a span per command). A new client (an outbound HTTP call, a queue) gets its own small hook with the same rules.
+- **Sampling is ours** (`tracing.Sampler`): parent-based, the ratio (`OTEL_TRACES_SAMPLER_ARG`, 10%) for new traces
+  and for a client's `traceparent` alike — never obey a client's sampled flag.
+- A log record inside a **sampled** trace carries `trace_id` / `span_id` (the logging handler); `requestid.Detach`
+  keeps the span context, so a background job joins its request's trace. A new span starts from the ctx in scope
+  (`tracing.Tracer().Start(ctx, name)`), never `context.Background()` when a request's ctx exists.
+- Tests record spans with `tracetest.NewSpanRecorder()` on a provider of their own (middleware, router) or on otel's
+  global provider, reset to `noop.NewTracerProvider()` after (pgdriver, the Redis hook): assert the name, the
+  attributes, and that a secret put into the input is in no attribute.

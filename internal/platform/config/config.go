@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/mail"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 
 	platformconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/constant"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/tracing"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/viper"
@@ -110,6 +112,12 @@ type Config struct {
 	// Optional: empty serves no metrics. Never the API's port, never behind
 	// the reverse proxy: compose publishes it on 127.0.0.1 only.
 	MetricsAddress string `mapstructure:"METRICS_ADDRESS"`
+	// OTLPEndpoint (OTEL_EXPORTER_OTLP_ENDPOINT, http[s]://host[:port]) turns tracing on: spans go by OTLP over HTTP
+	// to it (decision 0049; the stack's Tempo, http://observability_tempo:4318). Optional: empty = no tracing.
+	OTLPEndpoint string `mapstructure:"OTEL_EXPORTER_OTLP_ENDPOINT"`
+	// TraceSampleRatio (OTEL_TRACES_SAMPLER_ARG, 0 to 1) is the share of new traces kept; default
+	// tracing.DefaultSampleRatio (0.1).
+	TraceSampleRatio float64 `mapstructure:"OTEL_TRACES_SAMPLER_ARG"`
 	// APIKeys (API_KEYS, "name:key,name:key") are the machine callers' keys
 	// for middleware.APIKey, name → key. Optional; each key at least
 	// MinAPIKeyLength bytes, names ≤ MaxAPIClientNameLength characters, names
@@ -290,6 +298,11 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 
+	traceSampleRatio, err := getFloatEnv(v, "OTEL_TRACES_SAMPLER_ARG", tracing.DefaultSampleRatio)
+	if err != nil {
+		return Config{}, err
+	}
+
 	apiKeys, err := parseAPIKeys(getListEnv(v, "API_KEYS"))
 	if err != nil {
 		return Config{}, err
@@ -347,6 +360,8 @@ func LoadConfig(path string) (Config, error) {
 		TelegramChatID:           v.GetString("TELEGRAM_CHAT_ID"),
 		RedisURL:                 v.GetString("REDIS_URL"),
 		MetricsAddress:           strings.TrimSpace(v.GetString("METRICS_ADDRESS")),
+		OTLPEndpoint:             strings.TrimSpace(v.GetString("OTEL_EXPORTER_OTLP_ENDPOINT")),
+		TraceSampleRatio:         traceSampleRatio,
 		APIKeys:                  apiKeys,
 		LoginOTPTestAccounts:     testAccounts,
 		SecurityAlerts:           securityAlerts,
@@ -421,6 +436,36 @@ func getIntEnv(v *viper.Viper, key string, defaultVal int) (int, error) {
 
 // getInt64Env is getIntEnv for a value that may not fit a 32-bit int (a
 // size in bytes).
+// getFloatEnv reads a number env var, returning defaultVal when unset.
+func getFloatEnv(v *viper.Viper, key string, defaultVal float64) (float64, error) {
+	val := strings.TrimSpace(v.GetString(key))
+	if val == "" {
+		return defaultVal, nil
+	}
+	n, err := strconv.ParseFloat(val, 64)
+	if err != nil {
+		return 0, fmt.Errorf("config: invalid value for env %s: %q: want a number", key, val)
+	}
+	return n, nil
+}
+
+// checkOTLPEndpoint accepts http(s)://host[:port] with nothing else: no user or password (a credential goes in
+// OTEL_EXPORTER_OTLP_HEADERS, which no log prints), no path (the exporter adds /v1/traces), no query or fragment.
+// The value is not echoed: a mistyped one could hold a credential.
+func checkOTLPEndpoint(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return errors.New("config: OTEL_EXPORTER_OTLP_ENDPOINT must be http(s)://host[:port], with no user, path, query or fragment")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return errors.New("config: OTEL_EXPORTER_OTLP_ENDPOINT has an invalid port")
+		}
+	}
+	return nil
+}
+
 func getInt64Env(v *viper.Viper, key string, defaultVal int64) (int64, error) {
 	val := v.GetString(key)
 	if val == "" {
@@ -515,6 +560,14 @@ func (c Config) Validate() error {
 		} else if c.ServerAddress != "" && samePort(c.MetricsAddress, c.ServerAddress) {
 			errs = append(errs, fmt.Errorf("config: METRICS_ADDRESS %q must not use SERVER_ADDRESS's port: the metrics have no auth and the API's port is behind the reverse proxy", c.MetricsAddress))
 		}
+	}
+	if c.OTLPEndpoint != "" {
+		if err := checkOTLPEndpoint(c.OTLPEndpoint); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.TraceSampleRatio < 0 || c.TraceSampleRatio > 1 || math.IsNaN(c.TraceSampleRatio) {
+		errs = append(errs, fmt.Errorf("config: OTEL_TRACES_SAMPLER_ARG %v must be between 0 and 1", c.TraceSampleRatio))
 	}
 	if (c.TelegramBotToken == "") != (c.TelegramChatID == "") {
 		errs = append(errs, errors.New("config: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID go together"))

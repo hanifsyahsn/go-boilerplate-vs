@@ -9,6 +9,7 @@ import (
 	internalsharedconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/constant"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestuser"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestFromContext_U(t *testing.T) {
@@ -99,6 +100,29 @@ func TestDetach_U(t *testing.T) {
 			userID, ok := requestuser.FromContext(detached)
 			require.Equal(t, tc.wantUserID != 0, ok)
 			require.Equal(t, tc.wantUserID, userID)
+		})
+	}
+}
+
+// TestDetach_Trace_U: a detached context keeps the request's trace (decision 0049), so a background job's logs and
+// spans join it; no trace stays no trace.
+func TestDetach_Trace_U(t *testing.T) {
+	sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1, 2, 3}, SpanID: trace.SpanID{4, 5}, TraceFlags: trace.FlagsSampled})
+	testCases := []struct {
+		name string
+		ctx  context.Context
+		want trace.SpanContext
+	}{
+		{name: "the request's span context goes with it", ctx: trace.ContextWithSpanContext(With(context.Background(), "r"), sc), want: sc},
+		{name: "without a trace there is none", ctx: With(context.Background(), "r")},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(tc.ctx)
+			detached := Detach(parent)
+			cancel()
+			require.NoError(t, detached.Err(), "the cancel is not carried")
+			require.Equal(t, tc.want, trace.SpanContextFromContext(detached))
 		})
 	}
 }

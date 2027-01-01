@@ -51,7 +51,7 @@ const noLimitV1 = int64(1) << 62
 // /sys/fs/cgroup), or 0 when there is none.
 func Limit(root string) (int64, error) {
 	for _, name := range limitFiles {
-		b, err := os.ReadFile(filepath.Join(root, name))
+		b, err := os.ReadFile(filepath.Join(root, name)) // #nosec G304 -- root is main's constant /sys/fs/cgroup (a test's temp dir), name one of limitFiles
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}

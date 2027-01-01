@@ -34,6 +34,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/server"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/tracing"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	internalshareddto "github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/dto"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
@@ -519,8 +520,8 @@ func TestShutdownBudget_U(t *testing.T) {
 		{name: "deploy.sh's TIMEOUT (recreate and blue-green stops)", pattern: `(?m)^TIMEOUT=(\d+)\s`, in: script},
 		{name: "compose's stop_grace_period (every other stop: compose down, the daemon)", pattern: `(?m)^  stop_grace_period: (\d+)s\r?$`, in: compose},
 	}
-	const exitMargin = 5 * time.Second
-	need := server.ShutdownTimeout + backgroundStopTimeout + exitMargin
+	const exitMargin = 3 * time.Second // close the pools and exit
+	need := server.ShutdownTimeout + backgroundStopTimeout + tracing.FlushTimeout + exitMargin
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := regexp.MustCompile(tc.pattern).FindSubmatch(tc.in)
@@ -528,7 +529,8 @@ func TestShutdownBudget_U(t *testing.T) {
 			seconds, err := strconv.Atoi(string(m[1]))
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, time.Duration(seconds)*time.Second, need,
-				"server drain %s + background %s + exit %s", server.ShutdownTimeout, backgroundStopTimeout, exitMargin)
+				"server drain %s + background %s + span flush %s + exit %s", server.ShutdownTimeout, backgroundStopTimeout,
+				tracing.FlushTimeout, exitMargin)
 		})
 	}
 }

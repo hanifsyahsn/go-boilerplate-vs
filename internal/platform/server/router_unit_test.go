@@ -44,6 +44,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	middlewaresqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware/sqlc"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/tracing"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
@@ -51,6 +52,8 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/mock/gomock"
 )
 
@@ -922,6 +925,59 @@ func TestNewRouter_BodyLimit_U(t *testing.T) {
 			require.Equal(t, "request_too_large", errDoc.Errors[0].Code)
 			require.Equal(t, fmt.Sprintf("The request body is larger than this endpoint accepts (%d bytes).", tc.wantLimit),
 				errDoc.Errors[0].Detail)
+		})
+	}
+}
+
+// TestNewRouter_Tracing_U: with a tracer provider every request is a span and its logs carry the trace; without one
+// (OTEL_EXPORTER_OTLP_ENDPOINT unset) nothing is traced and a client's traceparent never reaches the logs (decision
+// 0049).
+func TestNewRouter_Tracing_U(t *testing.T) {
+	const clientTrace = "4bf92f3577b34da6a3ce929d0e0e4736"
+	testCases := []struct {
+		name     string
+		tracing  bool
+		wantSpan bool
+	}{
+		{name: "tracing on: the request is a span, its access log carries the span's trace", tracing: true, wantSpan: true},
+		{name: "tracing off: no span, and the client's trace id is in no log", tracing: false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			l, err := logging.New(&buf, logging.FormatJSON, "debug")
+			require.NoError(t, err)
+			prev := slog.Default()
+			slog.SetDefault(l)
+			defer slog.SetDefault(prev)
+
+			rec := tracetest.NewSpanRecorder()
+			sec := Security{AuthIPLimit: ratelimit.NewMemory(ratelimit.Rate{Burst: 10, Per: time.Minute}),
+				PublicIPLimit: ratelimit.NewMemory(ratelimit.Rate{Burst: 10, Per: time.Minute})}
+			if tc.tracing {
+				sec.TracerProvider = sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec), sdktrace.WithSampler(tracing.Sampler(1)))
+			}
+			ctrl := gomock.NewController(t)
+			r, err := NewRouter("v", jwttoken.NewMockM(ctrl), middlewaresqlc.NewMockQuerier(ctrl), newMocks(ctrl).handlers(), sec)
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodGet, "/no/such/route", nil) // the access log writes the 404
+			req.Header.Set("Traceparent", "00-"+clientTrace+"-00f067aa0ba902b7-01")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusNotFound, w.Code)
+
+			if !tc.wantSpan {
+				require.Empty(t, rec.Ended())
+				require.NotContains(t, buf.String(), clientTrace)
+				require.NotContains(t, buf.String(), `"trace_id"`)
+				return
+			}
+			spans := rec.Ended()
+			require.Len(t, spans, 1)
+			require.Equal(t, clientTrace, spans[0].SpanContext().TraceID().String())
+			require.Contains(t, buf.String(), `"trace_id":"`+clientTrace+`"`)
+			require.Contains(t, buf.String(), `"span_id":"`+spans[0].SpanContext().SpanID().String()+`"`)
 		})
 	}
 }

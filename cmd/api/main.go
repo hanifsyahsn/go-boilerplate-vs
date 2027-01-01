@@ -64,11 +64,14 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/notifier"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/server"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/tracing"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Version is set at build time (-ldflags "-X main.Version=...").
@@ -125,6 +128,9 @@ const (
 	loginCodeQueue   = 200
 )
 
+// serviceName names this service in its alerts and traces.
+const serviceName = "go_boilerplate_vs"
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -146,6 +152,20 @@ func main() {
 		slog.InfoContext(ctx, "memory limit", "limit_bytes", limit, "source", source)
 	}
 	logAllowedOrigins(ctx, conf.AllowedOrigins)
+
+	// Before the pool, so its connections trace their queries (decision 0049); off without an endpoint.
+	shutdownTracing, err := tracing.Setup(ctx, tracing.Config{
+		Endpoint: conf.OTLPEndpoint, SampleRatio: conf.TraceSampleRatio,
+		Service: serviceName, Version: Version, Environment: conf.Environment,
+	})
+	if err != nil {
+		logging.Fatal("setup tracing failed", "err", err)
+	}
+	var tracerProvider trace.TracerProvider // nil = no request spans (server.Security)
+	if conf.OTLPEndpoint != "" {
+		tracerProvider = otel.GetTracerProvider()
+		slog.InfoContext(ctx, "tracing on", "endpoint", conf.OTLPEndpoint, "sample_ratio", conf.TraceSampleRatio)
+	}
 
 	conn, err := pgdriver.Open(conf.DBSource)
 	if err != nil {
@@ -182,7 +202,7 @@ func main() {
 	var alertSender utility.Group
 	var alerts notifier.Notifier = notifier.NewNoop()
 	if conf.TelegramBotToken != "" {
-		telegram := notifier.NewTelegram(conf.TelegramBotToken, conf.TelegramChatID, conf.Environment, "go_boilerplate_vs")
+		telegram := notifier.NewTelegram(conf.TelegramBotToken, conf.TelegramChatID, conf.Environment, serviceName)
 		alertSender.Go(alertCtx, telegram.Run)
 		alerts = telegram
 	}
@@ -325,6 +345,7 @@ func main() {
 		MaxBodyBytes:   conf.MaxRequestBodyBytes,
 
 		ActivityRecorder: activity,
+		TracerProvider:   tracerProvider,
 	})
 	if err != nil {
 		logging.Fatal("build server failed", "err", err)
@@ -337,6 +358,12 @@ func main() {
 	if rdb != nil {
 		_ = rdb.Close() // after every request and background job is done with it
 	}
+	// The spans still queued, within tracing.FlushTimeout of the stop budget (TestShutdownBudget_U).
+	flushCtx, cancelFlush := context.WithTimeout(context.Background(), tracing.FlushTimeout)
+	if err := shutdownTracing(flushCtx); err != nil {
+		slog.Warn("tracing: spans not flushed before shutdown", "err", err)
+	}
+	cancelFlush()
 	if runErr != nil {
 		logging.Fatal("server run failed", "err", runErr)
 	}
@@ -445,8 +472,9 @@ func logAllowedOrigins(ctx context.Context, origins []string) {
 
 // backgroundStopTimeout bounds stopBackground as a whole, jobs then alerts:
 // deploy.sh (and compose's stop_grace_period) force-stop 55 s after SIGTERM,
-// the server drain takes up to 30 s, this 20 s, which leaves 5 s to close the
-// pools and exit (decisions 0005, 0022 item 11).
+// the server drain takes up to 30 s, this 20 s, which leaves 5 s: the queued
+// spans' flush (tracing.FlushTimeout, 2 s, decision 0049), then 3 s to close
+// the pools and exit (decisions 0005, 0022 item 11).
 const backgroundStopTimeout = 20 * time.Second
 
 // alertDrainTimeout bounds how long shutdown waits for the last alerts: with
@@ -523,6 +551,7 @@ func newLimiters(ctx context.Context, redisURL string) (limiters, *redis.Client)
 		logging.Fatal("parse REDIS_URL failed")
 	}
 	rdb := redis.NewClient(opts)
+	rdb.AddHook(tracing.RedisHook{}) // a span per command when tracing is on, no key or argument (decision 0049)
 	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err = rdb.Ping(pingCtx).Err(); err != nil {

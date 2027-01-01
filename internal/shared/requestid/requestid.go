@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestuser"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Header is the request / response header that carries the id.
@@ -38,10 +39,11 @@ func FromContext(ctx context.Context) string {
 	return ""
 }
 
-// Detach returns a fresh context.Background() carrying only ctx's request id
-// and caller (requestuser): no deadline, no cancellation, no other values.
-// Use it for a goroutine that outlives the request, so its logs keep both
-// ids. Never hand a goroutine the *gin.Context, nor context.WithoutCancel of
+// Detach returns a fresh context.Background() carrying only ctx's request id,
+// caller (requestuser) and trace (its span context, decision 0049): no
+// deadline, no cancellation, no other values. Use it for a goroutine that
+// outlives the request, so its logs keep the ids and its spans (the job's
+// queries) join the request's trace. Never hand a goroutine the *gin.Context, nor context.WithoutCancel of
 // it — gin reuses it for the next request.
 func Detach(ctx context.Context) context.Context {
 	detached := context.Background()
@@ -50,6 +52,9 @@ func Detach(ctx context.Context) context.Context {
 	}
 	if userID, ok := requestuser.FromContext(ctx); ok {
 		detached = requestuser.With(detached, userID)
+	}
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		detached = trace.ContextWithSpanContext(detached, sc)
 	}
 	return detached
 }

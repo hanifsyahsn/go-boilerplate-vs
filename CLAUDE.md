@@ -47,7 +47,7 @@ Cross-topic map (touching the left → also read the right):
   (*Request flow*).
 - **An error shape / status code** → `jsonapi.md` (*Errors*, *Request flow* step 4) + `logging.md`.
 - **A goroutine / background worker, a bounded pool (`internal/platform/workpool`), the activity log, an ops alert, a security alert (`securityalert`), a metric
-  (`internal/platform/metrics`), the host observability stack (`deploy/observability`: dashboard, alert rules)** →
+  (`internal/platform/metrics`), a trace span (`internal/platform/tracing`, decision 0049), the host observability stack (`deploy/observability`: dashboard, alert rules)** →
   `logging.md`.
 - **A migration** → *Gotchas* here + the rule of the table's feature (`users` / `refresh_tokens` → `auth.md`,
   `api_activity_logs` / `security_alerts` → `logging.md`)
@@ -187,7 +187,8 @@ Windows".
   `RateLimitByIP`, `AccessTokenMiddleware`, `RequireRole`, its own sqlc for `GetAccessStatus` — user active + stored role + session live, decision 0041), `ratelimit`
   (token-bucket `Limiter` interface + in-memory `NewMemory` — see *Rate limits and the client IP*; `Observe` counts
   refusals), `metrics` (Prometheus collectors on their own registry, the `/metrics` listener — decision 0038,
-  logging.md *Metrics*), `memlimit` (the Go heap's soft limit = 90% of the container's cgroup limit, first thing in
+  logging.md *Metrics*), `tracing` (OpenTelemetry, off unless `OTEL_EXPORTER_OTLP_ENDPOINT`: `Setup`, `Sampler`,
+  `RedisHook` — decision 0049, logging.md *Tracing*), `memlimit` (the Go heap's soft limit = 90% of the container's cgroup limit, first thing in
   `main`; decision 0022 item 13), `mailer`
   (`Mailer` interface: `NewSMTP`, the development `NewLog`, `Fake` for tests), `workpool` (a request's background work: fixed workers + a bounded queue, a place
   reserved before any work, full → 503 `server_busy`; pools `jobs` and `login_codes`, decision 0047), `notifier` (ops alerts: `NewTelegram`
@@ -283,6 +284,8 @@ cap, `middleware.MaxBody`, over it a JSON:API 413 — decision 0031; a route tha
 `SECURITY_ALERT_NOT_FOUND_PER_USER` (`50/10m`), `SECURITY_ALERT_ADMIN_WRITES_PER_USER` (`30/10m`) — optional,
 `count/window`, `0` = off, window 1m–24h (`config.SecurityAlerts`, decision 0029; see logging.md *Security alerts*).
 `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (optional, both or neither: ops alerts, see logging.md *Ops alerts*).
+`OTEL_EXPORTER_OTLP_ENDPOINT` (optional, `http(s)://host[:port]`, empty = no tracing) and `OTEL_TRACES_SAMPLER_ARG`
+(optional, 0 to 1, default `0.1`) — decision 0049, logging.md *Tracing*.
 `METRICS_ADDRESS` (optional, `host:port`, `:9091` in the container; empty = no `/metrics`; never `SERVER_ADDRESS`'s
 port — decision 0038; compose publishes `METRICS_PORT` on `127.0.0.1:${LOCAL_METRICS_ADDRESS}`, the slots on
 `LOCAL_METRICS_ADDRESS_BLUE` / `_GREEN`).
@@ -361,7 +364,8 @@ See `.env.example` — one template: its last block (`# ==== .env.db ====`) is `
   `.gitleaksignore` with the reason. Never a blanket exclude. Current ones: the cookie names, the login, API-key and
   invalid-token messages and the `X-API-Key` header name (G101), a test fixture password (`.gitleaksignore`), the configurable `Secure` cookie (G124 + semgrep), pagination's bounded int32 offset
   (G115), `metricstest` re-running its own test binary (G204 + G702), `/readyz`'s check on its own context, never the
-  caller's (G118, decision 0042), the made-up `X-API-Key` of the panic-log tests (`.gitleaksignore`).
+  caller's (G118, decision 0042), the made-up `X-API-Key` of the panic-log tests (`.gitleaksignore`), memlimit's read of the cgroup file under main's
+  constant root (G304).
 - **Lint (`make lint`) stays green**, same rule: fix, or silence on its own line with the reason —
   `//nolint:<linter> // why` (golangci-lint; `nolintlint` rejects one without a linter name or a reason),
   `//lint:ignore <check> why` on the line before (standalone staticcheck; a golangci `//nolint` doesn't reach it).

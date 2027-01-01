@@ -449,6 +449,42 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			wantCheck: func(t *testing.T, c Config) { require.Equal(t, validEnv["DB_SOURCE"], c.DBSource) }},
 		{name: "DB_DRIVER empty is not a missing key any more", override: map[string]string{"DB_DRIVER": ""},
 			wantCheck: func(t *testing.T, c Config) { require.Equal(t, validEnv["DB_SOURCE"], c.DBSource) }},
+		{name: "tracing is off by default, with the 10% ratio ready", wantCheck: func(t *testing.T, c Config) {
+			require.Empty(t, c.OTLPEndpoint)
+			require.InDelta(t, 0.1, c.TraceSampleRatio, 0)
+		}},
+		{name: "an OTLP endpoint and a ratio are read (decision 0049)",
+			override: map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": " http://observability_tempo:4318 ", "OTEL_TRACES_SAMPLER_ARG": "0.25"},
+			wantCheck: func(t *testing.T, c Config) {
+				require.Equal(t, "http://observability_tempo:4318", c.OTLPEndpoint)
+				require.InDelta(t, 0.25, c.TraceSampleRatio, 0)
+			}},
+		{name: "an https endpoint with a trailing slash is fine", override: map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.example.com/"},
+			wantCheck: func(t *testing.T, c Config) { require.Equal(t, "https://otel.example.com/", c.OTLPEndpoint) }},
+		{name: "a ratio of 0 keeps no new trace, and is allowed", override: map[string]string{"OTEL_TRACES_SAMPLER_ARG": "0"},
+			wantCheck: func(t *testing.T, c Config) { require.InDelta(t, 0.0, c.TraceSampleRatio, 0) }},
+		{name: "an endpoint with a user and password is refused, the value not echoed",
+			override: map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://svc:hunter2@otel.example.com"},
+			wantErr:  "OTEL_EXPORTER_OTLP_ENDPOINT must be http(s)://host[:port]", wantNot: "hunter2"},
+		{name: "an endpoint with a path is refused (the exporter adds /v1/traces)",
+			override: map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "http://tempo:4318/v1/traces"}, wantErr: "OTEL_EXPORTER_OTLP_ENDPOINT must be"},
+		{name: "an endpoint with a query is refused, the value not echoed",
+			override: map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "http://tempo:4318?token=abc123secret"},
+			wantErr:  "OTEL_EXPORTER_OTLP_ENDPOINT must be", wantNot: "abc123secret"},
+		{name: "an endpoint that isn't http(s) is refused", override: map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "grpc://tempo:4317"},
+			wantErr: "OTEL_EXPORTER_OTLP_ENDPOINT must be"},
+		{name: "an endpoint with no host is refused", override: map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "http://:4318"},
+			wantErr: "OTEL_EXPORTER_OTLP_ENDPOINT must be"},
+		{name: "an endpoint with a port out of range is refused", override: map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "http://tempo:70000"},
+			wantErr: "OTEL_EXPORTER_OTLP_ENDPOINT has an invalid port"},
+		{name: "a ratio above 1 is refused", override: map[string]string{"OTEL_TRACES_SAMPLER_ARG": "1.5"},
+			wantErr: "OTEL_TRACES_SAMPLER_ARG 1.5 must be between 0 and 1"},
+		{name: "a negative ratio is refused", override: map[string]string{"OTEL_TRACES_SAMPLER_ARG": "-0.1"},
+			wantErr: "OTEL_TRACES_SAMPLER_ARG -0.1 must be between 0 and 1"},
+		{name: "a ratio that isn't a number is refused", override: map[string]string{"OTEL_TRACES_SAMPLER_ARG": "ten percent"},
+			wantErr: "OTEL_TRACES_SAMPLER_ARG"},
+		{name: "a NaN ratio is refused", override: map[string]string{"OTEL_TRACES_SAMPLER_ARG": "NaN"},
+			wantErr: "must be between 0 and 1"},
 		{name: "a missing required var", override: map[string]string{"CLIENT_ID": ""}, wantErr: "CLIENT_ID is required"},
 		{name: "an invalid duration", override: map[string]string{"ACCESS_TOKEN_DURATION": "soon"}, wantErr: "ACCESS_TOKEN_DURATION"},
 		{name: "an invalid refresh duration", override: map[string]string{"REFRESH_TOKEN_DURATION": "later"}, wantErr: "REFRESH_TOKEN_DURATION"},
@@ -482,6 +518,8 @@ func TestLoadConfig_Env_U(t *testing.T) {
 			t.Setenv("TELEGRAM_CHAT_ID", "")
 			t.Setenv("REDIS_URL", "")
 			t.Setenv("METRICS_ADDRESS", "")
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+			t.Setenv("OTEL_TRACES_SAMPLER_ARG", "")
 			t.Setenv("API_KEYS", "")
 			t.Setenv("LOGIN_OTP_TEST_ACCOUNTS", "")
 			t.Setenv("SMTP_USERNAME", "")

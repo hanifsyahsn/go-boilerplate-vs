@@ -47,6 +47,7 @@ func config(dsn string) (*pgx.ConnConfig, error) {
 		return nil, fmt.Errorf("pgdriver: %w", err) // pgx masks the password in its parse errors
 	}
 	requireTLS(&cfg.Config)
+	cfg.Tracer = queryTracer{} // a span per query and connection when tracing is on (decision 0049)
 	return cfg, nil
 }
 

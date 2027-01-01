@@ -10,6 +10,10 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // TestPgx_I: what decision 0048 counts on from the driver, on a real Postgres (testhelper opens it through
@@ -74,6 +78,24 @@ func TestPgx_I(t *testing.T) {
 			b, err := at.MarshalJSON()
 			require.NoError(t, err)
 			require.Equal(t, `"2026-10-09T10:12:59.318351Z"`, string(b))
+		}},
+		{name: "with tracing on, a query through database/sql is a child span of the caller's, named after sqlc's query", run: func(t *testing.T) {
+			rec := tracetest.NewSpanRecorder()
+			otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+			defer otel.SetTracerProvider(noop.NewTracerProvider())
+			parentCtx, parent := otel.Tracer("test").Start(ctx, "request")
+			var one int
+			require.NoError(t, db.QueryRowContext(parentCtx, "-- name: PickOne :one\nSELECT $1::int", 1).Scan(&one))
+			parent.End()
+			var child sdktrace.ReadOnlySpan
+			for _, s := range rec.Ended() {
+				if s.Name() == "PickOne" {
+					child = s
+				}
+			}
+			require.NotNil(t, child, "a span named after the query")
+			require.Equal(t, parent.SpanContext().TraceID(), child.SpanContext().TraceID())
+			require.Equal(t, parent.SpanContext().SpanID(), child.Parent().SpanID())
 		}},
 		{name: "a Postgres error is a *pgconn.PgError with its SQLSTATE", run: func(t *testing.T) {
 			_, err := db.ExecContext(ctx, "SELECT 1/0")

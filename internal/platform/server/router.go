@@ -35,10 +35,12 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/ratelimit"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/tracing"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/enum"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/handlerutil"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/jsonapi"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Handlers is every feature slice's handler, wired in cmd/api/main.go. A new
@@ -129,6 +131,9 @@ type Security struct {
 	// ActivityRecorder takes one record per request (the API activity log,
 	// decision 0008). nil records nothing (router tests); main always sets it.
 	ActivityRecorder middleware.ActivityRecorder
+	// TracerProvider makes the request spans (middleware.Tracing, decision 0049). nil, as when
+	// OTEL_EXPORTER_OTLP_ENDPOINT is unset, mounts no tracing at all: no span, and no client traceparent read.
+	TracerProvider trace.TracerProvider
 }
 
 // The limiters' key prefixes: one bucket per name and client IP.
@@ -161,7 +166,8 @@ func GinMode(environment string) string {
 //	authed   AccessTokenMiddleware (any active user)
 //	/admin   AccessTokenMiddleware + RequireRole(admin)
 //
-// Every route (404 / 405 / panic included) runs RequestID → SecurityHeaders →
+// Every route (404 / 405 / panic included) runs RequestID → Tracing (when
+// Security.TracerProvider is set, decision 0049) → SecurityHeaders →
 // MaxBody → AccessLog → Metrics → ActivityLog (when Security.ActivityRecorder is
 // set) → recovery → CORS first, so every response carries X-Request-ID and the
 // security headers (decision 0027) and gets one access log record and one count
@@ -214,8 +220,12 @@ func NewRouter(version string, tokenMaker jwttoken.M, accessStatus middleware.Ac
 	if err := r.SetTrustedProxies(trusted); err != nil {
 		return nil, fmt.Errorf("server.NewRouter(): trusted proxies: %w", err)
 	}
-	r.Use(middleware.RequestID(), middleware.SecurityHeaders(), middleware.MaxBody(maxBody), middleware.AccessLog(),
-		middleware.Metrics())
+	r.Use(middleware.RequestID())
+	if !isNil(sec.TracerProvider) {
+		// Right after the request id, so every log record of the request carries its trace_id (decision 0049).
+		r.Use(middleware.Tracing(sec.TracerProvider, tracing.Propagator()))
+	}
+	r.Use(middleware.SecurityHeaders(), middleware.MaxBody(maxBody), middleware.AccessLog(), middleware.Metrics())
 	if !isNil(sec.ActivityRecorder) {
 		// Outside recovery, so a panic is recorded as the 500 it became.
 		r.Use(middleware.ActivityLog(sec.ActivityRecorder))

@@ -1,6 +1,7 @@
 // Package logging configures log/slog: text (development) or JSON
 // (production) output, a minimum level, and request_id + user_id attributes
-// on every record logged with a request's context (requestid / requestuser).
+// on every record logged with a request's context (requestid / requestuser),
+// plus trace_id + span_id inside a sampled trace (decision 0049).
 //
 // Log with the *Context variants (slog.ErrorContext(ctx, ...)) whenever a
 // ctx is in scope — that's where the request id comes from. Messages are
@@ -23,10 +24,17 @@ import (
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestuser"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // userIDKey is the caller's log attribute.
 const userIDKey = "user_id"
+
+// The attributes of a sampled trace (decision 0049): Loki's derived field links trace_id to Tempo.
+const (
+	traceIDKey = "trace_id"
+	spanIDKey  = "span_id"
+)
 
 const (
 	FormatText = "text"
@@ -117,6 +125,11 @@ func (h handler) Handle(ctx context.Context, r slog.Record) error {
 	}
 	if id, ok := requestuser.FromContext(ctx); ok {
 		r.AddAttrs(slog.Int64(userIDKey, id))
+	}
+	// The trace of a sampled request (decision 0049): a trace_id in a log record always opens in Tempo. An unsampled
+	// one is left out, so is a context with no span (tracing off).
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() && sc.IsSampled() {
+		r.AddAttrs(slog.String(traceIDKey, sc.TraceID().String()), slog.String(spanIDKey, sc.SpanID().String()))
 	}
 	return h.Handler.Handle(ctx, r)
 }

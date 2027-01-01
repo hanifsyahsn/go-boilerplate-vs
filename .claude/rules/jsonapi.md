@@ -19,7 +19,8 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
 
 ### Request flow
 
-0. Every route (404 / 405 / panic included) runs `RequestID` → `SecurityHeaders` → `MaxBody` → `AccessLog` →
+0. Every route (404 / 405 / panic included) runs `RequestID` → `Tracing` (only when tracing is on, decision 0049; see
+   logging.md *Tracing*) → `SecurityHeaders` → `MaxBody` → `AccessLog` →
    `Metrics` (decision 0038, see logging.md *Metrics*) → `ActivityLog` (see logging.md) → `Recovery` (ours, never gin's:
    gin's dumps the request headers — the session cookies — in debug mode and on a broken pipe; one `panic recovered`
    record with the stack, the panic hook, the JSON:API 500 unless the response started — a 500 even when the client

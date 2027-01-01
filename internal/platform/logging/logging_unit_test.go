@@ -16,6 +16,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestuser"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestCheck_U(t *testing.T) {
@@ -319,6 +320,42 @@ func TestFatal_U(t *testing.T) {
 			require.Equal(t, "ERROR", rec["level"])
 			require.Equal(t, tc.wantMsg, rec["msg"])
 			require.Equal(t, "boom", rec["err"])
+		})
+	}
+}
+
+// TestHandler_Trace_U: inside a sampled trace every record carries trace_id and span_id (decision 0049); an
+// unsampled trace and no trace add nothing, so a trace_id in a log always opens in Tempo.
+func TestHandler_Trace_U(t *testing.T) {
+	traceID := trace.TraceID{0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47, 0x36}
+	spanID := trace.SpanID{0x00, 0xf0, 0x67, 0xaa, 0x0b, 0xa9, 0x02, 0xb7}
+	withSpan := func(flags trace.TraceFlags) context.Context {
+		return trace.ContextWithSpanContext(context.Background(),
+			trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: flags}))
+	}
+	testCases := []struct {
+		name      string
+		ctx       context.Context
+		wantTrace bool
+	}{
+		{name: "a sampled trace: trace_id and span_id", ctx: withSpan(trace.FlagsSampled), wantTrace: true},
+		{name: "a trace not sampled: nothing (it isn't in Tempo)", ctx: withSpan(0)},
+		{name: "no trace (tracing off): nothing", ctx: context.Background()},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			l, err := New(&buf, FormatJSON, "debug")
+			require.NoError(t, err)
+			l.InfoContext(tc.ctx, "m")
+			rec := decode(t, buf.String())
+			if !tc.wantTrace {
+				require.NotContains(t, rec, "trace_id")
+				require.NotContains(t, rec, "span_id")
+				return
+			}
+			require.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", rec["trace_id"])
+			require.Equal(t, "00f067aa0ba902b7", rec["span_id"])
 		})
 	}
 }
