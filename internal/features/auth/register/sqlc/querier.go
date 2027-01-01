@@ -10,7 +10,7 @@ import (
 
 type Querier interface {
 	// A new account, always with role 'user' (an admin is promoted by hand).
-	// A taken email (case-insensitive, users_email_lower_key) fails with pq 23505.
+	// A taken email (case-insensitive, users_email_lower_key) fails with SQLSTATE 23505 (a *pgconn.PgError).
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
 }
 

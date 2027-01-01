@@ -53,6 +53,7 @@ import (
 	sessionlist "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/list"
 	sessionlistsqlc "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/list/sqlc"
 	sessionrevoke "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/session/revoke"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/db/pgdriver"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/middleware"
@@ -1051,8 +1052,8 @@ func TestRouter_Readyz_I(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	// Nothing listens on port 1: lib/pq's dial is refused at once.
-	unreachable, err := sql.Open("postgres", "postgres://nobody:x@127.0.0.1:1/nothing?sslmode=disable&connect_timeout=1")
+	// Nothing listens on port 1: the dial is refused at once.
+	unreachable, err := pgdriver.Open("postgres://nobody:x@127.0.0.1:1/nothing?sslmode=disable&connect_timeout=1")
 	require.NoError(t, err)
 	defer func() { _ = unreachable.Close() }()
 
@@ -1065,7 +1066,7 @@ func TestRouter_Readyz_I(t *testing.T) {
 	}{
 		{name: "the database answers: 200 ready", db: testDB, wantCode: http.StatusOK,
 			wantJSON: `{"jsonapi":{"version":"1.1"},"meta":{"status":"ready"},"links":{"self":"/readyz"}}`},
-		{name: "after Postgres ended the pooled connections, the first probe is ready (a stale connection is retried)",
+		{name: "after Postgres ended the pooled connections, the first probe is ready (a connection used within the last second is dead too: retried)",
 			db: testDB, staleIdle: true, wantCode: http.StatusOK,
 			wantJSON: `{"jsonapi":{"version":"1.1"},"meta":{"status":"ready"},"links":{"self":"/readyz"}}`},
 		{name: "the database can't be reached: 503 not_ready, nothing about why", db: unreachable,

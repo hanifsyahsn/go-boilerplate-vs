@@ -165,7 +165,7 @@ first, with the before-state and rollback written down first:
    (`pg_restore -U postgres --no-owner --no-acl --exit-on-error -d <db>`: ownership and grants come from the
    script, not the old server).
 5. `make db_roles DB_CONTAINER=<shared container>`, then `make migrate_up` → "no change".
-6. `.env`: `DB_DRIVER=postgres` and
+6. `.env`: `DB_DRIVER=postgres` (no longer read since decision 0048: the app always connects through pgx) and
    `DB_SOURCE=postgresql://<prefix>_service:<service password>@<shared container>:5432/<prefix>_db?sslmode=disable`
    (the shared container's name on `internal_network`; `localhost` under `make run`); remove `DB_NAME` / `DB_PORT` /
    `DB_LOCAL_PORT`. In compose (per-line edits on the server's own file): remove the

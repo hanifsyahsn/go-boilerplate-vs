@@ -19,7 +19,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/workpool"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/requestid"
-	"github.com/lib/pq"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -40,7 +40,7 @@ func (*stubLimiter) Return(context.Context, string) error { return nil }
 
 func TestService_Register_U(t *testing.T) {
 	now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
-	taken := &pq.Error{Code: "23505"}
+	taken := &pgconn.PgError{Code: "23505"}
 	owner := authsharedsqlc.GetUserByEmailRow{ID: 7, Email: "Jane@example.com", IsActive: true}
 
 	testCases := []struct {
@@ -238,7 +238,7 @@ func TestService_Register_Emails_U(t *testing.T) {
 			q := NewMockQuerier(ctrl)
 			sq := authsharedsqlc.NewMockQuerier(ctrl)
 			if tc.taken {
-				q.EXPECT().CreateUser(gomock.Any(), gomock.Any()).Return(sqlc.CreateUserRow{}, &pq.Error{Code: "23505"})
+				q.EXPECT().CreateUser(gomock.Any(), gomock.Any()).Return(sqlc.CreateUserRow{}, &pgconn.PgError{Code: "23505"})
 				sq.EXPECT().GetUserByEmail(gomock.Any(), gomock.Any()).Return(authsharedsqlc.GetUserByEmailRow{ID: 7, Email: "jane@example.com", IsActive: true}, nil)
 			} else {
 				q.EXPECT().CreateUser(gomock.Any(), gomock.Any()).Return(sqlc.CreateUserRow{ID: 1, Email: "jane@example.com"}, nil)
@@ -307,7 +307,7 @@ func TestService_Register_AnswersBeforeWork_U(t *testing.T) {
 			require.Equal(t, 1, pool.Len(), "the work was handed to the job pool")
 
 			if tc.taken {
-				q.EXPECT().CreateUser(gomock.Any(), gomock.Any()).Return(sqlc.CreateUserRow{}, &pq.Error{Code: "23505"})
+				q.EXPECT().CreateUser(gomock.Any(), gomock.Any()).Return(sqlc.CreateUserRow{}, &pgconn.PgError{Code: "23505"})
 				sq.EXPECT().GetUserByEmail(gomock.Any(), gomock.Any()).Return(authsharedsqlc.GetUserByEmailRow{ID: 7, Email: "jane@example.com", IsActive: true}, nil)
 			} else {
 				q.EXPECT().CreateUser(gomock.Any(), gomock.Any()).Return(sqlc.CreateUserRow{ID: 1, Email: "jane@example.com"}, nil)

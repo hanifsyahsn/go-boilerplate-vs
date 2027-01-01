@@ -71,7 +71,8 @@ and idle-in-transaction timeouts per role, checked by the guard)
    `RunInTx` (and widens its write deadline, 0031). A person's own login in the read-only role (item 1) doesn't inherit
    these settings: give it the same with `ALTER ROLE <login> IN DATABASE <db> SET …`. The startup guard (item 4)
    counts a session with either timeout off (`0`) as a problem — the role was not set up by the script, or
-   `DB_SOURCE` overrides it (`options=-c statement_timeout=0`).
+   `DB_SOURCE` overrides it (`options=-c statement_timeout=0`; in a URL `options=-c%20statement_timeout%3D0`, a space as
+   `%20`, never `+` — decision 0048).
 
 ## Why
 With one owner / superuser role for everything, a SQL injection or a bug in the app can `DROP` / `ALTER` tables,

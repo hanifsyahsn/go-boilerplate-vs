@@ -17,13 +17,13 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/apperror"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
-	"github.com/lib/pq"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const feature = "Register service"
 
-// pqUniqueViolation is Postgres' unique_violation SQLSTATE.
-const pqUniqueViolation = "23505"
+// pgUniqueViolation is Postgres' unique_violation SQLSTATE.
+const pgUniqueViolation = "23505"
 
 // AcceptedMessage is the one answer to a register that passed its checks,
 // whatever happened next: it never tells whether the email has an account
@@ -113,8 +113,8 @@ func (s *service) register(ctx context.Context, params sqlc.CreateUserParams, pl
 		var err error
 		user, err = q.CreateUser(ctx, params)
 		if err != nil {
-			var pqErr *pq.Error
-			if errors.As(err, &pqErr) && pqErr.Code == pqUniqueViolation {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolation {
 				return errEmailTaken
 			}
 			return fmt.Errorf("querier.CreateUser() (%s): %w", feature, err)

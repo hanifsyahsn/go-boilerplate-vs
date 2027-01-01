@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/db/pgdriver"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -223,9 +224,10 @@ func (r *RolesDB) OpenWithOptions(t *testing.T, user, password, database, option
 	t.Helper()
 	dsn := r.dsn(user, password, database)
 	if options != "" {
-		dsn += "&options=" + url.QueryEscape(options)
+		// libpq's URL rules, which pgx follows: a space is %20 (a + stays a +), an = inside a value is %3D.
+		dsn += "&options=" + strings.ReplaceAll(url.QueryEscape(options), "+", "%20")
 	}
-	db, err := sql.Open("postgres", dsn)
+	db, err := pgdriver.Open(dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, db.Ping(), "connect to %s as %s", database, user)
@@ -235,7 +237,7 @@ func (r *RolesDB) OpenWithOptions(t *testing.T, user, password, database, option
 // TryConnect is the answer to a new login: nil when the database accepts it.
 func (r *RolesDB) TryConnect(t *testing.T, user, password, database string) error {
 	t.Helper()
-	db, err := sql.Open("postgres", r.dsn(user, password, database))
+	db, err := pgdriver.Open(r.dsn(user, password, database))
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	return db.Ping()

@@ -54,6 +54,7 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/config"
 	platformconstant "github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/constant"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/db/dbrole"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/db/pgdriver"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/jwttoken"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/logging"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/mailer"
@@ -68,8 +69,6 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/validation"
 	"github.com/redis/go-redis/v9"
-
-	_ "github.com/lib/pq"
 )
 
 // Version is set at build time (-ldflags "-X main.Version=...").
@@ -148,7 +147,7 @@ func main() {
 	}
 	logAllowedOrigins(ctx, conf.AllowedOrigins)
 
-	conn, err := sql.Open(conf.DBDriver, conf.DBSource)
+	conn, err := pgdriver.Open(conf.DBSource)
 	if err != nil {
 		logging.Fatal("open db failed", "err", err)
 	}

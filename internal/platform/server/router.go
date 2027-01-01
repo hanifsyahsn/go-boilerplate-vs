@@ -81,11 +81,11 @@ type Handlers struct {
 const readyTimeout = 2 * time.Second
 
 // DBReady is main's Handlers.Ready: a SELECT 1 through the pool, tried once more for every connection that was idle
-// when it started. Not db.PingContext, and not one try: after Postgres restarted, every idle connection in the pool
-// is dead. database/sql retries a dead one only when the driver says driver.ErrBadConn, which lib/pq doesn't for a
-// reset socket (a *net.OpError; it only marks the connection bad, so the pool drops it after the call), and never
-// for a ping. One try would answer not-ready once per dead connection while the database is back; each failed try
-// here drops one, and the last one dials a new connection. ctx bounds them all.
+// when it started; ctx bounds them all. After Postgres restarted every idle connection of the pool is dead. pgx pings
+// a connection idle for over a second before handing it out and drops a dead one (driver.ErrBadConn, decision 0048),
+// but one used within the last second goes out unchecked: the query is written, the read fails, and that error is
+// not one database/sql may retry (the query might have run). Each failed try here drops one such connection; one try
+// would answer not-ready while the database is back. Not db.PingContext: database/sql never retries a ping itself.
 func DBReady(db *sql.DB) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		var err error

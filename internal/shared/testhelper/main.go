@@ -12,7 +12,6 @@ import (
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/utility"
 
 	_ "github.com/golang-migrate/migrate/v4/source/file"
-	_ "github.com/lib/pq"
 )
 
 // RunWithDB is the body of a package's TestMain: it starts a migrated

@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/golang-migrate/migrate/v4"
-	"github.com/golang-migrate/migrate/v4/database/postgres"
+	pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
 	"github.com/stretchr/testify/require"
@@ -89,9 +89,9 @@ func newMigrate(t *testing.T, db *sql.DB) *migrate.Migrate {
 	t.Helper()
 	dir, err := filepath.Abs(".")
 	require.NoError(t, err)
-	driver, err := postgres.WithInstance(db, &postgres.Config{})
+	driver, err := pgxmigrate.WithInstance(db, &pgxmigrate.Config{})
 	require.NoError(t, err)
-	m, err := migrate.NewWithDatabaseInstance("file://"+filepath.ToSlash(dir), "postgres", driver)
+	m, err := migrate.NewWithDatabaseInstance("file://"+filepath.ToSlash(dir), "pgx5", driver)
 	require.NoError(t, err)
 	return m
 }

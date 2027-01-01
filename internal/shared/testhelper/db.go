@@ -11,7 +11,8 @@ import (
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
-	"github.com/golang-migrate/migrate/v4/database/postgres"
+	pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/db/pgdriver"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -32,7 +33,7 @@ func SetupTestDB(ctx context.Context, migrationPath string) (*sql.DB, func()) {
 		log.Fatalf("failed to start container: %v", err)
 	}
 
-	db, err := sql.Open("postgres", dsn)
+	db, err := pgdriver.Open(dsn)
 	if err != nil {
 		log.Fatalf("failed to open db: %v", err)
 	}
@@ -60,7 +61,7 @@ func SetupEmptyDB(t *testing.T) *sql.DB {
 	require.NoError(t, err, "start the postgres container")
 	t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
 
-	db, err := sql.Open("postgres", dsn)
+	db, err := pgdriver.Open(dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, db.PingContext(ctx))
@@ -105,18 +106,14 @@ func startPostgres(ctx context.Context) (testcontainers.Container, string, error
 }
 
 func runMigrations(db *sql.DB, migrationPath string) error {
-	driver, err := postgres.WithInstance(db, &postgres.Config{})
+	driver, err := pgxmigrate.WithInstance(db, &pgxmigrate.Config{})
 	if err != nil {
 		return fmt.Errorf("failed to create migration driver: %w", err)
 	}
 
 	sourceURL := "file://" + filepath.ToSlash(migrationPath)
 
-	m, err := migrate.NewWithDatabaseInstance(
-		sourceURL,
-		"postgres",
-		driver,
-	)
+	m, err := migrate.NewWithDatabaseInstance(sourceURL, "pgx5", driver)
 	if err != nil {
 		return fmt.Errorf("failed to create migrator: %w", err)
 	}

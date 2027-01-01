@@ -137,8 +137,9 @@ const StatusClientClosedRequest = 499
 //
 //   - a 5xx: "request failed" at error level — or "request cancelled" at warn
 //     when the client went away (ctx cancelled, or context.Canceled in the
-//     error chain). The context is the main signal: lib/pq answers a
-//     cancelled query with a Postgres error, not context.Canceled. A
+//     error chain). The context is the main signal: a store whose driver
+//     answers a cancelled call with an error of its own (not
+//     context.Canceled) is still seen as cancelled. A
 //     context.DeadlineExceeded stays an error: that's our timeout.
 //   - a 4xx: "request rejected" at warn.
 //

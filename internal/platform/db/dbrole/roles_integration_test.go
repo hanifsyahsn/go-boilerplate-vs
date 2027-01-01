@@ -9,7 +9,8 @@ import (
 	"time"
 
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testhelper"
-	"github.com/lib/pq"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	_ "github.com/golang-migrate/migrate/v4/source/file"
@@ -19,15 +20,15 @@ import (
 // privilege (42501 insufficient_privilege, which includes "must be owner").
 func mustDeny(t *testing.T, err error) {
 	t.Helper()
-	requirePQCode(t, err, "42501")
+	requirePGCode(t, err, "42501")
 }
 
-// requirePQCode asserts err is a Postgres error with that SQLSTATE.
-func requirePQCode(t *testing.T, err error, code pq.ErrorCode) {
+// requirePGCode asserts err is a Postgres error with that SQLSTATE.
+func requirePGCode(t *testing.T, err error, code string) {
 	t.Helper()
-	var pqErr *pq.Error
-	require.ErrorAs(t, err, &pqErr, "want a Postgres error")
-	require.Equal(t, code, pqErr.Code, "want SQLSTATE %s, got %v", code, err)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr, "want a Postgres error")
+	require.Equal(t, code, pgErr.Code, "want SQLSTATE %s, got %v", code, err)
 }
 
 // queryStrings runs a query that returns one text column.
@@ -61,7 +62,7 @@ func rowsFingerprint(t *testing.T, db *sql.DB) []string {
 	for _, table := range queryStrings(t, db, `SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' ORDER BY 1`) {
 		var sum string
 		require.NoError(t, db.QueryRow(`SELECT coalesce(md5(string_agg(x::text, '|' ORDER BY x::text)), '') FROM `+
-			pq.QuoteIdentifier(table)+` x`).Scan(&sum))
+			pgx.Identifier{table}.Sanitize()+` x`).Scan(&sum))
 		out = append(out, table+" "+sum)
 	}
 	return out
@@ -639,7 +640,7 @@ func TestRolesScript_ConnectionLimit_I(t *testing.T) {
 	testCases := []struct {
 		name    string
 		connect func() error
-		wantErr pq.ErrorCode // "" = connects
+		wantErr string // a SQLSTATE; "" = connects
 	}{
 		{name: "the first connection under the limit", connect: func() error { return hold(t, pool) }},
 		{name: "the second connection, at the limit", connect: func() error { return hold(t, pool) }},
@@ -660,7 +661,7 @@ func TestRolesScript_ConnectionLimit_I(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			requirePQCode(t, err, tc.wantErr)
+			requirePGCode(t, err, tc.wantErr)
 		})
 	}
 	require.Equal(t, int64(2), sessions())
@@ -718,7 +719,7 @@ func TestRolesScript_Timeouts_I(t *testing.T) {
 		}},
 		{name: "an app query over its statement timeout is cancelled (57014)", run: func(t *testing.T) {
 			_, err := service.Exec(`SELECT pg_sleep(2)`)
-			requirePQCode(t, err, "57014")
+			requirePGCode(t, err, "57014")
 		}},
 		{name: "an app query under its own timeout runs, though over the database-wide one", run: func(t *testing.T) {
 			_, err := service.Exec(`SELECT pg_sleep(0.3)`)
@@ -736,7 +737,7 @@ func TestRolesScript_Timeouts_I(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, tx.Commit())
 			_, err = conn.ExecContext(context.Background(), `SELECT pg_sleep(2)`)
-			requirePQCode(t, err, "57014")
+			requirePGCode(t, err, "57014")
 		}},
 		{name: "a transaction the app leaves idle is ended and lets go of its row lock", run: func(t *testing.T) {
 			tx, err := service.Begin()
@@ -747,7 +748,7 @@ func TestRolesScript_Timeouts_I(t *testing.T) {
 				_, err := r.Super.Exec(`SELECT 1 FROM users WHERE id = $1 FOR UPDATE NOWAIT`, userID)
 				return err
 			}
-			requirePQCode(t, lock(), "55P03") // held while the transaction lives
+			requirePGCode(t, lock(), "55P03") // held while the transaction lives
 			require.Eventually(t, func() bool { return lock() == nil }, 10*time.Second, 100*time.Millisecond)
 			_, err = tx.Exec(`SELECT 1`)
 			require.Error(t, err, "the ended transaction can't go on")
@@ -755,7 +756,7 @@ func TestRolesScript_Timeouts_I(t *testing.T) {
 		}},
 		{name: "a person's query over the read-only timeout is cancelled (57014)", run: func(t *testing.T) {
 			_, err := readonly.Exec(`SELECT pg_sleep(2)`)
-			requirePQCode(t, err, "57014")
+			requirePGCode(t, err, "57014")
 		}},
 		{name: "a migration runs past the database-wide timeout", run: func(t *testing.T) {
 			_, err := migrator.Exec(`SELECT pg_sleep(0.5)`)

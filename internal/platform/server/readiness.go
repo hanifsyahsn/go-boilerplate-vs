@@ -16,11 +16,11 @@ import (
 const readyCacheTTL = time.Second
 
 // readiness runs Handlers.Ready for GET /readyz: one check at a time, shared by every caller waiting on it, its
-// result kept for readyCacheTTL. The check runs on its own context (readyTimeout from its start), never a caller's,
-// so a client that hangs up can't cancel it — lib/pq would answer a cancelled query by dialing the server a second
-// time to cancel it and dropping the pooled connection. A caller waits at most until its own context is done: a check
-// that hangs (lib/pq's dial ignores the context, a half-open socket blocks its read) leaves the caller a 503 at its
-// deadline, and no second check starts while it hangs.
+// result kept for readyCacheTTL. The check runs on its own context (readyTimeout from its start), never a caller's:
+// it is shared by every caller waiting on it, so one client that hangs up must not cancel it for the others (and a
+// cancelled query costs the pooled connection). A caller waits at most until its own
+// context is done: a check that hangs past its timeout leaves the caller a 503 at its deadline, and no second check
+// starts while it hangs.
 type readiness struct {
 	check   func(ctx context.Context) error
 	timeout time.Duration

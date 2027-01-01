@@ -40,7 +40,7 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
    for a 5xx, info for the rest; a probe that passed (`/healthz`, `/readyz`: polled every few seconds) writes none.
    `/healthz` is liveness (process + build version, nothing else); `/readyz` readiness: it pings the DB through
    `Handlers.Ready` (required by `NewRouter`, main passes `server.DBReady(conn)`: a `SELECT 1` retried past dead idle
-   connections; one check at a time on its own ctx, its result shared for 1 s, the answer within 2 s) → 200 or a 503
+   connections, kept with pgx (decision 0048); one check at a time on its own ctx, its result shared for 1 s, the answer within 2 s) → 200 or a 503
    `not_ready`, the cause in the log only (decision 0042). Both sit outside `/api`.
    `CORS(ALLOWED_ORIGINS)` is on the engine (not `/api`) so a browser preflight, an `OPTIONS` no route declares,
    gets its 204 / 403 instead of the 405: exactly one listed origin is echoed with credentials (never `*`), an
@@ -67,7 +67,7 @@ auth.md (`AccessTokenMiddleware`, the auth documents). What applies everywhere i
    500 in `handlerutil.WriteError`. `jsonapi.WriteErrorsContext(ctx, w, ...)` logs the wrapped cause with
    `status`, `code`, `err`: `request rejected` (warn, 4xx), `request failed` (error, 5xx), or `request
    cancelled` (warn) for a 5xx whose ctx is cancelled or whose chain holds `context.Canceled` — the ctx is the
-   real signal, since lib/pq reports a cancelled query as a Postgres error. That ctx is the request's
+   real signal (a store may report a cancelled call with an error of its own; pgx answers `context.Canceled`). That ctx is the request's
    (`handlerutil.RequestContext`), which net/http cancels when the client hangs up. **gin's `ContextWithFallback` is
    on** (`server.NewRouter`, decision 0046): the `*gin.Context` a service runs its queries, Redis calls and
    transactions on falls back to that ctx, so a hang-up stops them (a transaction not yet committed rolls back whole).

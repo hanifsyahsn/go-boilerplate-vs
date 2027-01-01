@@ -24,7 +24,6 @@ import (
 type Config struct {
 	Environment         string        `mapstructure:"ENVIRONMENT"`
 	ServerAddress       string        `mapstructure:"SERVER_ADDRESS"`
-	DBDriver            string        `mapstructure:"DB_DRIVER"`
 	DBSource            string        `mapstructure:"DB_SOURCE"`
 	AccessTokenDuration time.Duration `mapstructure:"ACCESS_TOKEN_DURATION"`
 	// RefreshTokenDuration is a refresh token's lifetime. Refresh tokens
@@ -321,7 +320,6 @@ func LoadConfig(path string) (Config, error) {
 	config := Config{
 		Environment:              v.GetString("ENVIRONMENT"),
 		ServerAddress:            v.GetString("SERVER_ADDRESS"),
-		DBDriver:                 v.GetString("DB_DRIVER"),
 		DBSource:                 v.GetString("DB_SOURCE"),
 		AccessTokenDuration:      accessTokenDuration,
 		RefreshTokenDuration:     refreshTokenDuration,
@@ -470,7 +468,6 @@ func (c Config) Validate() error {
 	}{
 		{"ENVIRONMENT", c.Environment == ""},
 		{"SERVER_ADDRESS", c.ServerAddress == ""},
-		{"DB_DRIVER", c.DBDriver == ""},
 		{"DB_SOURCE", c.DBSource == ""},
 		{"ACCESS_TOKEN_DURATION", c.AccessTokenDuration == 0},
 		{"TOKEN_ISSUER", c.TokenIssuer == ""},

@@ -192,7 +192,8 @@ Windows".
   (`Mailer` interface: `NewSMTP`, the development `NewLog`, `Fake` for tests), `workpool` (a request's background work: fixed workers + a bounded queue, a place
   reserved before any work, full → 503 `server_busy`; pools `jobs` and `login_codes`, decision 0047), `notifier` (ops alerts: `NewTelegram`
   / `NewNoop`), `netguard` (SSRF guard for a server-side fetch of a user's URL: `Policy`, `Control`, `NewClient`;
-  unused until a slice needs it, decision 0028), `jwttoken` (ES256), `db/tx` (generic
+  unused until a slice needs it, decision 0028), `jwttoken` (ES256), `db/pgdriver` (the one way to open Postgres: pgx's database/sql driver,
+  decision 0048; never `sql.Open("postgres", …)`), `db/tx` (generic
   transaction helper), `db/migration`, `db/dbrole` (the startup check of the app's DB role, decision 0025),
   `constant`.
 - `internal/shared` — cross-cutting: `apperror` (typed error → HTTP status, with a JSON:API `Source`),

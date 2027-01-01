@@ -15,7 +15,6 @@ import (
 var validEnv = map[string]string{
 	"ENVIRONMENT":            "test",
 	"SERVER_ADDRESS":         ":8080",
-	"DB_DRIVER":              "postgres",
 	"DB_SOURCE":              "postgres://u:p@localhost:5432/db?sslmode=disable",
 	"ACCESS_TOKEN_DURATION":  "15m",
 	"REFRESH_TOKEN_DURATION": "168h",
@@ -445,6 +444,11 @@ func TestLoadConfig_Env_U(t *testing.T) {
 				require.Equal(t, "example.com", c.CookieDomain)
 			},
 		},
+		{name: "a server .env from before pgx (DB_DRIVER set, or empty) still loads: the key is ignored (decision 0048)",
+			override:  map[string]string{"DB_DRIVER": "postgres"},
+			wantCheck: func(t *testing.T, c Config) { require.Equal(t, validEnv["DB_SOURCE"], c.DBSource) }},
+		{name: "DB_DRIVER empty is not a missing key any more", override: map[string]string{"DB_DRIVER": ""},
+			wantCheck: func(t *testing.T, c Config) { require.Equal(t, validEnv["DB_SOURCE"], c.DBSource) }},
 		{name: "a missing required var", override: map[string]string{"CLIENT_ID": ""}, wantErr: "CLIENT_ID is required"},
 		{name: "an invalid duration", override: map[string]string{"ACCESS_TOKEN_DURATION": "soon"}, wantErr: "ACCESS_TOKEN_DURATION"},
 		{name: "an invalid refresh duration", override: map[string]string{"REFRESH_TOKEN_DURATION": "later"}, wantErr: "REFRESH_TOKEN_DURATION"},

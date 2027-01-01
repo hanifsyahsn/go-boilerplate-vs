@@ -57,7 +57,7 @@ Moved verbatim from CLAUDE.md on 2026-11-04. Related rules: jsonapi.md (request 
   place in the `jobs` pool and hands it the rest (`emailer.Jobs.Reserve` → `slot.Go`, decision 0047) and returns —
   no bcrypt, insert or lookup before the answer (the reset request's Q16 rule); a full queue is the `503`
   `server_busy` (`Retry-After`), the same for a new and a taken email. In the background: hash (both paths), then one tx `CreateUser`
-  + `VERIFY_EMAIL` token → the link; a taken email (`users_email_lower_key`, pq `23505`, any case) → the shared
+  + `VERIFY_EMAIL` token → the link; a taken email (`users_email_lower_key`, `*pgconn.PgError` `23505`, any case) → the shared
   `GetUserByEmail` → an **active** owner gets `authshared.AccountExistsEmail` at the stored address (log label
   `ACCOUNT_EXISTS`, no token), at most 3 / h per account (`registerRecipientRate`, key `register:` + id; refused or
   failing → nothing sent); inactive / gone → nothing; the account is never touched. Every failure only logged

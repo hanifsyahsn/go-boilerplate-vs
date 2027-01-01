@@ -26,9 +26,10 @@ import (
 
 	authshared "github.com/hanifsyahsn/go_boilerplate_vs/internal/features/auth/shared"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/config"
+	"github.com/hanifsyahsn/go_boilerplate_vs/internal/platform/db/pgdriver"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/password"
 	"github.com/hanifsyahsn/go_boilerplate_vs/internal/shared/testaccount"
-	"github.com/lib/pq"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/term"
 )
 
@@ -92,7 +93,7 @@ func start(email, name string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	db, err := sql.Open(conf.DBDriver, conf.DBSource)
+	db, err := pgdriver.Open(conf.DBSource)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -144,8 +145,8 @@ func run(ctx context.Context, db *sql.DB, email, name string, in io.Reader, newC
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO users (name, email, password_hash, role, email_verified_at)
 		VALUES ($1, $2, $3, 'user', now())`, name, email, hash)
-	var pqErr *pq.Error
-	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return "", errors.New("an account with this email already exists")
 	}
 	if err != nil {

@@ -1,6 +1,6 @@
 # 0042 — A readiness probe: GET /readyz checks the database
 
-Status: built (2026-12-31) — `GET /readyz` in `server.NewRouter` (`readiness.go`), `Handlers.Ready` = `server.DBReady(conn)`
+Status: built (2026-12-31), amended 2027-01-01 (decision 0048: pgx, the retry kept) — `GET /readyz` in `server.NewRouter` (`readiness.go`), `Handlers.Ready` = `server.DBReady(conn)`
 in main.
 
 ## Decision
@@ -13,6 +13,10 @@ in main.
    database."). The cause (a dial error, a timeout) goes to the log (`request failed`, error) and never into the body:
    the route is public. Like `/healthz` it sits outside `/api` (no content negotiation, no rate limit) and answers
    with the security headers and a request id.
+   - *Amended 2027-01-01 (decision 0048): with pgx the retry stays — pgx checks a connection idle over a second
+     before use, not one used within the last second. Where the paragraphs below name lib/pq's dial or cancel, pgx
+     honours the context; the check still runs on its own context and one at a time (a shared check must not be
+     cancelled by one caller that hangs up).*
    - **Not `db.PingContext`, and not one try** (review r1): after Postgres restarted, every idle connection in the
      pool is dead. `database/sql` retries a dead one for a query only when the driver says `driver.ErrBadConn`, which
      lib/pq doesn't for a reset socket (a `*net.OpError`: it marks the connection bad, the pool drops it after the
